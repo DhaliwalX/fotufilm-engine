@@ -241,6 +241,19 @@ in one place (`WebNativeEdit.Negative.balance`, `.plain` and `.strayLight`):
   lines and fringes are left for the framing (`movesOnly`). A light frame holds the same lens's
   falloff, so under one a profile corrects only lines and fringes (`evened`); the Vignetting
   slider still applies.
+- **The film camera's lens.** The lens that exposed the film can be corrected too
+  (`WebNativeEdit.Negative.filmLens`, off by default), after the scan's own. It drew the picture
+  and nothing around it, so it is corrected about the middle of the exposed picture, out to that
+  picture's half diagonal, and only on its pixels (`SceneGeometry.FilmLens`): the picked `area`,
+  else the picture gate found in the scan (`NegativeFrameBoundary.pictureQuad`), else the whole
+  of a scan that shows no edge. The corrected picture is scaled to reach its frame's edges
+  without reading past them, where the rebate is. The light this lens lost is exposure the film
+  never had: on the scan it is put back by reading the exposure from the film's density over its
+  clear film, along the film's own contrast with a toe, and on the positive of a scan read
+  without a film it is multiplied. The whole scan's measures of clear film and holder come before
+  it, the frame's own after it. The film frame is taken as the one the profile was measured on, so
+  profiles of smaller sensors are not offered, and one measured at several apertures corrects no
+  vignetting until the aperture is given.
 - **The clear film and the holder.** Until clear film is picked it is estimated: the brightest
   of the scan, or where the scan shows its bare light through sprocket holes or around a strip,
   the film's base under that light (`ApproximateNegativeScan.estimatedFilmBase`). A holder the

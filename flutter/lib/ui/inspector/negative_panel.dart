@@ -133,6 +133,7 @@ const _densityWindowDetail =
 const _pictureAreaDetail =
     'Drag the four corners to the picture\'s own corners, inside the film\'s edge and the holder. '
     'The frame is measured on all of that area and nothing around it, whatever it is cropped to. '
+    'Film Camera Lens corrects that area alone. '
     'Without a picked area, measurement uses the middle of the cropped frame (10% inset per edge). '
     'Re-measure the roll after changing it.';
 

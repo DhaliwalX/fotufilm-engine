@@ -29,6 +29,91 @@ struct SceneGeometry: Decodable, Equatable {
         }
     }
 
+    /// The film camera's lens on a scanned negative (`WebNativeEdit.Negative.filmLens`), resolved
+    /// against its scan (`HostService.filmLens`). It is corrected about the middle of the picture
+    /// it exposed, not of the scan, so the picture is taken from where this lens put it on the
+    /// film, and that from where the scan's own lens put it on the sensor. The film around the
+    /// picture and the holder never saw this lens, and stay as they are.
+    struct FilmLens: Equatable, CustomStringConvertible {
+        /// How the light the lens lost toward the corners is put back.
+        enum Light: Equatable {
+            /// On the scan: the exposure is read back from the film's density over its clear film
+            /// (`border`), along a curve of `gamma` with a toe as `PlainNegativeScan` has, and
+            /// the film given the density of the exposure put right.
+            case density(border: SIMD3<Float>, gamma: SIMD3<Float>)
+            /// On a positive already read as scene light, which it multiplies.
+            case scene
+            /// Left alone.
+            case none
+        }
+        /// The exposed picture's four corners in turn, in pixels of a scan as large as `size`.
+        let corners: [SIMD2<Double>]
+        let size: SIMD2<Double>
+        /// The picture's middle, and its half diagonal.
+        let center: SIMD2<Double>
+        let half: Double
+        /// As `apply`'s `lensTable`, over the picture's half diagonal.
+        let table: [Float]
+        /// How much of the corrected picture the frame shows: as much as reaches its edges
+        /// everywhere without reading past them, where there is film and no picture.
+        let scale: Double
+        var light: Light
+
+        /// Nil for corners that bound too little to be a picture.
+        init?(corners: [SIMD2<Double>], size: SIMD2<Double>, table: [Float], light: Light) {
+            guard corners.count == 4 else { return nil }
+            let center = corners.reduce(SIMD2<Double>.zero, +) / 4
+            let half = corners.reduce(0) { $0 + hypot($1.x - center.x, $1.y - center.y) } / 4
+            guard half > hypot(size.x, size.y) / 40 else { return nil }
+            // The picture's edge by its distance from the middle. A lens moves a point along the
+            // line to the middle, so one on the edge stays inside while it moves no farther out.
+            let edge = (0..<4).flatMap { i in (0..<32).map { step -> Double in
+                let point = corners[i] + (corners[(i + 1) % 4] - corners[i]) * (Double(step) / 32)
+                return hypot(point.x - center.x, point.y - center.y) / half
+            } }
+            func fits(_ scale: Double) -> Bool {
+                edge.allSatisfy { radius in
+                    let row = SceneGeometry.lensRow(table, at: radius * scale)
+                    return scale * max(row[0], row[1], row[2]) <= 1 + 1e-6
+                }
+            }
+            var low = 0.5, high = 1.5
+            for _ in 0..<24 {
+                let middle = (low + high) / 2
+                if fits(middle) { low = middle } else { high = middle }
+            }
+            self.corners = corners
+            self.size = size
+            self.center = center
+            self.half = half
+            self.table = table
+            scale = low
+            self.light = light
+        }
+
+        /// What names it in the caches, without its table's numbers.
+        var description: String { "filmLens(\(corners), \(size), \(table.hashValue), \(light))" }
+
+        /// Whether a point is on the picture, its corners turning either way round.
+        @inline(__always)
+        func holds(_ point: SIMD2<Double>) -> Bool {
+            var left = false, right = false
+            for i in 0..<4 {
+                let a = corners[i], b = corners[(i + 1) & 3]
+                let turn = (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x)
+                if turn < 0 { left = true } else if turn > 0 { right = true }
+            }
+            return !(left && right)
+        }
+
+        @inline(__always)
+        static func exposed(_ sample: Float, gain: Float, border: Float, gamma: Float) -> Float {
+            guard sample > 0, sample < border else { return sample }
+            let exposure = pow(border / sample, 1 / gamma) - 1
+            return border * pow(1 + gain * exposure, -gamma)
+        }
+    }
+
     var rotation = 0
     var flip = false
     var straighten = 0.0
@@ -36,6 +121,7 @@ struct SceneGeometry: Decodable, Equatable {
     var perspectiveH = 0.0
     var crop: [[Double]] = SceneGeometry.fullCrop
     var lens: Lens?
+    var filmLens: FilmLens?
     /// RAW Corrections: false develops a camera RAW from its uncorrected decode
     /// (`HostImage.uncorrected`), whose frame the rest of the geometry then applies to.
     var rawCorrections = true
@@ -79,8 +165,8 @@ struct SceneGeometry: Decodable, Equatable {
 
     var perspectiveActive: Bool { abs(perspectiveV) > 0.001 || abs(perspectiveH) > 0.001 }
     var straightenActive: Bool { abs(straighten) > 0.001 }
-    var isIdentity: Bool { showsWholeFrame && lens == nil }
-    /// Whether the picture is the whole upright source, its lens corrected or not.
+    var isIdentity: Bool { showsWholeFrame && lens == nil && filmLens == nil }
+    /// Whether the picture is the whole upright source, its lenses corrected or not.
     var showsWholeFrame: Bool {
         rotation == 0 && !flip && !straightenActive && !perspectiveActive && crop == Self.fullCrop
     }
@@ -89,7 +175,7 @@ struct SceneGeometry: Decodable, Equatable {
     /// `dot(row, (u, v, 1))` of the output's own, over a source `width` x `height`. Nil where a lens
     /// correction or a change of perspective bends it.
     func affine(width: Int, height: Int) -> (u: SIMD3<Float>, v: SIMD3<Float>)? {
-        guard lens == nil, !perspectiveActive else { return nil }
+        guard lens == nil, filmLens == nil, !perspectiveActive else { return nil }
         let matrix = Self.homography(crop)
         guard abs(matrix[6]) < 1e-9, abs(matrix[7]) < 1e-9 else { return nil }
         let turned = rotation % 2 != 0
@@ -248,6 +334,31 @@ struct SceneGeometry: Decodable, Equatable {
         return mapCropSpacePoint(u, v)
     }
 
+    /// The unit point of the upright source that `apply` reads for one of the frame the crop is
+    /// drawn on (the space of `crop` and `negative.pictureArea`), before any lens.
+    func uprightPoint(_ point: SIMD2<Double>, orientedSize: (Int, Int)) -> SIMD2<Double> {
+        var (u, v) = (point.x, point.y)
+        let (width, height) = (Double(orientedSize.0), Double(orientedSize.1))
+        if perspectiveActive {
+            (u, v) = Self.map(PerspectiveProjection.inverse(
+                width: width, height: height, vertical: perspectiveV, horizontal: perspectiveH), u, v)
+        }
+        let angle = straightenActive ? straighten * .pi / 180 : 0
+        let cosine = cos(angle), sine = sin(angle)
+        let cover = max((width * cosine + height * abs(sine)) / width,
+                        (height * cosine + width * abs(sine)) / height)
+        let px = (u - 0.5) * width / cover, py = (v - 0.5) * height / cover
+        u = (cosine * px + sine * py) / width + 0.5
+        v = (-sine * px + cosine * py) / height + 0.5
+        if flip { u = 1 - u }
+        switch rotation {
+        case 1: return SIMD2(1 - v, u)
+        case 2: return SIMD2(1 - u, 1 - v)
+        case 3: return SIMD2(v, 1 - u)
+        default: return SIMD2(u, v)
+        }
+    }
+
     /// Maps a point `(u, v)` from oriented crop coordinates (the space of `geometry.crop` and
     /// `negative.pictureArea`) forward into normalized output coordinates (`0...1`).
     func mapCropSpacePoint(_ u: Double, _ v: Double) -> (Double, Double)? {
@@ -256,6 +367,17 @@ struct SceneGeometry: Decodable, Equatable {
         let (ox, oy) = Self.map(invCrop, u, v)
         guard ox.isFinite && oy.isFinite else { return nil }
         return (ox, oy)
+    }
+
+    /// A lens table read at `radius`, held past its last row: each channel's radius ratio, then
+    /// the gain.
+    @inline(__always)
+    static func lensRow(_ table: [Float], at radius: Double) -> SIMD4<Double> {
+        let rows = table.count / 4
+        let t = min(1, radius) * Double(rows - 1)
+        let lo = Int(t), hi = min(lo + 1, rows - 1), f = Float(t - Double(lo))
+        func at(_ c: Int) -> Double { Double(table[lo * 4 + c] * (1 - f) + table[hi * 4 + c] * f) }
+        return SIMD4(at(0), at(1), at(2), at(3))
     }
 
     /// A lens table's gains by the radius on the scan they fall at, where the table has them by
@@ -313,6 +435,8 @@ struct SceneGeometry: Decodable, Equatable {
         let cover = max((orientedWidth * cosine + orientedHeight * abs(sine)) / orientedWidth,
                         (orientedHeight * cosine + orientedWidth * abs(sine)) / orientedHeight)
         let rotation = self.rotation, flip = self.flip
+        let filmLens = self.filmLens
+        let halfDiagonal = hypot(Double(width), Double(height)) / 2
         var result = [Float](repeating: 0, count: outputWidth * outputHeight * 4)
         source.withUnsafeBufferPointer { source in
             result.withUnsafeMutableBufferPointer { target in
@@ -334,6 +458,43 @@ struct SceneGeometry: Decodable, Equatable {
                         default: break
                         }
                         let o = (y * outputWidth + x) * 4
+                        if let filmLens, case let point = SIMD2(u, v) * filmLens.size,
+                           filmLens.holds(point) {
+                            let from = (point - filmLens.center) * filmLens.scale
+                            let film = Self.lensRow(filmLens.table,
+                                                    at: hypot(from.x, from.y) / filmLens.half)
+                            for c in 0..<3 {
+                                // Where this lens put the channel on the film, and the scan's own
+                                // lens on the scan.
+                                let landed = (filmLens.center + from * film[c]) / filmLens.size
+                                var px = (landed.x - 0.5) * Double(width)
+                                var py = (landed.y - 0.5) * Double(height)
+                                var gain: Float = 1
+                                if let lensTable {
+                                    let scan = Self.lensRow(lensTable, at: hypot(px, py) / halfDiagonal)
+                                    px *= scan[c]
+                                    py *= scan[c]
+                                    gain = Float(scan[3])
+                                }
+                                let sx = Double(width) / 2 + px - 0.5
+                                let sy = Double(height) / 2 + py - 0.5
+                                var sample = gain * (draft
+                                    ? Self.bilinear(source, width, height, c, sx, sy)
+                                    : Self.bicubic(source, width, height, c, sx, sy))
+                                if film[3] != 1 {
+                                    switch filmLens.light {
+                                    case .density(let border, let gamma):
+                                        sample = FilmLens.exposed(sample, gain: Float(film[3]),
+                                                                  border: border[c], gamma: gamma[c])
+                                    case .scene: sample *= Float(film[3])
+                                    case .none: break
+                                    }
+                                }
+                                target[o + c] = sample
+                            }
+                            target[o + 3] = 1
+                            continue
+                        }
                         guard let lensTable else {
                             let sx = u * Double(width) - 0.5
                             let sy = v * Double(height) - 0.5
@@ -348,16 +509,10 @@ struct SceneGeometry: Decodable, Equatable {
                         }
                         // Each channel from its own radius: lateral chroma is a per-channel scale.
                         let lx = (u - 0.5) * Double(width), ly = (v - 0.5) * Double(height)
-                        let rows = lensTable.count / 4
-                        let t = min(1, hypot(lx, ly) / (hypot(Double(width), Double(height)) / 2))
-                            * Double(rows - 1)
-                        let lo = Int(t), hi = min(lo + 1, rows - 1), f = Float(t - Double(lo))
-                        func at(_ c: Int) -> Double {
-                            Double(lensTable[lo * 4 + c] * (1 - f) + lensTable[hi * 4 + c] * f)
-                        }
-                        let gain = Float(at(3))
+                        let row = Self.lensRow(lensTable, at: hypot(lx, ly) / halfDiagonal)
+                        let gain = Float(row[3])
                         for c in 0..<3 {
-                            let ratio = at(c)
+                            let ratio = row[c]
                             let sx = Double(width) / 2 + lx * ratio - 0.5
                             let sy = Double(height) / 2 + ly * ratio - 0.5
                             let sample = draft

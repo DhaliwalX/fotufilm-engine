@@ -592,6 +592,19 @@ public final class HostService {
                 prepared.image = try scan.image(
                     light: decoded.edit.negative?.lightFrame,
                     encoding: decoded.edit.negative?.scanEncoding)
+                if decoded.edit.negative?.filmLens != nil {
+                    // What is pointed at is what prints: against the clear film picked, or the
+                    // scan's own until then.
+                    let lens = try scanLens(prepared.request.edit.lens, on: prepared.image)
+                    let negative = decoded.edit.negative ?? .init()
+                    let picked = negative.resolvedBorderAnchor == .backlight ? nil : negative.border
+                    prepared.geometry.filmLens = try filmLens(
+                        prepared, scan: scan, lens: lens,
+                        border: picked ?? (try? scan.estimatedBorder(
+                            light: negative.lightFrame, filmBase: negative.readsModel,
+                            encoding: negative.scanEncoding, lens: lens)),
+                        stock: decoded.edit.stock.flatMap(engine.stock))
+                }
             }
         }
         return prepared
@@ -2327,13 +2340,48 @@ public final class HostService {
     /// the imported catalogue, then the sliders (`WebLensRequest`, as the browser plans it).
     /// The newest are kept: a scanned negative asks for its own on every develop.
     private func lensPlan(_ image: HostImage, _ lens: SceneGeometry.Lens) throws -> WebLensRequest.Plan {
+        try keptLensPlan("\(lens)|\(String(describing: image.lensShot))") { catalogue in
+            var profile = lens.profileID.flatMap { id in catalogue.profiles.first { $0.id == id } }
+                ?? image.lensShot.flatMap(catalogue.match)
+            if lens.evened { profile = profile?.withoutVignetting }
+            return try Self.makeLensPlan(
+                LensAdjustment(distortion: lens.distortion, vignetting: lens.vignetting,
+                               redCyan: lens.redCyan, blueYellow: lens.blueYellow),
+                amount: lens.amount ?? 1, profile: profile, shot: image.lensShot)
+        }
+    }
+
+    /// The resampling table of a film camera's lens, nil where it changes nothing. A profile no
+    /// longer installed leaves the sliders.
+    func filmLensTable(_ lens: WebNativeEdit.Negative.FilmLens) throws -> [Float]? {
+        let plan = try keptLensPlan("\(lens)") { catalogue in
+            let profile = lens.profileID.flatMap { id in catalogue.profiles.first { $0.id == id } }
+            return try Self.filmLensPlan(lens, profile: profile)
+        }
+        return plan.identity ? nil : plan.table
+    }
+
+    static func filmLensPlan(_ lens: WebNativeEdit.Negative.FilmLens, profile: LensProfile?) throws
+        -> WebLensRequest.Plan {
+        let apertures = Set((profile?.calibrations ?? []).compactMap(\.aperture))
+        let known = lens.aperture != nil || apertures.count < 2
+        return try makeLensPlan(
+            lens.adjustment, amount: Double(lens.amount ?? 1),
+            profile: known ? profile : profile?.withoutVignetting,
+            shot: profile.map { LensShot(lensModel: $0.model, lensMaker: $0.maker, cameraModel: nil,
+                                         focalLength: lens.focalLength, aperture: lens.aperture) })
+    }
+
+    private func keptLensPlan(_ setting: String,
+                              _ make: (LensCatalogue) throws -> WebLensRequest.Plan) throws
+        -> WebLensRequest.Plan {
         let modified = Self.lensCatalogueURL.flatMap {
             try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date
         }
-        let key = "\(lens)|\(String(describing: image.lensShot))|"
-            + "\(modified?.timeIntervalSinceReferenceDate ?? 0)"
+        let key = "\(setting)|\(modified?.timeIntervalSinceReferenceDate ?? 0)"
         if let kept = lensPlanLock.withLock({ lensPlans.first { $0.key == key } }) { return kept.plan }
-        let plan = try makeLensPlan(image, lens)
+        let plan = try make(Self.lensCatalogueURL.flatMap { try? Data(contentsOf: $0) }
+            .flatMap { try? LensCatalogue.load(from: $0) } ?? LensCatalogue())
         lensPlanLock.withLock {
             lensPlans.append((key, plan))
             if lensPlans.count > 4 { lensPlans.removeFirst() }
@@ -2341,22 +2389,18 @@ public final class HostService {
         return plan
     }
 
-    private func makeLensPlan(_ image: HostImage, _ lens: SceneGeometry.Lens) throws
+    private static func makeLensPlan(_ adjustment: LensAdjustment, amount: Double,
+                                     profile: LensProfile?, shot: LensShot?) throws
         -> WebLensRequest.Plan {
-        let catalogue = Self.lensCatalogueURL.flatMap { try? Data(contentsOf: $0) }
-            .flatMap { try? LensCatalogue.load(from: $0) } ?? LensCatalogue()
-        var profile = lens.profileID.flatMap { id in catalogue.profiles.first { $0.id == id } }
-            ?? image.lensShot.flatMap(catalogue.match)
-        if lens.evened { profile = profile?.withoutVignetting }
         var request: [String: Any] = [
-            "adjustment": ["distortion": lens.distortion, "vignetting": lens.vignetting,
-                           "redCyan": lens.redCyan, "blueYellow": lens.blueYellow],
-            "amount": lens.amount ?? 1,
+            "adjustment": ["distortion": adjustment.distortion, "vignetting": adjustment.vignetting,
+                           "redCyan": adjustment.redCyan, "blueYellow": adjustment.blueYellow],
+            "amount": amount,
         ]
         if let profile {
             request["profile"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(profile))
         }
-        if let shot = image.lensShot {
+        if let shot {
             request["shot"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(shot))
         }
         return try JSONDecoder().decode(WebLensRequest.self,

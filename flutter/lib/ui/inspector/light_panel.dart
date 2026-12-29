@@ -8,11 +8,13 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 
 import '../../model/catalogue.dart';
+import '../../model/film_lens.dart';
 import '../../model/lens.dart';
 import '../../model/negative_document.dart';
 import '../kit/kit.dart';
 import '../theme/theme.dart';
 import 'controls.dart';
+import 'film_lens_section.dart';
 import 'grade_deck.dart';
 import 'lens_filters.dart';
 import 'lens_section.dart';
@@ -150,12 +152,15 @@ Section lensAndFiltersSection(InspectorControls c) {
   final brightnessChanged = !negative &&
       c.editor.active?.descriptor['cameraBrightness'] != null &&
       c.edit['cameraBrightness'] == false;
+  // The lens that exposed a negative is corrected too, after the one that scanned it.
+  final filmLens = isNegative(c.edit) && !c.browser;
   return Section(
     title: negative ? 'Lens' : 'Lens & Filters',
     initiallyOpen: false,
     changed: filters.isNotEmpty ||
         lens['enabled'] == true ||
         hasLensAdjustments(lens) ||
+        (filmLens && filmLensOf(c.editor.negatives.negative)['enabled'] == true) ||
         rawChanged ||
         brightnessChanged,
     onReset: () => c.editor.change({
@@ -163,6 +168,7 @@ Section lensAndFiltersSection(InspectorControls c) {
       'lens': defaultLens,
       'rawCorrections': true,
       if (!negative) 'cameraBrightness': true,
+      if (filmLens) 'negative': {...c.editor.negatives.negative!}..remove('filmLens'),
     }),
     children: [
       FlatSections(
@@ -173,6 +179,10 @@ Section lensAndFiltersSection(InspectorControls c) {
             const SizedBox(height: Metrics.controlGap),
           ],
           LensSection(editor: c.editor),
+          if (filmLens) ...[
+            const SizedBox(height: Metrics.controlGap),
+            FilmLensSection(editor: c.editor),
+          ],
         ]),
       ),
     ],

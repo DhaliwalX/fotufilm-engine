@@ -30,6 +30,7 @@ class LensSection extends StatelessWidget {
     if (doc != null) lenses.follow(doc, lens);
     final plan = lenses.plan;
     final correction = catalogue.control('lensCorrection');
+    final scanned = isNegative(editor.edit) && !editor.isBrowser;
 
     void change(Json next) => editor.change({'lens': next});
     void set(String key, double value) =>
@@ -64,8 +65,11 @@ class LensSection extends StatelessWidget {
           onChanged: (on) => editor.change({'cameraBrightness': on}),
         ),
       SwitchRow(
-        label: correction['title'] as String,
-        detail: correction['detail'] as String?,
+        // A negative has two: this one, and the one its film was exposed through.
+        label: scanned ? 'Scanning Lens' : correction['title'] as String,
+        detail: scanned
+            ? 'Correct the lens the film was photographed through to scan it.'
+            : correction['detail'] as String?,
         value: lens['enabled'] == true,
         onChanged: (on) => change({...lens, 'enabled': on}),
       ),
@@ -115,7 +119,7 @@ class LensSection extends StatelessWidget {
                 : null,
           ),
         ),
-        _LensProfileLibrary(lenses: lenses),
+        LensProfileLibrary(lenses: lenses),
         if (lenses.planError != null) Note(lenses.planError!),
       ],
     ]);
@@ -134,15 +138,15 @@ class LensSection extends StatelessWidget {
 }
 
 /// Lens Profiles: importing a lens-profile catalogue, and removing what was imported.
-class _LensProfileLibrary extends StatefulWidget {
-  const _LensProfileLibrary({required this.lenses});
+class LensProfileLibrary extends StatefulWidget {
+  const LensProfileLibrary({super.key, required this.lenses});
   final LensCorrection lenses;
 
   @override
-  State<_LensProfileLibrary> createState() => _LensProfileLibraryState();
+  State<LensProfileLibrary> createState() => _LensProfileLibraryState();
 }
 
-class _LensProfileLibraryState extends State<_LensProfileLibrary> {
+class _LensProfileLibraryState extends State<LensProfileLibrary> {
   bool _busy = false;
   String? _progress, _error;
 
