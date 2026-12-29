@@ -2,8 +2,10 @@
 #include "film/assets/spectral.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
+#include <optional>
 
 namespace film::assets {
 
@@ -109,6 +111,33 @@ std::array<double, 3> solveConstrainedLS(const std::array<std::array<double, 3>,
     return best;
 }
 
+// exp(x) for |x| < 700, within a couple of units in the last place. It has no branches or library calls, so a
+// loop over wavelength bands compiles to vector code; the unmix tables evaluate it hundreds of millions of times.
+inline double expInRange(double x) noexcept
+{
+    constexpr double kShift = 6755399441055744.0;  // 1.5 * 2^52: adding it leaves the rounded integer in the low bits
+    const double shifted = x * 1.4426950408889634 + kShift;
+    const double n = shifted - kShift;
+    const double r = (x - n * 6.93147180369123816490e-01) - n * 1.90821492927058770002e-10;
+    double p = 1.0 / 6227020800.0;
+    p = p * r + 1.0 / 479001600.0;
+    p = p * r + 1.0 / 39916800.0;
+    p = p * r + 1.0 / 3628800.0;
+    p = p * r + 1.0 / 362880.0;
+    p = p * r + 1.0 / 40320.0;
+    p = p * r + 1.0 / 5040.0;
+    p = p * r + 1.0 / 720.0;
+    p = p * r + 1.0 / 120.0;
+    p = p * r + 1.0 / 24.0;
+    p = p * r + 1.0 / 6.0;
+    p = p * r + 0.5;
+    p = p * r + 1.0;
+    p = p * r + 1.0;
+    return p * std::bit_cast<double>((std::bit_cast<uint64_t>(shifted) + 1023u) << 52);
+}
+
+inline double addLanes(const double (&v)[4]) noexcept { return (v[0] + v[1]) + (v[2] + v[3]); }
+
 } // namespace
 
 BaseAwareDyeUnmixer::BaseAwareDyeUnmixer(const std::array<Spectrum81, 3>& unit_dyes,
@@ -138,7 +167,96 @@ BaseAwareDyeUnmixer::BaseAwareDyeUnmixer(const std::array<Spectrum81, 3>& unit_d
             active_bands_[active_count_++] = static_cast<uint8_t>(i);
         }
     }
+    for (size_t k = 0; k < active_count_; ++k) {
+        const size_t i = active_bands_[k];
+        lane_base_t_[k] = base_t_[i];
+        for (int c = 0; c < 3; ++c) {
+            lane_dye_[c][k] = dyes_[c][i];
+            lane_weight_[c][k] = weights_[c][i];
+        }
+    }
+    for (int c = 0; c < 3 && active_count_ > 0; ++c) {
+        const auto [lo, hi] = std::minmax_element(lane_dye_[c].begin(), lane_dye_[c].begin() + active_count_);
+        dye_range_[c] = *hi - *lo;
+    }
     base_integral_d_ = forwardGrossDensity({0.0, 0.0, 0.0});
+}
+
+BaseAwareDyeUnmixer::Curvature BaseAwareDyeUnmixer::curvature(
+    const Lanes& t, const std::array<std::array<double, 3>, 3>& jac) const noexcept
+{
+    const size_t count = laneCount();
+    const double* e0 = lane_dye_[0].data();
+    const double* e1 = lane_dye_[1].data();
+    const double* e2 = lane_dye_[2].data();
+    Curvature out;
+    for (int c = 0; c < 3; ++c) {
+        const double* w = lane_weight_[c].data();
+        double sum[kLaneWidth] = {}, all[kLaneWidth] = {}, m[6][kLaneWidth] = {};
+        for (size_t k = 0; k < count; k += kLaneWidth) {
+            for (size_t l = 0; l < kLaneWidth; ++l) {
+                const double wt = w[k + l] * t[k + l];
+                const double a = wt * e0[k + l], b = wt * e1[k + l], y = wt * e2[k + l];
+                sum[l] += wt;
+                all[l] += std::abs(wt);
+                m[0][l] += a * e0[k + l];
+                m[1][l] += b * e1[k + l];
+                m[2][l] += y * e2[k + l];
+                m[3][l] += a * e1[k + l];
+                m[4][l] += a * e2[k + l];
+                m[5][l] += b * e2[k + l];
+            }
+        }
+        const double inv = 1.0 / std::max(addLanes(sum), 1e-30);
+        if (has_negative_weights_) out.cancel[c] = std::max(1.0, addLanes(all) * inv);
+        const auto& g = jac[c];
+        const double square[6] = {g[0] * g[0], g[1] * g[1], g[2] * g[2], g[0] * g[1], g[0] * g[2], g[1] * g[2]};
+        for (int k = 0; k < 6; ++k) out.second[c][k] = -kLn10 * (addLanes(m[k]) * inv - square[k]);
+    }
+    return out;
+}
+
+bool BaseAwareDyeUnmixer::cannotImprove(const std::array<double, 3>& from,
+                                        const std::array<double, 3>& to,
+                                        const std::array<std::array<double, 3>, 3>& jac,
+                                        const std::array<double, 3>& res,
+                                        const Curvature* curve,
+                                        double err2) const noexcept
+{
+    // Weigh each band by the light a channel reads through it. Along a step, the channel's density has second
+    // derivative -ln10 times the variance of (eps . step), and third derivative ln10^2 times its third central moment.
+    // Over values within a range r, with weights of one sign, those are at most r^2 / 4 and r^3 / (6 sqrt 3). With
+    // signed weights that cancel by k, |mean| <= k r/2 about the middle of the range and so on for the powers, so the
+    // third moment is at most (k + 3 k^2 + 2 k^3) r^3 / 8.
+    const std::array<double, 3> s = {to[0] - from[0], to[1] - from[1], to[2] - from[2]};
+    const double range = std::abs(s[0]) * dye_range_[0] + std::abs(s[1]) * dye_range_[1] + std::abs(s[2]) * dye_range_[2];
+    if (!curve && has_negative_weights_) return false;
+
+    // Between the two ends no band's light changes against another's by more than this factor.
+    const double grown = has_negative_weights_ ? std::exp(kLn10 * range) : 1.0;
+    double model2 = 0.0, off2 = 0.0, most = 1.0;
+    for (int c = 0; c < 3; ++c) {
+        double v = res[c] + jac[c][0] * s[0] + jac[c][1] * s[1] + jac[c][2] * s[2];
+        double off = kLn10 / 8.0 * range * range;
+        if (curve) {
+            const auto& h = curve->second[c];
+            v += 0.5 * (h[0] * s[0] * s[0] + h[1] * s[1] * s[1] + h[2] * s[2] * s[2])
+               + h[3] * s[0] * s[1] + h[4] * s[0] * s[2] + h[5] * s[1] * s[2];
+            double moment = 0.09622504486493764;
+            if (has_negative_weights_) {
+                const double left = 1.0 - curve->cancel[c] * (grown - 1.0);
+                if (!(left > 0.0)) return false;
+                const double k = curve->cancel[c] * grown / left;
+                moment = (k + 3.0 * k * k + 2.0 * k * k * k) / 8.0;
+                most = std::max(most, k);
+            }
+            off = kLn10 * kLn10 / 6.0 * moment * range * range * range;
+        }
+        model2 += v * v;
+        off2 += off * off;
+    }
+    // The margin covers the rounding of both sides.
+    return std::sqrt(model2) - std::sqrt(off2) > std::sqrt(err2) * (1.0 + 1e-12) + 1e-13 * most * most;
 }
 
 BaseAwareDyeUnmixer BaseAwareDyeUnmixer::forBasis(const std::array<Spectrum81, 3>& unit_dyes,
@@ -155,37 +273,51 @@ BaseAwareDyeUnmixer BaseAwareDyeUnmixer::forBasis(const std::array<Spectrum81, 3
     return BaseAwareDyeUnmixer(unit_dyes, base_mask, isoStatusMWeights());
 }
 
-bool BaseAwareDyeUnmixer::evalWithJacobian(const std::array<double, 3>& d,
+void BaseAwareDyeUnmixer::transmittances(const std::array<double, 3>& d, Lanes& out_t) const noexcept
+{
+    const size_t count = laneCount();
+    const double s0 = -kLn10 * d[0], s1 = -kLn10 * d[1], s2 = -kLn10 * d[2];
+    const double* e0 = lane_dye_[0].data();
+    const double* e1 = lane_dye_[1].data();
+    const double* e2 = lane_dye_[2].data();
+    const double* base = lane_base_t_.data();
+    double* out = out_t.data();
+    for (size_t k = 0; k < count; ++k) {
+        double x = s0 * e0[k] + s1 * e1[k] + s2 * e2[k];
+        x = x < -80.0 ? -80.0 : x;
+        x = x > 40.0 ? 40.0 : x;
+        out[k] = base[k] * expInRange(x);
+    }
+}
+
+bool BaseAwareDyeUnmixer::evalWithJacobian(const Lanes& t,
                                            std::array<double, 3>& out_gross_d,
                                            std::array<std::array<double, 3>, 3>& out_jac) const noexcept
 {
-    double sum[3] = {0.0, 0.0, 0.0};
-    double num[3][3] = {};
-    const double d0 = d[0], d1 = d[1], d2 = d[2];
-    for (size_t k = 0; k < active_count_; ++k) {
-        const size_t i = active_bands_[k];
-        const double e0 = dyes_[0][i];
-        const double e1 = dyes_[1][i];
-        const double e2 = dyes_[2][i];
-        const double exponent = std::clamp(-(d0 * e0 + d1 * e1 + d2 * e2) * kLn10, -80.0, 40.0);
-        const double T = base_t_[i] * std::exp(exponent);
-        const double w0 = weights_[0][i] * T;
-        const double w1 = weights_[1][i] * T;
-        const double w2 = weights_[2][i] * T;
-        sum[0] += w0; num[0][0] += w0 * e0; num[0][1] += w0 * e1; num[0][2] += w0 * e2;
-        sum[1] += w1; num[1][0] += w1 * e0; num[1][1] += w1 * e1; num[1][2] += w1 * e2;
-        sum[2] += w2; num[2][0] += w2 * e0; num[2][1] += w2 * e1; num[2][2] += w2 * e2;
-    }
+    const size_t count = laneCount();
     bool valid = true;
     for (int c = 0; c < 3; ++c) {
-        if (!(sum[c] > 1e-12) || !std::isfinite(sum[c])) valid = false;
-        double s = std::max(sum[c], 1e-30);
+        const double* w = lane_weight_[c].data();
+        double sum[kLaneWidth] = {};
+        double num[3][kLaneWidth] = {};
+        for (size_t k = 0; k < count; k += kLaneWidth) {
+            for (size_t l = 0; l < kLaneWidth; ++l) {
+                const double wt = w[k + l] * t[k + l];
+                sum[l] += wt;
+                num[0][l] += wt * lane_dye_[0][k + l];
+                num[1][l] += wt * lane_dye_[1][k + l];
+                num[2][l] += wt * lane_dye_[2][k + l];
+            }
+        }
+        const double total = addLanes(sum);
+        if (!(total > 1e-12) || !std::isfinite(total)) valid = false;
+        double s = std::max(total, 1e-30);
         out_gross_d[c] = -std::log10(s);
         double invS = 1.0 / s;
         for (int k = 0; k < 3; ++k) {
             // Exact derivative (valid for signed filter weights whenever sum[c] > 0):
             // d/dd_k [ -log10(sum W_c * 10^(-D_base - sum d_m eps_m)) ] = (sum W_c T eps_k) / (sum W_c T)
-            out_jac[c][k] = num[c][k] * invS;
+            out_jac[c][k] = addLanes(num[k]) * invS;
         }
     }
     return valid;
@@ -194,23 +326,27 @@ bool BaseAwareDyeUnmixer::evalWithJacobian(const std::array<double, 3>& d,
 bool BaseAwareDyeUnmixer::evalForwardGrossDensity(const std::array<double, 3>& net_d,
                                                   std::array<double, 3>& out_gross_d) const noexcept
 {
-    double sum[3] = {0.0, 0.0, 0.0};
-    const double d0 = net_d[0], d1 = net_d[1], d2 = net_d[2];
-    for (size_t k = 0; k < active_count_; ++k) {
-        const size_t i = active_bands_[k];
-        const double exponent = std::clamp(-(d0 * dyes_[0][i] + d1 * dyes_[1][i] + d2 * dyes_[2][i]) * kLn10, -80.0, 40.0);
-        const double T = base_t_[i] * std::exp(exponent);
-        sum[0] += weights_[0][i] * T;
-        sum[1] += weights_[1][i] * T;
-        sum[2] += weights_[2][i] * T;
+    Lanes t;
+    return evalForwardGrossDensity(net_d, out_gross_d, t);
+}
+
+bool BaseAwareDyeUnmixer::evalForwardGrossDensity(const std::array<double, 3>& net_d,
+                                                  std::array<double, 3>& out_gross_d,
+                                                  Lanes& t) const noexcept
+{
+    transmittances(net_d, t);
+    const size_t count = laneCount();
+    bool valid = true;
+    for (int c = 0; c < 3; ++c) {
+        const double* w = lane_weight_[c].data();
+        double sum[kLaneWidth] = {};
+        for (size_t k = 0; k < count; k += kLaneWidth) {
+            for (size_t l = 0; l < kLaneWidth; ++l) sum[l] += w[k + l] * t[k + l];
+        }
+        const double total = addLanes(sum);
+        if (!(total > 1e-12) || !std::isfinite(total)) valid = false;
+        out_gross_d[c] = -std::log10(std::max(total, 1e-30));
     }
-    const bool valid = (sum[0] > 1e-12 && sum[1] > 1e-12 && sum[2] > 1e-12 &&
-                        std::isfinite(sum[0]) && std::isfinite(sum[1]) && std::isfinite(sum[2]));
-    out_gross_d = {
-        -std::log10(std::max(sum[0], 1e-30)),
-        -std::log10(std::max(sum[1], 1e-30)),
-        -std::log10(std::max(sum[2], 1e-30))
-    };
     return valid;
 }
 
@@ -257,10 +393,11 @@ UnmixResult BaseAwareDyeUnmixer::unmixNetDensityBounded(const std::array<double,
         }
     }
     std::array<double, 3> cur_d{};
-    if (!evalForwardGrossDensity(d, cur_d)) {
+    Lanes light, trialLight;
+    if (!evalForwardGrossDensity(d, cur_d, light)) {
         // Clear base (0,0,0) always transmits positive light; start there if guess landed in a signed negative lobe.
         d = {0.0, 0.0, 0.0};
-        evalForwardGrossDensity(d, cur_d);
+        evalForwardGrossDensity(d, cur_d, light);
     }
 
     std::array<std::array<double, 3>, 3> J{};
@@ -270,7 +407,7 @@ UnmixResult BaseAwareDyeUnmixer::unmixNetDensityBounded(const std::array<double,
     int iter = 0;
 
     for (; iter < 40; ++iter) {
-        if (!evalWithJacobian(d, cur_d, J)) {
+        if (!evalWithJacobian(light, cur_d, J)) {
             break;
         }
         std::array<double, 3> res = {
@@ -282,6 +419,7 @@ UnmixResult BaseAwareDyeUnmixer::unmixNetDensityBounded(const std::array<double,
         if (maxRes < kTol) {
             return {d, maxRes, iter};
         }
+        std::optional<Curvature> curve;
         double curErr2 = res[0] * res[0] + res[1] * res[1] + res[2] * res[2];
 
         // Normal equations (J^T J + reg * I) step = -J^T res with adaptive Levenberg-Marquardt damping.
@@ -318,14 +456,25 @@ UnmixResult BaseAwareDyeUnmixer::unmixNetDensityBounded(const std::array<double,
                 };
                 double move = std::max({std::abs(trial[0] - d[0]), std::abs(trial[1] - d[1]), std::abs(trial[2] - d[2])});
                 if (move < kStepTol) break;
+                bool skip = cannotImprove(d, trial, J, res, curve ? &*curve : nullptr, curErr2);
+                if (!skip && !curve && (ls > 0 || lm > 0)) {
+                    // One step has been turned down, so more are likely to be: the curvature costs as much as one.
+                    curve = curvature(light, J);
+                    skip = cannotImprove(d, trial, J, res, &*curve, curErr2);
+                }
+                if (skip) {
+                    alpha *= 0.5;
+                    continue;
+                }
                 std::array<double, 3> td{};
-                if (evalForwardGrossDensity(trial, td)) {
+                if (evalForwardGrossDensity(trial, td, trialLight)) {
                     double r0 = td[0] - target_gross[0];
                     double r1 = td[1] - target_gross[1];
                     double r2 = td[2] - target_gross[2];
                     double err2 = r0 * r0 + r1 * r1 + r2 * r2;
                     if (err2 < curErr2) {
                         d = trial;
+                        light = trialLight;
                         reg = std::max(reg * 0.25, 1e-10);
                         accepted = true;
                         break;
@@ -362,6 +511,7 @@ UnmixResult BaseAwareDyeUnmixer::unmixGrossDensity(const std::array<double, 3>& 
         }
     }
     std::array<double, 3> cur_d{};
+    Lanes light;
     std::array<std::array<double, 3>, 3> J{};
     int iter = 0;
     const double kTol = std::max(tol, 1e-12);
@@ -369,7 +519,8 @@ UnmixResult BaseAwareDyeUnmixer::unmixGrossDensity(const std::array<double, 3>& 
     constexpr double kReg = 1e-10;
 
     for (; iter < 40; ++iter) {
-        evalWithJacobian(d, cur_d, J);
+        transmittances(d, light);
+        evalWithJacobian(light, cur_d, J);
         std::array<double, 3> res = {
             cur_d[0] - target_gross_integral_d[0],
             cur_d[1] - target_gross_integral_d[1],

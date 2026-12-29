@@ -112,6 +112,8 @@ struct FilmSimulateParams {
     float                carrier_filing_cell_px      =  1.0f;
     // Optional light leak (light_leak.hpp), resolved by the host; added to the exposure stage's output.
     std::optional<LightLeakParamsGPU> light_leak;
+    // The input's left and top pixel on the whole frame, for an input that is only part of it. Places the grain.
+    std::array<uint32_t, 2>           frame_origin_px{0u, 0u};
     // Optional RPR3 Tier 1B camera spectral observation (sensor-native direct inversion bypassing 3x3 matrix).
     CameraSensorObservation           camera_sensor{};
 };

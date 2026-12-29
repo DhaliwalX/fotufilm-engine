@@ -33,6 +33,18 @@ final class NegativeDocument: @unchecked Sendable {
                                               linearSamples: !NegativeScanImport.statesEncoding(data))
     }
 
+    private static let decodes = NSRecursiveLock()
+
+    /// Runs `body`, which draws a picture from a scan, once no other thread is drawing one. Core
+    /// Image's RAW decoder can stop for good when several threads draw from one scan at once, and
+    /// any picture of a scan, however small, decodes it whole. Everything that draws from a scan
+    /// goes through here.
+    static func decoding<T>(_ body: () throws -> T) rethrows -> T {
+        decodes.lock()
+        defer { decodes.unlock() }
+        return try body()
+    }
+
     // MARK: - Preparation
 
     /// Work an app does on the scan before an edit reads it: what the work is, and the scan it
@@ -62,7 +74,7 @@ final class NegativeDocument: @unchecked Sendable {
     func source(_ state: EditState, shouldContinue: (() -> Bool)? = nil) -> CIImage? {
         var scan = image
         if let preparation = Self.preparation?(self, state) {
-            guard let prepared = preparation.prepare(shouldContinue) else {
+            guard let prepared = Self.decoding({ preparation.prepare(shouldContinue) }) else {
                 return shouldContinue?() == false ? nil : image
             }
             scan = prepared
@@ -79,6 +91,7 @@ final class NegativeDocument: @unchecked Sendable {
     private var estimates: [EstimateKey: SIMD3<Float>] = [:]
     private var holders: [HolderKey: Holder?] = [:]
     private var measures: [(key: MeasureKey, measure: Measure)] = []
+    private var previews: [(key: PreviewKey, preview: ImageBuffer)] = []
 
     private var readCapture: NegativeScanCapture?
 
@@ -87,7 +100,9 @@ final class NegativeDocument: @unchecked Sendable {
     /// made of. Read once, when a reading or a control first asks, whichever thread that is on.
     var capture: NegativeScanCapture {
         if let kept = lock.withLock({ readCapture }) { return kept }
-        let read = NegativeScanImport.source(data: original, identifierHint: typeHint)
+        let read = Self.decoding {
+            NegativeScanImport.source(data: original, identifierHint: typeHint)
+        }
         lock.withLock { readCapture = read }
         return read
     }
@@ -156,9 +171,43 @@ final class NegativeDocument: @unchecked Sendable {
         var flareRGB: [Float]?
         var scanLight: NegativeScanCrosstalk.Light?
         var camera: String?
+        var sharesClearFilm: Bool
         var rollClear: [Float]?
         /// The picture area the framing is measured on in place of its crop.
         var area: [[Double]]?
+    }
+
+    /// A picture the readings take their samples of: the scan it is drawn from, and the framing it
+    /// is drawn under, nil for the scan whole.
+    private struct PreviewKey: Equatable {
+        var source: SourceKey
+        var framing: FilmRender.SceneKey?
+        var area: [[Double]]?
+    }
+
+    /// The whole scan at the readings' size.
+    private func wholePreview(_ state: EditState) throws -> ImageBuffer {
+        try readingPreview(PreviewKey(source: sourceKey(state))) { source(state) }
+    }
+
+    /// The scan at the readings' size as `key` names it, drawn from `picture`, and kept for the
+    /// latest three. Readings asked for together, as a drag asks for them, take the one drawn for
+    /// the first.
+    private func readingPreview(_ key: PreviewKey, of picture: () -> CIImage?) throws -> ImageBuffer {
+        func kept() -> ImageBuffer? {
+            lock.withLock { previews.first { $0.key == key }?.preview }
+        }
+        if let preview = kept() { return preview }
+        return try Self.decoding {
+            if let preview = kept() { return preview }
+            guard let picture = picture() else { throw CancellationError() }
+            let preview = try Self.samples(FilmRender.downsample(picture, longEdge: Self.readingEdge))
+            lock.withLock {
+                previews.append((key, preview))
+                if previews.count > 3 { previews.removeFirst() }
+            }
+            return preview
+        }
     }
 
     /// The thinnest film of the whole scan, standing in for clear film until some is picked
@@ -169,8 +218,7 @@ final class NegativeDocument: @unchecked Sendable {
         let filmBase = state.negative?.readsModel ?? false
         let key = EstimateKey(source: sourceKey(state), filmBase: filmBase)
         if let estimate = lock.withLock({ estimates[key] }) { return estimate }
-        guard let source = source(state) else { throw CancellationError() }
-        let preview = try Self.samples(FilmRender.downsample(source, longEdge: Self.readingEdge))
+        let preview = try wholePreview(state)
         guard let estimate = filmBase
             ? ApproximateNegativeScan.estimatedFilmBase(preview: preview)
             : ApproximateNegativeScan.estimatedBorder(preview: preview) else {
@@ -186,8 +234,7 @@ final class NegativeDocument: @unchecked Sendable {
     private func holder(_ state: EditState, border: SIMD3<Float>) throws -> Holder? {
         let key = HolderKey(source: sourceKey(state), border: border)
         if let kept = lock.withLock({ holders[key] }) { return kept }
-        guard let source = source(state) else { throw CancellationError() }
-        let preview = try Self.samples(FilmRender.downsample(source, longEdge: Self.readingEdge))
+        let preview = try wholePreview(state)
         let found = ApproximateNegativeScan.holder(border: border, preview: preview)
         lock.withLock {
             if holders.count >= 8 { holders.removeAll() }
@@ -201,14 +248,20 @@ final class NegativeDocument: @unchecked Sendable {
         let negative = state.negative ?? .init()
         let anchor = negative.resolvedBorderAnchor
         let activeStock = state.hasFilm ? FilmStock.negativeStock(id: state.stockID) : nil
+        // The framing alone: what a measure takes of the reading is named beside it, so a control
+        // that only changes how the measure is printed, such as Dmax, does not read the scan again.
+        var framing = FilmRender.SceneKey(state: state, longEdge: Self.readingEdge)
+        framing.negative = nil
+        framing.printsPlain = false
         let key = MeasureKey(source: sourceKey(state),
-                             framing: FilmRender.SceneKey(state: state, longEdge: Self.readingEdge),
+                             framing: framing,
                              border: negative.border, borderAnchor: anchor,
                              stockID: anchor == .backlight ? state.stockID : nil,
                              readsModel: negative.readsModel,
                              flare: negative.flare, flareRGB: negative.flareRGB,
                              scanLight: anchor == .backlight ? negative.scanLight : nil,
                              camera: anchor == .backlight ? negative.camera : nil,
+                             sharesClearFilm: negative.sharesClearFilm,
                              rollClear: negative.roll?.clear,
                              area: negative.pictureArea)
         if let kept = lock.withLock({ measures.first { $0.key == key } }) { return kept.measure }
@@ -231,21 +284,24 @@ final class NegativeDocument: @unchecked Sendable {
             ? negative.effectiveBorder(rawBorder, stock: activeStock, source: capture,
                                        fromEstimated: false)
             : rawBorder
-        guard let source = source(state) else { throw CancellationError() }
         // A picture area picked on the scan is measured in place of the crop, and whole
         // (`WebNativeEdit.Negative.pictureArea`): its four corners frame the scan as a
         // four-corner crop's do, whatever the edit is cropped to.
         let area = state.pictureAreaCorners
-        let picture: CIImage
-        if let corners = area {
-            var framing = state
-            framing.crop = nil
-            framing.cornerCrop = corners
-            picture = FilmRender.geometry(source, state: framing)
+        var preview: ImageBuffer
+        if area == nil, state.framesWholePicture {
+            preview = try wholePreview(state)
         } else {
-            picture = framed(source)
+            let picture = PreviewKey(source: key.source, framing: framing, area: negative.pictureArea)
+            preview = try readingPreview(picture) {
+                guard let source = source(state) else { return nil }
+                guard let corners = area else { return framed(source) }
+                var framing = state
+                framing.crop = nil
+                framing.cornerCrop = corners
+                return FilmRender.geometry(source, state: framing)
+            }
         }
-        var preview = try Self.samples(FilmRender.downsample(picture, longEdge: Self.readingEdge))
         var measure = Measure(border: border, anchorRGB: rawBorder,
                               clear: negative.sharesClearFilm
                                   ? ((sampledBorder && anchor == .backlight) ? border : own)
@@ -344,8 +400,10 @@ final class NegativeDocument: @unchecked Sendable {
         let rect = CGRect(x: point.x - side / 2 / extent.width, y: point.y - side / 2 / extent.height,
                           width: side / extent.width, height: side / extent.height)
             .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
-        let border = try NegativeScanImport.sampleBorder(image: framed, rect: rect,
-                                                         colorSpace: NegativeScanImport.filmSpace)
+        let border = try decoding {
+            try NegativeScanImport.sampleBorder(image: framed, rect: rect,
+                                                colorSpace: NegativeScanImport.filmSpace)
+        }
         return [border.x, border.y, border.z]
     }
 
@@ -432,8 +490,12 @@ final class NegativeDocument: @unchecked Sendable {
     static func picture(of scan: CIImage, longEdge: Int) -> CGImage? {
         let picture = FilmRender.downsample(scan, longEdge: longEdge)
         guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
-        return pictures.createCGImage(picture, from: picture.extent, format: .RGBA8,
-                                      colorSpace: space)
+        return decoding {
+            // The context keeps what it decoded of the scan until told otherwise.
+            defer { pictures.clearCaches() }
+            return pictures.createCGImage(picture, from: picture.extent, format: .RGBA8,
+                                          colorSpace: space)
+        }
     }
 
     // MARK: - Films
@@ -446,7 +508,7 @@ final class NegativeDocument: @unchecked Sendable {
         for preset in StockPreset.all where NegativeScanPrint.reads(preset.stock) {
             stocks[preset.id] = preset.stock
         }
-        guard let preview = try? Self.samples(FilmRender.downsample(image, longEdge: Self.readingEdge)),
+        guard let preview = try? readingPreview(PreviewKey(source: SourceKey()), of: { image }),
               let reading = NegativeFilmSuggestions.read(preview: preview) else { return [] }
         return NegativeFilmSuggestions(stocks: stocks, setup: capture.setup(light: .white))
             .suggest(reading, limit: 3)
@@ -459,7 +521,18 @@ final class NegativeDocument: @unchecked Sendable {
 
     /// Linear Rec. 2020 samples, the space a film reading takes its samples in.
     static func samples(_ image: CIImage) throws -> ImageBuffer {
-        try NegativeScanImport.samples(image, colorSpace: NegativeScanImport.filmSpace)
+        try decoding {
+            try NegativeScanImport.samples(image, colorSpace: NegativeScanImport.filmSpace)
+        }
+    }
+}
+
+private extension EditState {
+    /// Whether `FilmRender.geometry` leaves a picture as it is.
+    var framesWholePicture: Bool {
+        rotation % 4 == 0 && !flipH && abs(straighten) <= 0.001
+            && abs(perspectiveV) <= 0.001 && abs(perspectiveH) <= 0.001
+            && cornerCrop == nil && crop == nil
     }
 }
 

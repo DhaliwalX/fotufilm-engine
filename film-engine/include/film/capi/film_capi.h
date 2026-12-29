@@ -491,6 +491,13 @@ typedef struct ff_graph_desc {
     /* ---- Glow and output softness (struct_size compatible) ---- */
     float                 emulsion_glow_scale;          /* [0..2] multiple of the stock's emulsion scatter, default 1.0 (0 = off) */
     float                 output_softness_scale;        /* [0..4] multiple of the output medium's own blur, default 1.0 (0 = off) */
+
+    /* ---- Place on the whole frame (struct_size compatible) ----
+     * For an input that is only part of the frame, as a zoomed-in view is: the input's left and top pixel on
+     * the whole frame, then the whole frame's width and height, all at the input's own scale. Grain, paper
+     * texture, borders and the print vignette are then laid down where the whole frame has them. A width or
+     * height of 0 (the default) means the input is the whole frame. The light leak has its own window. */
+    uint32_t              frame_window_px[4];
 } ff_graph_desc_t;
 
 typedef struct ff_still_render_result {
@@ -855,6 +862,9 @@ ff_status_t ff_still_render_external(ff_session_still_t session,
                                      ff_still_render_result_t* out_result);
 ff_status_t ff_still_get_print_tone_state(ff_session_still_t session,
                                           ff_print_tone_state_t* out_state);
+/* The Auto Levels shift the last render metered on a negative, as digital_auto_shift takes it with
+ * digital_has_external_auto set; zero where it metered none. For printing part of a frame as its whole. */
+ff_status_t ff_still_get_digital_auto_shift(ff_session_still_t session, float out_shift[3]);
 
 /* Exact FP64 signed-lobe nonlinear broadband unmix of a single net scan density triplet for stock_id.
  * Writes canonical Vogel unit-peak analytical net dye densities into out_analytical_d[3]. */

@@ -102,6 +102,7 @@ uint64_t hashSimulateKey(uint64_t scene_tex_id, uint64_t scene_hash, uint64_t st
     h = hashPod(sim.carrier_filing_depth_px, h);
     h = hashPod(sim.carrier_filing_cell_px, h);
     h = hashLightLeak(sim.light_leak, h);
+    h = hashPod(sim.frame_origin_px, h);
     if (sim.camera_sensor.active) {
         h = hashPod(sim.camera_sensor.active, h);
         h = hashPod(sim.camera_sensor.input_is_camera_linear, h);
@@ -416,7 +417,7 @@ FilmEngineRuntime::FilmEngineRuntime(IGpuDevice& device,
     , pack_(pack)
     , pool_(device, transient_pool_budget_bytes)
     , lut_cache_(device, lut_cache_entries)
-    , grain_engine_(device, 1, 2)
+    , grain_engine_(device)
     , light_leak_(device)
 {}
 
@@ -486,7 +487,7 @@ MissingGrainVarianceTable FilmEngineRuntime::computeMissingGrainVarianceForRunti
     const uint32_t expH = std::max(1u, static_cast<uint32_t>(std::lround(
         static_cast<double>(full_h) * (static_cast<double>(expW) / static_cast<double>(full_w)))));
 
-    // Fetch export pitch atlas first, then preview pitch atlas (keeps preview MRU in 2-slot pitch LRU).
+    // Fetch export pitch atlas first, then preview pitch atlas (keeps preview MRU in the pitch LRU).
     auto expAtlas  = prepareEmulsionPitchAtlas(stock, sim, expW, expH);
     auto prevAtlas = prepareEmulsionPitchAtlas(stock, sim, full_w, full_h);
     if (!expAtlas || !prevAtlas) {
@@ -1127,6 +1128,8 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
         mp.halo_weight  = scatter.total_mono_weight;
         mp.dst_offset_x = dst_offset_x;
         mp.dst_offset_y = dst_offset_y;
+        mp.grain_origin_x = sim.frame_origin_px[0];
+        mp.grain_origin_y = sim.frame_origin_px[1];
         for (int i = 0; i < 4; ++i) mp.carrier_rect[i] = sim.carrier_rect_px[i];
         mp.carrier_geom[0] = std::max(sim.carrier_corner_px, 0.0f);
         mp.carrier_geom[1] = sim.carrier_shadow_radius_px;
@@ -1252,6 +1255,8 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
         std::memcpy(fp.halo_weights, haloW, sizeof(haloW));
         fp.dst_offset_x     = dst_offset_x;
         fp.dst_offset_y     = dst_offset_y;
+        fp.grain_origin_x   = sim.frame_origin_px[0];
+        fp.grain_origin_y   = sim.frame_origin_px[1];
         for (int i = 0; i < 4; ++i) fp.carrier_rect[i] = sim.carrier_rect_px[i];
         fp.carrier_geom[0]  = std::max(sim.carrier_corner_px, 0.0f);
         fp.carrier_geom[1]  = sim.carrier_shadow_radius_px;
@@ -2299,6 +2304,8 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
                     mp.halo_weight  = scatter.total_mono_weight;
                     mp.dst_offset_x = dstOffX;
                     mp.dst_offset_y = dstOffY;
+                    mp.grain_origin_x = req.simulate.frame_origin_px[0];
+                    mp.grain_origin_y = req.simulate.frame_origin_px[1];
                     for (int i = 0; i < 4; ++i) mp.carrier_rect[i] = req.simulate.carrier_rect_px[i];
                     mp.carrier_geom[0] = std::max(req.simulate.carrier_corner_px, 0.0f);
                     mp.carrier_geom[1] = req.simulate.carrier_shadow_radius_px;
@@ -2393,6 +2400,8 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
                 std::memcpy(fp.halo_weights, haloW, sizeof(haloW));
                 fp.dst_offset_x     = dstOffX;
                 fp.dst_offset_y     = dstOffY;
+                fp.grain_origin_x   = req.simulate.frame_origin_px[0];
+                fp.grain_origin_y   = req.simulate.frame_origin_px[1];
                 for (int i = 0; i < 4; ++i) fp.carrier_rect[i] = req.simulate.carrier_rect_px[i];
                 fp.carrier_geom[0]  = std::max(req.simulate.carrier_corner_px, 0.0f);
                 fp.carrier_geom[1]  = req.simulate.carrier_shadow_radius_px;

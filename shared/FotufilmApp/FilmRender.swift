@@ -214,6 +214,42 @@ enum FilmRender {
         }
     }
 
+    /// `requested` widened by the pixels around it that this edit's film reads; nil when the
+    /// backend cannot say how many.
+    private static func prepared(
+        _ requested: PreviewViewport, state: EditState,
+        sensorFrame: SensorFrame?, coverage: Float, printingScan: Bool
+    ) -> PreviewViewport? {
+        guard let stock = state.stock else { return requested }
+        var options = state.options(sensor: sensorFrame)
+        options.frameCoverage = coverage
+        let density = requested.densityReferencePixelSize
+        let invocation = FilmEngineInvocation(
+            stock: stock, options: options,
+            width: max(1, Int(density.width)),
+            height: max(1, Int(density.height)))
+        // Layered transport currently solves the complete virtual frame so tails and
+        // reduction-grid phases remain identical while panning and zooming.
+        var support: Int
+        if let backend = backend(printingScan: printingScan) {
+            do { support = try backend.spatialSupport(for: invocation) }
+            catch {
+                print("FilmRender backend region sizing failed: \(error)")
+                return nil
+            }
+        } else {
+            support = options.transportConstruction(for: stock) == nil
+                ? invocation.spatialSupport
+                : Int(max(requested.virtualFrameSize.width, requested.virtualFrameSize.height))
+        }
+        if let selection = state.selective, selection.hasSelection, selection.kind == .subject {
+            support = max(support, SubjectMask.reach(
+                edge: selection.subjectEdge, feather: selection.subjectFeather,
+                longEdge: max(requested.virtualFrameSize.width, requested.virtualFrameSize.height)))
+        }
+        return requested.addingSpatialSupport(support)
+    }
+
     /// The photograph as the emulsion receives it: scene-linear, placed, and
     /// at the resolution it will be developed at.
     struct Scene: @unchecked Sendable {
@@ -266,6 +302,14 @@ enum FilmRender {
         /// the scan by (`NegativeDocument.reading`). The pixels are then the framed scan, linear
         /// Rec. 2020, except in Normal, where they are already its plain positive.
         var scanMeasure: NegativeDocument.Measure? = nil
+
+        /// Whether this scene is the part of the frame `requested` would make for `state`, with all
+        /// the pixels around it that the film reads. The rest of its key is the caller's to compare.
+        func holds(_ requested: PreviewViewport, for state: EditState) -> Bool {
+            viewport != nil && viewport == FilmRender.prepared(
+                requested, state: state, sensorFrame: sensorFrame, coverage: frameCoverage,
+                printingScan: scanMeasure != nil && state.hasFilm)
+        }
 
         /// Blocks until `rows` have been laid down. Free — not even a lock — on a settled scene.
         func waitForRows(through row: Int) {
@@ -320,6 +364,8 @@ enum FilmRender {
             case scanPrint
         }
         fileprivate let storage: Storage
+        /// The readings of a selection's own develop, which is printed over the photograph's.
+        fileprivate var selected: Storage?
 
         /// Measurements are owned by the backend instance that created them. A newly installed
         /// backend must measure again instead of interpreting another renderer's cached context.
@@ -368,8 +414,17 @@ enum FilmRender {
         of scene: Scene, state: EditState,
         negative: NegativeViewing? = nil
     ) -> DetailMeasurements? {
-        if printsScan(scene, state: state) { return DetailMeasurements(storage: .scanPrint) }
-        if let backend = backendRegistry.current() {
+        if let selection = state.selective, selection.hasSelection {
+            var base = state
+            base.selective = nil
+            guard var ground = detailMeasurements(of: scene, state: base, negative: negative),
+                  let over = detailMeasurements(of: scene, state: selection.edit.applying(to: base),
+                                                negative: negative) else { return nil }
+            ground.selected = over.storage
+            return ground
+        }
+        let printingScan = printsScan(scene, state: state)
+        if let backend = backend(printingScan: printingScan) {
             do {
                 return DetailMeasurements(storage: .backend(backend,
                     try backend.detailMeasurements(of: scene, state: state, negative: negative)))
@@ -379,7 +434,7 @@ enum FilmRender {
             }
         }
         // Without an installed renderer there is nothing to measure with.
-        return nil
+        return printingScan ? DetailMeasurements(storage: .scanPrint) : nil
     }
 
     /// Develops and publishes only a viewport's valid core. Histograms remain whole-frame
@@ -391,6 +446,11 @@ enum FilmRender {
         report: Reporter? = nil, shouldContinue: (() -> Bool)? = nil
     ) -> RegionOutput? {
         guard let viewport = scene.viewport, shouldContinue?() != false else { return nil }
+        if let selection = state.selective, selection.hasSelection {
+            return developSelectionDetail(scene, viewport: viewport, state: state, selection: selection,
+                measurements: measurements, hdr: hdr, dynamicRange: dynamicRange, exact: exact,
+                negative: negative, report: report, shouldContinue: shouldContinue)
+        }
         if let backend = backend(printingScan: printsScan(scene, state: state)) {
             do {
                 let output = try backend.developRegion(DevelopmentRequest(scene: scene, state: state,
@@ -559,34 +619,12 @@ enum FilmRender {
                 return resample(framed, longEdge: longEdge)
             }
 
-            var prepared = requestedViewport
             let coverage = requestedViewport.frameCoverage(
                 composedWith: frameCoverage)
-            if let stock = state.stock {
-                var options = state.options(
-                    sensor: usesSourceFrame ? source.sensorFrame : nil)
-                options.frameCoverage = coverage
-                let density = requestedViewport.densityReferencePixelSize
-                let invocation = FilmEngineInvocation(
-                    stock: stock, options: options,
-                    width: max(1, Int(density.width)),
-                    height: max(1, Int(density.height)))
-                // Layered transport currently solves the complete virtual frame so tails and
-                // reduction-grid phases remain identical while panning and zooming.
-                let support: Int
-                if let backend = backend(printingScan: printingScan) {
-                    do { support = try backend.spatialSupport(for: invocation) }
-                    catch {
-                        print("FilmRender backend region sizing failed: \(error)")
-                        return nil
-                    }
-                } else {
-                    support = options.transportConstruction(for: stock) == nil
-                        ? invocation.spatialSupport
-                        : Int(max(requestedViewport.virtualFrameSize.width, requestedViewport.virtualFrameSize.height))
-                }
-                prepared = requestedViewport.addingSpatialSupport(support)
-            }
+            guard let prepared = Self.prepared(
+                requestedViewport, state: state,
+                sensorFrame: usesSourceFrame ? source.sensorFrame : nil,
+                coverage: coverage, printingScan: printingScan) else { return nil }
             viewport = prepared
             frameCoverage = coverage
             let unit = UnitCropCoordinates.verticallyFlipped(
@@ -649,6 +687,22 @@ enum FilmRender {
         }
 
         let pixels = buffer
+        func rasterize(_ finished: ((_ rows: Int) -> Void)? = nil) {
+            func draw() {
+                ImageResampling.rasterizeLinearFloat(
+                    placed, into: pixels.baseAddress,
+                    width: width, height: height,
+                    context: context, colorSpace: linearSpace,
+                    sink: { band, byteOffset, byteCount in
+                        rasterizeBand(band, byteOffset: byteOffset, byteCount: byteCount)
+                        finished?((byteOffset + byteCount) / rowBytes)
+                    })
+                // The context keeps what it decoded until told otherwise, and a full-size develop
+                // needs that memory.
+                if width * height > largestPreviewPixels { context.clearCaches() }
+            }
+            if document == nil { draw() } else { NegativeDocument.decoding(draw) }
+        }
         var watermark: RowWatermark?
         if streaming && !deferPlainDenoise {
             let ready = RowWatermark()
@@ -658,14 +712,9 @@ enum FilmRender {
                 detail: "\(width) × \(height) px, float, streaming"))
             let rasterizeStart = Date()
             rasterizeQueue.async {
-                ImageResampling.rasterizeLinearFloat(
-                    placed, into: pixels.baseAddress,
-                    width: width, height: height,
-                    context: context, colorSpace: linearSpace,
-                    sink: { band, byteOffset, byteCount in
-                        rasterizeBand(band, byteOffset: byteOffset, byteCount: byteCount)
-                        ready.publish(through: (byteOffset + byteCount) / rowBytes)
-                    })
+                rasterize {
+                    ready.publish(through: $0)
+                }
                 ready.publish(through: height)
                 ready.finish()
                 report?(.finished(
@@ -674,13 +723,7 @@ enum FilmRender {
             }
         } else {
             time(.rasterize, "\(width) × \(height) px, float") {
-                ImageResampling.rasterizeLinearFloat(
-                    placed, into: pixels.baseAddress,
-                    width: width, height: height,
-                    context: context, colorSpace: linearSpace,
-                    sink: { band, byteOffset, byteCount in
-                        rasterizeBand(band, byteOffset: byteOffset, byteCount: byteCount)
-                    })
+                rasterize()
             }
             if deferPlainDenoise, let plainScan {
                 // Seam-free banded-with-halo density denoise followed by Plain positive conversion.
@@ -773,6 +816,9 @@ enum FilmRender {
     /// device's, and only a measurement that can switch them independently says which paid.
     static let serialScene = serialExport
         || ProcessInfo.processInfo.environment["FOTUFILM_SERIAL_SCENE"] == "1"
+
+    /// A scene of more pixels than this is an export's or a full-size preview's.
+    private static let largestPreviewPixels = 8_400_000
 
     private static let rasterizeQueue = DispatchQueue(
         label: "fotufilm.scene.rasterize", qos: .userInitiated)
@@ -1152,7 +1198,8 @@ enum FilmRender {
             scene.placeSelectionMask?($0) ?? $0
         }
         return SelectiveMask.image(over: guide, extent: guide.extent, state: state,
-            subjects: nil, colorSpace: selectionColorSpace, placedSubject: subject)
+            subjects: nil, colorSpace: selectionColorSpace, placedSubject: subject,
+            longEdge: scene.viewport.map { max($0.virtualFrameSize.width, $0.virtualFrameSize.height) })
     }
 
     /// Hit testing uses the same placement as the rendered subject mask, including crop and lens.
@@ -1214,6 +1261,41 @@ enum FilmRender {
         return (Rendered(image: image, hdrImage: hdrImage),
                 collectHistogram ? selectionHistogram(image) : nil,
                 collectHistogram ? hdrImage.map(selectionHistogram) : nil)
+    }
+
+    /// The part of a photograph with a selection that its viewport shows: the photograph's print and
+    /// the selection's, each as metered over the whole, and the mask made at the part's own pixels.
+    private static func developSelectionDetail(
+        _ scene: Scene, viewport: PreviewViewport, state: EditState, selection: SelectiveState,
+        measurements: DetailMeasurements, hdr: Bool, dynamicRange: AppSettings.DynamicRange,
+        exact: Bool, negative: NegativeViewing?, report: Reporter?, shouldContinue: (() -> Bool)?
+    ) -> RegionOutput? {
+        var base = state
+        base.selective = nil
+        func print(_ state: EditState, _ measurements: DetailMeasurements) -> RegionOutput? {
+            developDetail(scene, measurements: measurements, state: state, hdr: hdr,
+                          dynamicRange: dynamicRange, exact: exact, negative: negative,
+                          report: report, shouldContinue: shouldContinue)
+        }
+        guard let selected = measurements.selected,
+              let plain = selectionSource(scene),
+              let whole = selectionMask(scene, state: selection, source: plain),
+              let ground = print(base, measurements),
+              let over = print(selection.edit.applying(to: base), DetailMeasurements(storage: selected)),
+              shouldContinue?() != false else { return nil }
+        // The mask covers the pixels around the part too, and Core Image counts from the bottom.
+        let shown = viewport.displayCropPixelRect.integral
+        let mask = whole.transformed(by: CGAffineTransform(
+            translationX: -shown.minX, y: shown.maxY - CGFloat(scene.height)))
+        guard let image = compositeSelection(ground: ground.rendered.image, over: over.rendered.image,
+                                             mask: mask, state: selection) else { return nil }
+        var hdrImage: CGImage?
+        if let groundHDR = ground.rendered.hdrImage, let overHDR = over.rendered.hdrImage {
+            guard let blended = compositeSelection(ground: groundHDR, over: overHDR, mask: mask,
+                                                   state: selection) else { return nil }
+            hdrImage = blended
+        }
+        return RegionOutput(rendered: Rendered(image: image, hdrImage: hdrImage), viewport: viewport)
     }
 
     /// Count delivered channel values, just as the ordinary develop does, in bounded row storage.
@@ -1637,8 +1719,11 @@ enum FilmRender {
         guard let decoded = source.decoded(longEdge: longEdge,
                                            decodeMode: .expandedHDR)
         else { return nil }
-        return context.createCGImage(decoded, from: decoded.extent,
-                                     format: .RGBA8, colorSpace: outputSpace)
+        func draw() -> CGImage? {
+            context.createCGImage(decoded, from: decoded.extent,
+                                  format: .RGBA8, colorSpace: outputSpace)
+        }
+        return source.scanDocument == nil ? draw() : NegativeDocument.decoding(draw)
     }
 
     static func downsample(_ image: CIImage, longEdge: Int) -> CIImage {
@@ -2095,6 +2180,9 @@ struct Rendered {
     /// 16-bit PNG cICP PQ/HLG, AVIF, 16f/32f OpenEXR, 32-bit Float TIFF) and 384-bin HDR histogram.
     var linearHDR: [Float]? = nil
 
+    /// The same master in a file, in place of the array: see `moveLinearHDRToFile`.
+    var linearHDRFile: MappedBuffer? = nil
+
     /// The negative's own record — camera, lens, exposure, place — carried
     /// from the source file into whatever the writers below produce.
     var metadata: [String: Any]? = nil
@@ -2171,6 +2259,32 @@ struct Rendered {
             base.properties.merging(carried) { _, kept in kept })
     }
 
+    /// Lets go of the HLG picture where the linear master is there to write from: 8 bytes a pixel for nothing.
+    mutating func keepOnlyLinearHDR() {
+        if linearHDR != nil { hdrImage = nil }
+    }
+
+    /// Moves a large linear master out of memory for the time a file takes to write. It is 16 bytes a pixel, held
+    /// beside all that Core Image needs for the encode. Without the disk space for it, it stays where it is.
+    mutating func moveLinearHDRToFile() {
+        guard let linear = linearHDR, linear.count * 4 >= 128 << 20,
+              let file = MappedBuffer(byteCount: linear.count * 4, storage: .boundedMemory(upTo: 0)) else { return }
+        let stored = linear.withUnsafeBytes { source -> Bool in
+            // A piece at a time, each let go of as it is written.
+            let piece = 32 << 20
+            for start in stride(from: 0, to: source.count, by: piece) {
+                let count = min(piece, source.count - start)
+                guard file.store(from: source.baseAddress! + start, byteOffset: start, byteCount: count) == count
+                else { return false }
+                file.flush(byteOffset: start, byteCount: count)
+            }
+            return true
+        }
+        guard stored else { return }
+        linearHDRFile = file
+        linearHDR = nil
+    }
+
     /// Multi-format HDR writer supporting ISO 21496-1 HEIC & JPEG gain maps, 16-bit PNG (`cICP`
     /// PQ/HLG + `mDCv`/`cLLi`), AVIF, 16f/32f OpenEXR, 32-bit Float TIFF, and JPEG XL.
     @discardableResult
@@ -2180,14 +2294,15 @@ struct Rendered {
                   linearGamut: HDRColorGamut = .rec2020,
                   targetHeadroomStops: Float = 3.0,
                   metadata policy: ExportMetadataPolicy) -> Bool {
-        if let linearHDR, linearHDR.count >= image.width * image.height * 4 {
+        let pixels = image.width * image.height
+        if (linearHDRFile?.byteCount ?? 0) >= pixels * 16 || (linearHDR?.count ?? 0) >= pixels * 4 {
             var props = metadata(applying: policy) ?? [:]
             if orientation != .up {
                 props[kCGImagePropertyOrientation as String] = orientation.rawValue
             }
-            let req = HDRStillEncoderApple.Request(
+            var req = HDRStillEncoderApple.Request(
                 sdrImage: image,
-                hdrLinearDisplayP3: linearHDR,
+                hdrLinearDisplayP3: linearHDR ?? [],
                 width: image.width,
                 height: image.height,
                 quality: quality,
@@ -2196,6 +2311,7 @@ struct Rendered {
                 linearGamut: linearGamut,
                 targetHeadroomStops: targetHeadroomStops,
                 properties: props)
+            req.hdrLinearFile = linearHDRFile
             do {
                 try HDRStillEncoderApple.write(req, mimeType: mimeType, to: url)
                 return true

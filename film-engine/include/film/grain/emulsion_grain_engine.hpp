@@ -19,6 +19,9 @@
 //          on GPU, and normalizes into a zero-mean unit-variance RGBA16Float Texture3D + 1 KB
 //          per-level calibration table (`gGrainTable`) ready for ~6-tap hardware trilinear
 //          hexagonal Voronoi sampling at runtime!
+//        - Kept up to a byte budget rather than a count: a 4K-class atlas is 2 MB and a >100 MP one
+//          32 MB. The sizes one photograph is developed at (draft, settled, zoomed, export) stay
+//          cached together, and thumbnails of other films give way before any of them.
 //
 // Zero steady-state allocations in StreamSession once prepared; strictly bounded VRAM footprint.
 
@@ -69,9 +72,13 @@ struct PitchGrainAtlas {
 
 class EmulsionGrainEngine {
 public:
+    // Pitch atlases a cache of any budget keeps, so a preview and its export never rebuild each other.
+    static constexpr size_t kMinPitchEntries = 2;
+    static constexpr uint64_t kDefaultPitchBudgetBytes = 48ull << 20;
+
     explicit EmulsionGrainEngine(compute::IGpuDevice& device,
                                  size_t max_fine_entries = 1,
-                                 size_t max_pitch_entries = 2);
+                                 uint64_t pitch_budget_bytes = kDefaultPitchBudgetBytes);
     ~EmulsionGrainEngine();
 
     EmulsionGrainEngine(const EmulsionGrainEngine&) = delete;
@@ -127,6 +134,8 @@ public:
 
     uint64_t fineBuilds() const noexcept { return fine_builds_; }
     uint64_t pitchBuilds() const noexcept { return pitch_builds_; }
+    size_t   pitchEntries() const noexcept;
+    uint64_t pitchBytes() const noexcept;
 
 private:
     struct FineEntry {
@@ -141,9 +150,14 @@ private:
         uint64_t        key = 0;
         PitchGrainAtlas atlas{};
         uint32_t        pin_count = 0;
+        bool            thumbnail = false; // Pixels too coarse for anything but a small picture
     };
 
-    void evictUnpinnedPitchLocked(size_t target_max);
+    static uint32_t pitchGridSide(float eff_foot_x_um, float eff_foot_y_um) noexcept;
+    static uint64_t pitchAtlasBytes(uint32_t grid_side) noexcept;
+    uint64_t pitchBytesLocked() const noexcept;
+    // Evicts until `incoming_bytes` more fit: thumbnails first, then the rest, oldest first.
+    void evictUnpinnedPitchLocked(uint64_t incoming_bytes);
 
     bool ensurePipelines(bool fail_on_archive_miss = false);
     uint64_t hashFineKey(const EmulsionGrainRequest& req) const noexcept;
@@ -166,8 +180,8 @@ private:
     void destroyPitchEntry(PitchEntry& e);
 
     compute::IGpuDevice& device_;
-    size_t               max_fine_entries_  = 1;
-    size_t               max_pitch_entries_ = 2;
+    size_t               max_fine_entries_   = 1;
+    uint64_t             pitch_budget_bytes_ = kDefaultPitchBudgetBytes;
 
     mutable std::mutex                mtx_;
     bool                              pipelines_ready_ = false;

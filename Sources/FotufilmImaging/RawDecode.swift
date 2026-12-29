@@ -563,11 +563,14 @@ public enum RawDecode {
         return description.contains("GainMap") || description.contains("vignetteCorrection")
     }
 
-    /// The numbers a description gives `name`; nil unless it gives them once.
+    /// The numbers a description gives `name`; nil unless it gives them once. macOS 27 puts a
+    /// space before a name, and iPadOS 26 only the comma that ends what is before it.
     fileprivate static func values(after name: String, in description: String) -> [Float]? {
-        let parts = description.components(separatedBy: " " + name)
-        guard parts.count == 2 else { return nil }
-        return parts[1].prefix { "0123456789.e-+ ".contains($0) }
+        let found = [" ", ","].flatMap {
+            description.components(separatedBy: $0 + name).dropFirst()
+        }
+        guard found.count == 1 else { return nil }
+        return found[0].prefix { "0123456789.e-+ ".contains($0) }
             .split(separator: " ").compactMap { Float($0) }
     }
 

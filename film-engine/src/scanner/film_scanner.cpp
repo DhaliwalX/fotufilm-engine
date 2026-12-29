@@ -3,6 +3,7 @@
 #include "film/graph/gpu_params.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #ifndef __EMSCRIPTEN__
@@ -656,7 +657,9 @@ PreparedScanUnmix FilmScanner::prepareScanUnmix(uint32_t src_width,
     const bool isMono = (mat->layout == DensityLayout::MonoSilver);
     const float chromaNr = isMono ? 0.0f : std::clamp(cfg.chroma_denoise, 0.0f, 1.0f);
     const float lumaNr   = std::clamp(cfg.luma_denoise, 0.0f, 1.0f);
-    const auto denoisePasses = buildDenoisePasses(src_width, src_height, cfg, isMono);
+    const auto denoisePasses = buildDenoisePasses(
+        cfg.frame_width_px > 0u ? cfg.frame_width_px : src_width,
+        cfg.frame_height_px > 0u ? cfg.frame_height_px : src_height, cfg, isMono);
     const bool willDenoise = !denoisePasses.empty();
     if (willDenoise) {
         auto pso = isMono ? pso_denoise_mono_ : pso_denoise_color_;
@@ -803,13 +806,17 @@ PreparedScanUnmix FilmScanner::prepareScanUnmix(uint32_t src_width,
 
         auto it = color_unmix_cache_.find(cacheKey);
         if (it == color_unmix_cache_.end()) {
-            if (color_unmix_cache_.size() >= 16) {
-                for (auto victim = color_unmix_cache_.begin(); victim != color_unmix_cache_.end(); ++victim) {
-                    if (victim->first != 0x5CA00001ull) {
-                        if (victim->second.lut_tex.valid()) device_.destroyTexture(victim->second.lut_tex);
-                        color_unmix_cache_.erase(victim);
-                        break;
+            if (color_unmix_cache_.size() >= kMaxColorUnmix) {
+                auto victim = color_unmix_cache_.end();
+                for (auto e = color_unmix_cache_.begin(); e != color_unmix_cache_.end(); ++e) {
+                    if (e->first != 0x5CA00001ull &&
+                        (victim == color_unmix_cache_.end() || e->second.last_use < victim->second.last_use)) {
+                        victim = e;
                     }
+                }
+                if (victim != color_unmix_cache_.end()) {
+                    if (victim->second.lut_tex.valid()) device_.destroyTexture(victim->second.lut_tex);
+                    color_unmix_cache_.erase(victim);
                 }
             }
 
@@ -865,12 +872,14 @@ PreparedScanUnmix FilmScanner::prepareScanUnmix(uint32_t src_width,
 #ifndef __EMSCRIPTEN__
             unsigned int nThreads = std::min<unsigned int>(std::max<unsigned int>(1u, std::thread::hardware_concurrency()), 8u);
             if (nThreads > 1u) {
+                // Slices are handed out one at a time: they differ in work, and a phone's or tablet's cores in speed.
+                std::atomic<uint32_t> nextSlice{0};
                 std::vector<std::thread> workers;
                 workers.reserve(nThreads);
                 for (unsigned int t = 0; t < nThreads; ++t) {
-                    uint32_t zb = (kDim * t) / nThreads;
-                    uint32_t ze = (kDim * (t + 1u)) / nThreads;
-                    if (zb < ze) workers.emplace_back(fillSlices, zb, ze);
+                    workers.emplace_back([&] {
+                        for (uint32_t z = nextSlice.fetch_add(1); z < kDim; z = nextSlice.fetch_add(1)) fillSlices(z, z + 1);
+                    });
                 }
                 for (auto& th : workers) th.join();
             } else {
@@ -895,6 +904,7 @@ PreparedScanUnmix FilmScanner::prepareScanUnmix(uint32_t src_width,
             }
             it = color_unmix_cache_.emplace(cacheKey, entry).first;
         }
+        it->second.last_use = ++color_unmix_uses_;
 
         const auto& entry = it->second;
         std::array<float, 9> fallbackMat = entry.own_diag_mat;
@@ -1092,8 +1102,10 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
     res.developed.domain.roi_h          = effRoi.h;
     res.developed.domain.gate_width_mm  = cfg.gate_width_mm;
     res.developed.domain.gate_height_mm = cfg.gate_height_mm;
-    res.developed.domain.px_per_mm_x    = static_cast<float>(sd.width)  / std::max(cfg.gate_width_mm, 1.0f);
-    res.developed.domain.px_per_mm_y    = static_cast<float>(sd.height) / std::max(cfg.gate_height_mm, 1.0f);
+    const uint32_t frameW = cfg.frame_width_px  > 0u ? cfg.frame_width_px  : sd.width;
+    const uint32_t frameH = cfg.frame_height_px > 0u ? cfg.frame_height_px : sd.height;
+    res.developed.domain.px_per_mm_x    = static_cast<float>(frameW) / std::max(cfg.gate_width_mm, 1.0f);
+    res.developed.domain.px_per_mm_y    = static_cast<float>(frameH) / std::max(cfg.gate_height_mm, 1.0f);
     res.developed.exposure_ref          = ExposureReference::UnknownUncalibrated;
     return res;
 }

@@ -130,6 +130,19 @@ final class RawDecodeCameraMatrixTests: XCTestCase {
         XCTAssertNil(development(sensor), "no colours")
     }
 
+    /// A step as iPadOS 26 describes it, with no spaces between what the step is given.
+    private func compact(_ step: String) -> String {
+        step.replacingOccurrences(of: "( ", with: "(").replacingOccurrences(of: ", ", with: ",")
+    }
+
+    func testReadsTheSameWithoutSpacesAfterCommas() throws {
+        XCTAssertTrue(compact(sensor).contains(
+            "(src,black=[0.0078126 0.0078126 0.0078126 0.0078126],range=4.12923,phase=[0 1],"))
+        XCTAssertEqual(try XCTUnwrap(development(space, camera, compact(sensor))),
+                       try XCTUnwrap(development(space, camera, sensor)))
+        XCTAssertNil(development(space, camera, sensor, compact(sensor)), "two sensor readings")
+    }
+
     func testOnePictureServesSmallerOnesButNoPreviewServesAPrint() throws {
         let read = try XCTUnwrap(development(space, camera, sensor))
         XCTAssertFalse(read.isFinal, "a size was asked for")
@@ -180,7 +193,8 @@ final class RawDecodeCameraMatrixTests: XCTestCase {
         let none = powers.replacingOccurrences(of: "0.2 0.3", with: "0 0")
         let table = "  kernel vignetteCorrectionTable( s, vmap, parms=[2448 1632 0.0034 0.5])"
         let map = "  colorkernel GainMap( inp, mask)"
-        for (step, expected) in [(powers, true), (none, false), (table, true), (map, true), ("", false)] {
+        for (step, expected) in [(powers, true), (none, false), (compact(powers), true),
+                                 (compact(none), false), (table, true), (map, true), ("", false)] {
             let read = try XCTUnwrap(development(space, camera, step, sensor))
             XCTAssertEqual(read.brightensCorners, expected, step)
         }

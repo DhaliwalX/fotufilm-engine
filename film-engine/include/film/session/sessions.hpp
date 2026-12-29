@@ -42,6 +42,16 @@ enum class SessionMediumKind : uint8_t {
     Telecine             = 6,
 };
 
+// Where an input that is only part of the frame lies on it, in the input's pixels. A width or height of 0 means
+// the input is the whole frame.
+struct FrameWindow {
+    uint32_t x = 0;
+    uint32_t y = 0;
+    uint32_t full_w = 0;
+    uint32_t full_h = 0;
+    bool isPart() const noexcept { return full_w > 0u && full_h > 0u; }
+};
+
 struct UnifiedGraphConfig {
     ProducerKind                 producer = ProducerKind::Simulate;
     lens::FilmLensConfig         lens{};      // Optional pre-gate lens pipeline (Simulate mode)
@@ -64,6 +74,7 @@ struct UnifiedGraphConfig {
     graph::OutputEffectsControls output_effects{};
     graph::DisplayControls       display{};
     finishing::FilmFinishingConfig finishing{};
+    FrameWindow                  frame_window{};
 };
 
 // Shared process-level GPU runtime hub borrowed by all sessions
@@ -143,6 +154,8 @@ public:
     // Explicitly access the cached canonical full-frame proxy FilmStats (valid after first render)
     const core::FilmStats& canonicalProxyStats() const noexcept { return proxy_stats_; }
     const print::PrintToneState& lastPrintToneState() const noexcept { return last_tone_state_; }
+    // The Auto Levels shift the last render metered (log10 receiver exposure); zero where it metered none.
+    const std::array<float, 3>& lastDigitalAutoShift() const noexcept { return last_auto_shift_; }
     void invalidateCache();
 
 private:
@@ -175,6 +188,7 @@ private:
                           graph::RoiRect roi,
                           uint32_t full_w,
                           uint32_t full_h,
+                          const FrameWindow& window,
                           double& accum_gpu_ms);
 
     RenderContext&       ctx_;
@@ -201,6 +215,7 @@ private:
     float                        cached_tone_surface_refl_  = 0.0f;
     bool                         cached_tone_is_mono_       = false;
     print::PrintToneState last_tone_state_{};
+    std::array<float, 3>  last_auto_shift_{};
 
     uint64_t             dev_key_ = 0;
     uint32_t             dev_apron_x_ = 0;

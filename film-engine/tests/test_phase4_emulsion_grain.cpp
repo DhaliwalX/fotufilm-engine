@@ -704,6 +704,54 @@ void testPushPullPhysicalReality(IGpuDevice& dev, FilmEngineRuntime& rt, const A
     std::printf("  [PASS] Push/pull sensitometry, mid-grey anchoring, interpolation & grain physics OK\n");
 }
 
+// The sizes one photograph is developed at stay cached together, whatever films a list of
+// thumbnails develops in between, and the cache stays inside its budget.
+void testPitchCacheKeepsPhotographAcrossThumbnails(IGpuDevice& dev, const AssetPackView& pack) {
+    std::cout << "--- Test 7: Pitch cache byte budget & thumbnail eviction ---\n";
+    constexpr uint64_t kSmall = 128ull * 128ull * 16ull * 8ull; // One 4K-class atlas, 2 MB
+    film::grain::EmulsionGrainEngine engine(dev, 1, 4u * kSmall);
+
+    const auto request = [&](const ResolvedFilmStock& stock, float longEdgePx) {
+        film::grain::EmulsionGrainRequest req{};
+        req.stock = &stock;
+        req.px_per_mm_x = req.px_per_mm_y = longEdgePx / 36.0f;
+        return req;
+    };
+    const auto negative = pack.resolveFilmStock("vision500t");
+    const auto other  = pack.resolveFilmStock("hp5plus400");
+    const auto third  = pack.resolveFilmStock("provia100f");
+    EXPECT_TRUE(negative && other && third, "resolve stocks");
+    if (!negative || !other || !third) return;
+
+    // A draft and a settled picture, each developed once.
+    for (float edge : {1280.0f, 2560.0f, 1280.0f, 2560.0f}) {
+        EXPECT_TRUE(engine.preparePitchAtlas(request(*negative, edge)).has_value(), "photograph atlas");
+    }
+    EXPECT_TRUE(engine.pitchBuilds() == 2u && engine.fineBuilds() == 1u, "draft and settled atlases both kept");
+
+    // Thumbnails of other films past the budget.
+    for (const auto* film : {&*other, &*third}) {
+        for (float edge : {192.0f, 256.0f}) {
+            EXPECT_TRUE(engine.preparePitchAtlas(request(*film, edge)).has_value(), "thumbnail atlas");
+            EXPECT_TRUE(engine.pitchBytes() <= 4u * kSmall, "pitch cache inside its budget");
+        }
+    }
+    const uint64_t pitches = engine.pitchBuilds(), fines = engine.fineBuilds();
+    for (float edge : {1280.0f, 2560.0f}) {
+        const auto kept = engine.preparePitchAtlas(request(*negative, edge));
+        EXPECT_TRUE(kept && kept->pitch_cache_hit, "photograph atlas survives thumbnails");
+    }
+    EXPECT_TRUE(engine.pitchBuilds() == pitches && engine.fineBuilds() == fines, "no rebuild after thumbnails");
+
+    // A budget too small for anything still keeps a preview and its export.
+    film::grain::EmulsionGrainEngine tight(dev, 1, 0u);
+    for (float edge : {1280.0f, 7008.0f, 1280.0f, 7008.0f}) {
+        EXPECT_TRUE(tight.preparePitchAtlas(request(*negative, edge)).has_value(), "tight atlas");
+    }
+    EXPECT_TRUE(tight.pitchBuilds() == 2u && tight.pitchEntries() == 2u, "two sizes kept on any budget");
+    std::printf("  [PASS] Pitch cache keeps a photograph's sizes across thumbnails\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -734,6 +782,7 @@ int main(int argc, char** argv) {
     testCrossResolutionConsistencyAndControls(*dev, rt);
     testCapiEmulsionGrainControls(packPath, shaderDir);
     testPushPullPhysicalReality(*dev, rt, *packOpt);
+    testPitchCacheKeepsPhotographAcrossThumbnails(*dev, *packOpt);
 
     if (g_failures == 0) {
         std::cout << "\n[PHASE 4 EMULSION GRAIN RESULT] ALL TESTS PASSED!\n";
