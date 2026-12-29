@@ -305,9 +305,8 @@ struct PortableStillEncoder: HostStillEncoder {
 
     func write(_ still: HostStill, type: String, quality: Double, to url: URL) throws
         -> (width: Int, height: Int) {
-        guard still.frame == nil else {
-            throw HostEngine.Failure(description: "This host cannot draw print frames.")
-        }
+        let drawsFrame = still.frame != nil
+        let still = try PixelFrameCompositor.framed(still)
         if let hdrLinear = still.hdrLinear {
             switch type {
             case "image/x-exr":
@@ -340,7 +339,8 @@ struct PortableStillEncoder: HostStillEncoder {
                 return (still.width, still.height)
             case "image/jpeg":
                 // Portable ISO 21496-1 / Ultra HDR MPF JPEG gain map!
-                let sdrLinear = HDRFilmicDelivery.makeMatchedSDRBase(
+                // A frame is drawn in each rendition, not rolled off from the HDR one.
+                let sdrLinear = drawsFrame ? Self.linear(still.pixels) : HDRFilmicDelivery.makeMatchedSDRBase(
                     fromHDRLinearDisplayP3: hdrLinear, width: still.width, height: still.height,
                     sdrRollOff: 0.5, sdrTrimEV: 0)
                 let (gmRGB, meta) = ISO21496GainMap.compute(
@@ -402,6 +402,13 @@ struct PortableStillEncoder: HostStillEncoder {
             throw HostEngine.Failure(description: String(cString: message))
         }
         return (still.width, still.height)
+    }
+
+    private static func linear(_ pixels: HostStill.Pixels) -> [Float] {
+        switch pixels {
+        case let .display8(pixels): return pixels.map { ColorScience.srgbToLinear(Float($0) / 255) }
+        case let .display16(pixels): return pixels.map { ColorScience.srgbToLinear(Float($0) / 65535) }
+        }
     }
 
     private static func encodeHDR16(_ linearDisplayP3: [Float], width: Int, height: Int,

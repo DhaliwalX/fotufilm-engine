@@ -271,6 +271,18 @@ source. The package carries no HEVC encoder (x265).
 It also carries the Swift runtime and Foundation (Apache-2.0 with the Runtime Library Exception) and
 Microsoft's Visual C++ runtime, redistributed under the Visual Studio licence terms.
 
+## Edge lettering outlines
+
+`Sources/FotufilmImaging/PrintFrameLetterforms.swift` holds letter outlines that a film border's edge
+printing is drawn with where there is no Core Text. `tools/generate-frame-lettering.py` cuts them from
+[Arimo](https://github.com/googlefonts/arimo) (Copyright 2026 The Arimo Project Authors),
+[Inter](https://github.com/rsms/inter) (Copyright 2020 The Inter Project Authors),
+[Montserrat](https://github.com/JulietaUla/Montserrat) (Copyright 2024 The Montserrat.Git Project
+Authors) and [Jost](https://github.com/indestructible-type) (Copyright 2020 The Jost Project Authors),
+under the SIL Open Font License 1.1, and from DejaVu Sans Mono, under the Bitstream Vera licence with
+DejaVu's changes in the public domain. The outlines stay under those licences, in full in
+[licenses/FRAME-LETTERING.txt](licenses/FRAME-LETTERING.txt). No font file is shipped.
+
 ## Material Symbols
 
 The browser editor bundles selected Material Symbols Outlined SVG paths by Google,

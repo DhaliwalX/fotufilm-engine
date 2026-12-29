@@ -292,6 +292,8 @@ here. Transparencies carry none. The barcode has the lettering's density.
 System vector lettering stands for the printers' own; no manufacturer's font, logo or scanned
 asset is embedded. Each mark names the nearest typeface (`face`): Helvetica, Helvetica Neue Medium
 or Bold, or Avenir Next Bold. The browser uses the same names and falls back to Arial.
+Where there is no Core Text, as on Windows, the letters are outlines cut from open typefaces near the
+system's (`tools/generate-frame-lettering.py`), so their shapes differ a little from the Mac's.
 
 Glyph boxes, spacing and the printer's transport arrow under each half-frame number are measured on
 developed 135 rolls for three layouts:
