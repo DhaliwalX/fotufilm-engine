@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import '../../model/catalogue.dart';
 import '../../model/editor.dart';
 import '../../model/film_lens.dart';
+import '../../model/lens.dart';
 import '../kit/kit.dart';
 import 'lens_section.dart';
 
@@ -51,7 +52,7 @@ class FilmLensSection extends StatelessWidget {
             options: [
               const PickerOption(null, 'None'),
               for (final p in profiles)
-                PickerOption(p['id'] as String, '${p['maker']} ${p['model']}'),
+                PickerOption(p['id'] as String, lensName(p)),
               if (profileID != null && profile == null)
                 PickerOption(profileID, 'Profile not installed'),
             ],

@@ -201,9 +201,12 @@ class SwitchRow extends StatelessWidget {
 }
 
 class PickerOption<T> {
-  const PickerOption(this.value, this.label, {this.enabled = true, this.icon});
+  const PickerOption(this.value, this.label, {this.enabled = true, this.icon, this.detail});
   final T value;
   final String label;
+
+  /// Shown after the label in the menu, to tell options of one name apart.
+  final String? detail;
 
   /// Drawn before the label, in the field and in the menu: an icon's app name or a glyph's name.
   final String? icon;
@@ -257,6 +260,7 @@ class PickerField<T> extends StatelessWidget {
                       MenuItem(
                         label: o.label,
                         icon: o.icon,
+                        detail: o.detail,
                         checked: o.value == value,
                         onSelected: o.enabled ? () => onChanged(o.value) : null,
                       ),

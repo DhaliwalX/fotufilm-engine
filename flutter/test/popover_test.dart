@@ -174,7 +174,7 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
-      expect(chosen, [590, 159]);
+      expect(chosen, [590, 591]);
     });
   });
 }

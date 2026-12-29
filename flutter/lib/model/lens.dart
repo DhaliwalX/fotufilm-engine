@@ -33,6 +33,19 @@ bool hasLensAdjustments(Map lens) =>
     lens['profileID'] != null ||
     lensFields.values.any((key) => (lens[key] ?? 0) != 0);
 
+/// A profile's lens as it is listed: its model, after its maker where the model does not say it.
+String lensName(Json profile) {
+  final maker = '${profile['maker'] ?? ''}', model = '${profile['model'] ?? ''}';
+  return model.toLowerCase().startsWith(maker.toLowerCase()) ? model : '$maker $model';
+}
+
+/// The smaller sensor a profile was measured on, as "1.5× crop", which tells it from the same
+/// lens's full-frame one; null for full frame and larger.
+String? lensCrop(Json profile) {
+  final crop = ((profile['cropFactor'] as num?) ?? 1).toDouble();
+  return crop <= 1.05 ? null : '${crop.toStringAsFixed(1).replaceFirst('.0', '')}× crop';
+}
+
 class LensCorrection extends ChangeNotifier {
   LensCorrection(this.editor);
   final EditorModel editor;

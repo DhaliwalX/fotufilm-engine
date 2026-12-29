@@ -12,6 +12,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import '../theme/theme.dart';
 import 'buttons.dart';
 import 'fields.dart';
+import 'fuzzy.dart';
 import 'icons.dart';
 import 'popover.dart';
 
@@ -151,8 +152,8 @@ class _MenuListState extends State<MenuList> {
   }
 }
 
-/// A menu of rows found by typing: those whose label holds every word typed, in any order. Return
-/// chooses the first, and the arrow keys go down from the field into the rows.
+/// A menu of rows found by typing: those whose labels are closest to it ([FuzzyNames]), the best
+/// first. Return chooses that one, and the arrow keys go down from the field into the rows.
 class SearchMenuList extends StatefulWidget {
   const SearchMenuList(
       {super.key,
@@ -182,13 +183,10 @@ class _SearchMenuListState extends State<SearchMenuList> {
     super.dispose();
   }
 
-  List<MenuItem> get _found {
-    final words = _search.text.toLowerCase().split(RegExp(r'\s+'));
-    return [
-      for (final item in widget.items)
-        if (words.every(item.label.toLowerCase().contains)) item,
-    ];
-  }
+  late final _names = FuzzyNames(widget.items.map((item) => item.label));
+
+  List<MenuItem> get _found =>
+      [for (final i in _names.matching(_search.text)) widget.items[i]];
 
   void _chooseFirst() {
     final first = _search.text.trim().isEmpty

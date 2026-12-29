@@ -82,7 +82,7 @@ class LensSection extends StatelessWidget {
             options: [
               const PickerOption('automatic', 'Automatic'),
               for (final p in lenses.profiles)
-                PickerOption('profile:${p['id']}', '${p['maker']} ${p['model']}'),
+                PickerOption('profile:${p['id']}', lensName(p), detail: lensCrop(p)),
               if (profileID != null && !lenses.profiles.any((p) => p['id'] == profileID))
                 PickerOption('profile:$profileID', 'Profile not installed'),
             ],
