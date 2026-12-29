@@ -92,7 +92,7 @@ class _FilmLibraryState extends State<FilmLibrary> {
             padding: Metrics.searchPadding,
             child: Row(children: [
               Expanded(
-                child: _SearchField(
+                child: SearchField(
                   controller: _search,
                   placeholder: editor.presetsTab ? 'Search presets' : 'Search films',
                   onChanged: editor.presetsTab ? editor.presets.setSearch : editor.setSearch,
@@ -262,36 +262,6 @@ class StripTile extends StatelessWidget {
                   height: 1.2)),
         ]),
       ),
-    );
-  }
-}
-
-class _SearchField extends StatelessWidget {
-  const _SearchField({required this.controller, required this.placeholder, required this.onChanged});
-  final TextEditingController controller;
-  final String placeholder;
-  final ValueChanged<String> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = Palette.of(context);
-    return Container(
-      height: Metrics.control,
-      decoration: BoxDecoration(
-          color: palette.fieldFill, borderRadius: BorderRadius.circular(Metrics.control / 2)),
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      child: Row(children: [
-        AppIcon('search', size: 15, color: palette.text.withValues(alpha: .8)),
-        const SizedBox(width: 6),
-        Expanded(
-          child: EditableField(
-            controller: controller,
-            style: editorText(context),
-            placeholder: placeholder,
-            onChanged: onChanged,
-          ),
-        ),
-      ]),
     );
   }
 }

@@ -45,6 +45,7 @@ class FilmLensSection extends StatelessWidget {
         if (profiles.isNotEmpty || profileID != null)
           PickerField<String?>(
             label: 'Film Lens Profile',
+            search: 'Search lens profiles',
             detail: 'A lens profile measured on a full-frame camera or a larger one.',
             value: profileID,
             options: [

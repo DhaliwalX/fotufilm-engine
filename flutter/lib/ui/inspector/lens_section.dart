@@ -77,6 +77,7 @@ class LensSection extends StatelessWidget {
         if (lenses.profiles.isNotEmpty)
           PickerField<String>(
             label: 'Profile',
+            search: 'Search lens profiles',
             value: profileID == null ? 'automatic' : 'profile:$profileID',
             options: [
               const PickerOption('automatic', 'Automatic'),

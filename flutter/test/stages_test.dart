@@ -348,6 +348,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(section().changed, isTrue);
       expect(find.text('Film Lens Profile'), findsOneWidget);
+      // Each lens is searched for among the installed profiles.
+      expect(tester.widget<PickerField<String?>>(find.byType(PickerField<String?>)).search,
+          'Search lens profiles');
       // A zoom's focal length, and an aperture, are asked for once its profile is chosen.
       expect(find.byKey(const ValueKey('filmLensFocalLength')), findsNothing);
       tester

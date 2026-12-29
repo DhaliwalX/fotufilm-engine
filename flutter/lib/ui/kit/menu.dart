@@ -3,13 +3,15 @@
 // a submenu (Edit History, Presets) shows it in the same popover, under a row that goes back.
 // A menu with selectable rows (Spectrum's selectionMode) keeps a column before the icons for
 // their checkmarks, or checkboxes where several may be chosen; a description goes under its
-// label, and a link out of the app shows Spectrum's link-out arrow.
+// label, and a link out of the app shows Spectrum's link-out arrow. A long menu may have a search
+// field over its rows.
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../theme/theme.dart';
 import 'buttons.dart';
+import 'fields.dart';
 import 'icons.dart';
 import 'popover.dart';
 
@@ -62,12 +64,16 @@ class MenuItem {
   final List<MenuItem>? submenu;
 }
 
-/// Opens a menu under the widget of `anchor`.
+/// Opens a menu under the widget of `anchor`, its rows under a field with `search` in it to find
+/// one by typing.
 void showMenu(BuildContext anchor, List<MenuItem> items,
-        {bool alignEnd = false, double? width, bool matchWidth = false, bool above = false}) =>
+        {bool alignEnd = false, double? width, bool matchWidth = false, bool above = false,
+        String? search}) =>
     showAnchored(
       anchor,
-      (context, close) => MenuList(items: items, onClose: close),
+      (context, close) => search == null
+          ? MenuList(items: items, onClose: close)
+          : SearchMenuList(items: items, placeholder: search, onClose: close),
       alignEnd: alignEnd,
       width: width ?? 220,
       matchWidth: matchWidth,
@@ -134,6 +140,102 @@ class _MenuListState extends State<MenuList> {
         ),
       ),
     )),
+    );
+  }
+}
+
+/// A menu of rows found by typing: those whose label holds every word typed, in any order. Return
+/// chooses the first, and the arrow keys go down from the field into the rows.
+class SearchMenuList extends StatefulWidget {
+  const SearchMenuList(
+      {super.key, required this.items, required this.placeholder, required this.onClose});
+  final List<MenuItem> items;
+  final String placeholder;
+  final VoidCallback onClose;
+
+  @override
+  State<SearchMenuList> createState() => _SearchMenuListState();
+}
+
+class _SearchMenuListState extends State<SearchMenuList> {
+  final _search = TextEditingController();
+  final _rows = GlobalKey();
+
+  /// The rows' height as the menu opened, kept as fewer are found so the field stays in place.
+  double? _height;
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  List<MenuItem> get _found {
+    final words = _search.text.toLowerCase().split(RegExp(r'\s+'));
+    return [
+      for (final item in widget.items)
+        if (words.every(item.label.toLowerCase().contains)) item,
+    ];
+  }
+
+  void _chooseFirst() {
+    final first = _search.text.trim().isEmpty
+        ? null
+        : _found.where((item) => item.onSelected != null).firstOrNull;
+    if (first == null) return;
+    widget.onClose();
+    first.onSelected!();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final found = _found;
+    return Shortcuts(
+      shortcuts: const {
+        SingleActivator(LogicalKeyboardKey.arrowDown): NextFocusIntent(),
+        SingleActivator(LogicalKeyboardKey.arrowUp): PreviousFocusIntent(),
+      },
+      child: FocusTraversalGroup(
+        child: PopoverSurface(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(6, 6, 6, 2),
+                child: SearchField(
+                  controller: _search,
+                  placeholder: widget.placeholder,
+                  autofocus: true,
+                  onSubmitted: (_) => _chooseFirst(),
+                  onChanged: (_) => setState(() => _height ??= _rows.currentContext?.size?.height),
+                ),
+              ),
+              Flexible(
+                child: ConstrainedBox(
+                  key: _rows,
+                  constraints: BoxConstraints(minHeight: _height ?? 0, maxHeight: _height ?? 420),
+                  child: found.isEmpty
+                      ? Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          child: Text('No matches',
+                              style: editorText(context,
+                                  size: TextSizes.menu, color: Palette.of(context).muted)),
+                        )
+                      // Only the rows in view are built: a lens catalogue has hundreds.
+                      : ListView.builder(
+                          key: ValueKey(_search.text),
+                          shrinkWrap: true,
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          itemCount: found.length,
+                          itemBuilder: (_, i) => _MenuRow(item: found[i], onClose: widget.onClose),
+                        ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
