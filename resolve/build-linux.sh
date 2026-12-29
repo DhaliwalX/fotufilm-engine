@@ -74,13 +74,16 @@ cat > "$OBJ/exports.map" <<'MAP'
 MAP
 ENGINE_OBJECTS=("$OBJ/FotufilmSwift.o" "$OBJ/FotufilmHalideLinux.o" "$OBJ/FotufilmPlugin.o"
                 "$OBJ/WorkingSpace.o" "$OBJ/VogelOfxRenderer.o")
-LINK_LIBS=(-lFoundationNetworking -l_CFURLSessionInterface -lCoreFoundation
-           -l_FoundationCollections -lswiftSynchronization -l_FoundationICU -l_FoundationCShims
-           -lcurl -lstdc++ -ldl -lpthread)
+# Without FoundationNetworking: it brings in the system's libcurl, whose OpenSSL can be newer than
+# the one a host carries, and the host then refuses the plugin.
+LINK_LIBS=(-lCoreFoundation -l_FoundationCollections -lswiftSynchronization -l_FoundationICU
+           -l_FoundationCShims -lstdc++ -ldl -lpthread)
 PLUGIN="$BUNDLE/Contents/$PLATFORM_DIR/Fotufilm.ofx"
+# -z nodelete: a host opens the plugin on a scanning thread and closes it again, and the Swift
+# runtime inside leaves a thread-exit handler behind. Unmapped, that handler crashes the host.
 swiftc -emit-library -static-stdlib "${ENGINE_OBJECTS[@]}" "$KERNELS"/*.a \
   -Xlinker --gc-sections -Xlinker --version-script="$OBJ/exports.map" \
-  -Xlinker -soname -Xlinker Fotufilm.ofx \
+  -Xlinker -soname -Xlinker Fotufilm.ofx -Xlinker -z -Xlinker nodelete \
   "${LINK_LIBS[@]}" -o "$PLUGIN"
 
 objcopy --only-keep-debug "$PLUGIN" "build/resolve/Fotufilm.ofx.debug"
@@ -90,6 +93,13 @@ EXPORTED="$(nm -D --defined-only "$PLUGIN" | awk '$2 == "T" {print $3}' | sort -
 if [[ "$EXPORTED" != $'OfxGetNumberOfPlugins\nOfxGetPlugin' ]]; then
   echo "error: the plugin exports more than its OFX entry points:" >&2
   echo "$EXPORTED" | sed 's/^/  /' >&2
+  exit 1
+fi
+
+DYNAMIC="$(readelf -dW "$PLUGIN")"
+if [[ "$DYNAMIC" != *NODELETE* || "$DYNAMIC" == *libcurl* ]]; then
+  echo "error: the plugin must stay loaded once opened, and must not need the system's libcurl:" >&2
+  echo "$DYNAMIC" >&2
   exit 1
 fi
 
