@@ -412,6 +412,25 @@ func fotufilm_bridge_transforms_on_device() -> Int32 {
     BridgeRenderer.transformsOnDevice ? 1 : 0
 }
 
+@_cdecl("fotufilm_bridge_takes_cuda_frames")
+func fotufilm_bridge_takes_cuda_frames() -> Int32 {
+#if os(Linux)
+    fotufilm_gpu_takes_host_pictures()
+#else
+    0
+#endif
+}
+
+@_cdecl("fotufilm_bridge_run_lanes")
+func fotufilm_bridge_run_lanes(
+    _ lane: @escaping @convention(c) (UInt32, UInt32, UnsafeMutableRawPointer?) -> Void,
+    _ context: UnsafeMutableRawPointer?
+) {
+    let count = ProcessInfo.processInfo.activeProcessorCount
+    nonisolated(unsafe) let context = context
+    DispatchQueue.concurrentPerform(iterations: count) { lane(UInt32($0), UInt32(count), context) }
+}
+
 @_cdecl("fotufilm_bridge_realtime_enabled")
 func fotufilm_bridge_realtime_enabled() -> Int32 {
     initializationLock.lock()
@@ -909,16 +928,36 @@ func fotufilm_bridge_release_staging(_ opaque: UnsafeMutableRawPointer?) {
     context.lock.unlock()
 }
 
+#if os(Linux)
+/// The curves Linux's decode kernels carry by name (tools/generate_halide_linux.cpp).
+private func kernelTransfer(_ curve: CameraLogCurve) -> FilmInputTransform.Transfer? {
+    switch curve {
+    case .appleLog: return .appleLog
+    case .hlg: return .hlg
+    case .dLog2: return .dLog2
+    case .nLog: return .nLog
+    default: return nil
+    }
+}
+#endif
+
 @_cdecl("fotufilm_bridge_camera_input_transform")
 func fotufilm_bridge_camera_input_transform(_ index: Int32,
                                             _ out: UnsafeMutableRawPointer?) -> Int32 {
     guard cameraInputDecoders.indices.contains(Int(index)), let out else { return 0 }
     let encoding = EditorControlCatalogue.pluginCameraInputs[Int(index)].encoding
-    guard let coefficients = encoding.curve.exponentialTransfer else { return 0 }
+    var transfer = FilmInputTransform.Transfer.exponential
+    var shape = encoding.curve.exponentialTransfer
+#if os(Linux)
+    if shape == nil, let named = kernelTransfer(encoding.curve) {
+        transfer = named
+        shape = [Float](repeating: 0, count: 6)
+    }
+#endif
+    guard let coefficients = shape else { return 0 }
     let matrix = encoding.gamut.toRec2020
     guard matrix.count == 9, coefficients.count == 6 else { return 0 }
-    out.assumingMemoryBound(to: Int32.self)[InputTransformField.transfer] =
-        FilmInputTransform.Transfer.exponential.rawValue
+    out.assumingMemoryBound(to: Int32.self)[InputTransformField.transfer] = transfer.rawValue
     let floats = (out + InputTransformField.firstFloat).assumingMemoryBound(to: Float.self)
     for (offset, value) in matrix.enumerated() {
         floats[InputTransformField.matrix + offset] = Float(value)
@@ -942,6 +981,10 @@ func fotufilm_bridge_host_metal_staging(
     _ scene: UnsafeMutablePointer<UnsafeMutableRawPointer?>?,
     _ developed: UnsafeMutablePointer<UnsafeMutableRawPointer?>?
 ) -> Int32 {
+#if os(Linux)
+    // The kernels take a host's CUDA pictures directly, with nothing staged between.
+    return fotufilm_gpu_takes_host_pictures()
+#else
     guard let context = context(opaque), let scene, let developed else { return 0 }
     context.lock.lock()
     defer { context.lock.unlock() }
@@ -949,6 +992,7 @@ func fotufilm_bridge_host_metal_staging(
     scene.pointee = buffers.scene
     developed.pointee = buffers.developed
     return 1
+#endif
 }
 
 @_cdecl("fotufilm_bridge_host_metal_copy")
@@ -1084,6 +1128,8 @@ func fotufilm_bridge_host_metal_begin(_ opaque: UnsafeMutableRawPointer?,
     context.lock.unlock()
 #if !os(Linux)
     fotufilm_halide_metal_host_queue_begin(queue)
+#else
+    fotufilm_gpu_host_begin(queue)
 #endif
 }
 
@@ -1114,8 +1160,10 @@ func fotufilm_bridge_host_metal_end(_ opaque: UnsafeMutableRawPointer?) -> Int32
     return refused ? 0 : 1
 #else
     context.lock.lock()
+    let queue = UnsafeMutableRawPointer(bitPattern: context.hostQueueID)
     context.hostQueueID = 0
     context.lock.unlock()
+    fotufilm_gpu_host_end(queue)
     return 1
 #endif
 }
@@ -1312,10 +1360,34 @@ func fotufilm_bridge_decode_staged_from_metal(
     peak?.pointee = report.peak
     repaired?.pointee = report.repaired ? 1 : 0
     return 1
+#elseif os(Linux)
+    guard let context = context(opaque), width > 0, height > 0,
+          let renderer = BridgeRenderer.shared,
+          let transform = inputTransform(transformIn) else { return 0 }
+    context.lock.lock()
+    defer { context.lock.unlock() }
+    guard let staging = context.frameStaging,
+          let report = renderer.decodeStaged(
+            staging, from: hostPicture(sourceBuffer, stride: sourceStride),
+            skipReport: peak == nil, width: Int(width), height: Int(height),
+            transform: transform, realtime: realtime != 0)
+    else { return 0 }
+    peak?.pointee = report.peak
+    repaired?.pointee = report.repaired ? 1 : 0
+    return 1
 #else
     return 0
 #endif
 }
+
+#if os(Linux)
+/// A host's CUDA image: its bottom row, and the pixels between rows.
+private func hostPicture(_ buffer: UnsafeMutableRawPointer?,
+                         stride: Int32) -> fotufilm_gpu_picture? {
+    buffer.map { fotufilm_gpu_picture(address: BridgeHostFrames.address($0),
+                                      stride: Int64(stride)) }
+}
+#endif
 
 @_cdecl("fotufilm_bridge_decode_rows")
 func fotufilm_bridge_decode_rows(
@@ -1462,6 +1534,19 @@ func fotufilm_bridge_render_staged_to_metal(
                 { keepGoing(abortContext) != 0 }
             })
     }
+#elseif os(Linux)
+    let output = hostPicture(directOutputBuffer, stride: outputStride)
+    let ok = renderer.developStaged(
+        staging, input: hostPicture(directInputBuffer, stride: inputStride), output: output,
+        width: Int(width), height: Int(height), stock: stock, options: settings,
+        outputTransform: &transform,
+        frameIndex: parameters?[Parameter.grainFrozen] == 1 ? 0 : frame,
+        realtime: realtime,
+        measuresGlareOnDevice: realtime || interactive != 0,
+        shouldContinue: shouldContinue.map { keepGoing in
+            { keepGoing(abortContext) != 0 }
+        })
+    if ok, output != nil { wroteDirectOutput?.pointee = 1 }
 #else
     if directInputBuffer != nil {
         context.lastError = "direct Metal input buffer is not supported on this architecture"

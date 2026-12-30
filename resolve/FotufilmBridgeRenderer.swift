@@ -1016,10 +1016,16 @@ final class BridgeDevice {
     func run<Result>(_ body: () -> Result) -> Result { body() }
 }
 
-/// No host hands a Linux build Metal buffers: the plugin advertises the extension only on the Mac.
+/// A Linux host that renders with CUDA hands its frames over as device pointers, which the kernels
+/// read and write in place (`FotufilmGpuFrame.h`). They have no buffer objects to name.
 final class BridgeHostFrames {
     static func usable(queue: UnsafeMutableRawPointer?,
-                       buffers: [UnsafeMutableRawPointer?]) -> Bool { false }
+                       buffers: [UnsafeMutableRawPointer?]) -> Bool {
+        buffers.allSatisfy { fotufilm_gpu_holds(address($0)) != 0 }
+    }
+    static func address(_ buffer: UnsafeMutableRawPointer?) -> UInt64 {
+        UInt64(UInt(bitPattern: buffer))
+    }
     static func staging(_ staging: BridgeStaging?)
         -> (scene: UnsafeMutableRawPointer, developed: UnsafeMutableRawPointer)? { nil }
     static func copy(source: UnsafeMutableRawPointer?, sourceBase: Int, sourceStep: Int,
@@ -1027,53 +1033,79 @@ final class BridgeHostFrames {
                      destinationStep: Int, width: Int, rows: Int) -> Int32 { 0 }
 }
 
-/// No Linux host hands over a Metal frame to mirror.
+/// A CUDA frame that needs the CPU, for a stage or a camera curve the kernels do not carry: read
+/// into host memory as the render begins and written back as it ends, waiting for both.
 final class BridgeMirroredFrame {
+    private let pixels: BridgeStaging
+    private let output: UInt64
+    private let outputCount: Int
+    var sourcePixels: UnsafeMutableRawPointer? { UnsafeMutableRawPointer(pixels.scenePixels) }
+    var outputPixels: UnsafeMutableRawPointer? { UnsafeMutableRawPointer(pixels.developedPixels) }
+
+    /// The output is read too, so whatever the render window leaves alone is the host's own.
     init?(queue: UnsafeMutableRawPointer?,
           source: UnsafeMutableRawPointer?, sourceStride: Int, sourceRows: Int,
-          output: UnsafeMutableRawPointer?, outputStride: Int, outputRows: Int) { return nil }
-    var sourcePixels: UnsafeMutableRawPointer? { nil }
-    var outputPixels: UnsafeMutableRawPointer? { nil }
-    func wait(milliseconds: Int) -> Int32 { -1 }
-    func finish() -> Bool { false }
+          output: UnsafeMutableRawPointer?, outputStride: Int, outputRows: Int) {
+        outputCount = outputStride * outputRows
+        self.output = BridgeHostFrames.address(output)
+        let sourceCount = sourceStride * sourceRows
+        guard sourceCount > 0, outputCount > 0, let renderer = BridgeRenderer.shared,
+              let pixels = renderer.borrowFrameStaging(pixels: max(sourceCount, outputCount))
+        else { return nil }
+        self.pixels = pixels
+        fotufilm_gpu_host_begin(queue)
+        guard fotufilm_gpu_host_read(BridgeHostFrames.address(source), pixels.scenePixels,
+                                     Int64(sourceCount)) == 0,
+              fotufilm_gpu_host_read(self.output, pixels.developedPixels,
+                                     Int64(outputCount)) == 0
+        else { cancel(); return nil }
+    }
+    func wait(milliseconds: Int) -> Int32 { 1 }
+    func finish() -> Bool {
+        defer { cancel() }
+        return fotufilm_gpu_host_write(pixels.developedPixels, output, Int64(outputCount)) == 0
+    }
     func `defer`(_ work: @escaping (Bool) -> Void) -> Bool { false }
-    func cancel() {}
-    static func releaseIdle() {}
+    func cancel() { BridgeRenderer.shared?.recycleFrameStaging(pixels) }
+    static func releaseIdle() { BridgeRenderer.shared?.releaseIdleStaging() }
 }
 
-/// A frame's pair of host buffers, as the Metal staging is a pair of shared ones: the host decodes
-/// into `scenePixels` and encodes out of `developedPixels`, and the kernels read and write them in
-/// place.
+/// A frame's pictures on the device and in host memory. The host fills `scenePixels`, or fills
+/// `developedPixels` with its own encoding for the device to decode, and takes the developed frame
+/// out of `developedPixels`.
 final class BridgeStaging {
     let capacityPixels: Int
-    let scenePixels: UnsafeMutablePointer<Float>
-    let developedPixels: UnsafeMutablePointer<Float>
+    let frame: OpaquePointer
+    /// Whether the host copies cross to the device by DMA, for a host that hands frames over in
+    /// host memory. One that renders on the device never touches them.
+    let pinned: Bool
+    var scenePixels: UnsafeMutablePointer<Float> { fotufilm_gpu_frame_scene(frame) }
+    var developedPixels: UnsafeMutablePointer<Float> { fotufilm_gpu_frame_developed(frame) }
 
-    init(pixels: Int) {
+    init?(pixels: Int, pinned: Bool) {
+        guard let frame = fotufilm_gpu_frame_create(Int64(pixels), pinned ? 1 : 0)
+        else { return nil }
+        self.frame = frame
+        self.pinned = pinned
         capacityPixels = pixels
-        scenePixels = .allocate(capacity: pixels * 4)
-        developedPixels = .allocate(capacity: pixels * 4)
     }
 
-    deinit {
-        scenePixels.deallocate()
-        developedPixels.deallocate()
-    }
+    deinit { fotufilm_gpu_frame_destroy(frame) }
 }
 
 /// The develop on CUDA or Vulkan, whichever `fotufilm_halide_gpu_device` chose, measured on the
 /// host as `HalideGPUDeveloper` measures a still. A film whose layered transport runs outside the
 /// graph, or a machine with neither device, develops through the CPU engine; a frame the kernels
-/// have no variant for fails, as it does on the Mac, so the controls the host dims agree. The host
-/// decodes and encodes: no output transform is carried in the kernel.
+/// have no variant for fails, as it does on the Mac, so the controls the host dims agree. The
+/// kernels decode the host's colour and encode the delivery wherever they develop.
 final class BridgeRenderer {
     static let shared: BridgeRenderer? = BridgeRenderer()
     static let missingDevice = "no GPU the Halide engine can use"
-    static let transformsOnDevice = false
+    static let transformsOnDevice = onDevice
 
-    private let onDevice = fotufilm_halide_gpu_device() != 0
+    private static let onDevice = fotufilm_halide_gpu_device() != 0
     private let poolLock = NSLock()
-    private var idle: BridgeStaging?
+    private var idle: [BridgeStaging] = []
 
     /// What a pixel costs in flight: the staging pair, and the graph's light chain and develop
     /// as the Mac measured them (`HalideMetalFilmRenderer.stripBytesPerRow`); the graph is the same.
@@ -1093,31 +1125,43 @@ final class BridgeRenderer {
     }
 
     func borrowFrameStaging(pixels: Int, hostQueueID: UInt = 0) -> BridgeStaging? {
-        Self.fitsBudget(pixels: pixels) ? pooledStaging(pixels: pixels) : nil
+        Self.fitsBudget(pixels: pixels)
+            ? pooledStaging(pixels: pixels, pinned: hostQueueID == 0) : nil
     }
 
-    private func pooledStaging(pixels: Int) -> BridgeStaging? {
+    private func pooledStaging(pixels: Int, pinned: Bool = true) -> BridgeStaging? {
         poolLock.lock()
         defer { poolLock.unlock() }
-        if let staging = idle, staging.capacityPixels >= pixels {
-            idle = nil
+        if let index = idle.lastIndex(where: {
+            $0.capacityPixels >= pixels && ($0.pinned || !pinned)
+        }) {
+            let staging = idle.remove(at: index)
+            fotufilm_gpu_frame_reset(staging.frame)
             return staging
         }
-        return BridgeStaging(pixels: pixels)
+        return BridgeStaging(pixels: pixels, pinned: pinned)
     }
 
-    /// Keeps one idle pair, the largest, for the next frame. queueID/fence ignored on Linux.
+    /// Keeps the last two for the next frame, which takes both when it goes through the CPU's
+    /// mirrors. queueID/fence ignored on Linux.
     func recycleFrameStaging(_ staging: BridgeStaging, queueID: UInt = 0, fence: AnyObject? = nil) {
         poolLock.lock()
         defer { poolLock.unlock() }
-        if idle.map({ $0.capacityPixels < staging.capacityPixels }) ?? true { idle = staging }
+        idle.append(staging)
+        if idle.count > 2 { idle.removeFirst() }
+    }
+
+    func releaseIdleStaging() {
+        poolLock.lock()
+        defer { poolLock.unlock() }
+        idle.removeAll()
     }
 
     /// Uploads the film's tables, so the first frame costs what later ones do.
     @discardableResult
     func prepare(stock: FilmStock, options: FotufilmEngine.Options,
                  frameWidth: Int, frameHeight: Int) -> Bool {
-        guard onDevice, options.transportConstruction(for: stock) == nil,
+        guard Self.onDevice, options.transportConstruction(for: stock) == nil,
               let invocation = try? FilmEngineInvocation(
                 validating: stock, options: options, width: frameWidth, height: frameHeight)
         else { return true }
@@ -1128,31 +1172,101 @@ final class BridgeRenderer {
         }
     }
 
+    /// Whether the develop encodes the delivery. A film whose layered transport runs outside the
+    /// graph develops on the CPU, and densities are data the host's transfer cannot encode.
     func carriesOutputTransform(stock: FilmStock, options: FotufilmEngine.Options,
                                 width: Int, height: Int, realtime: Bool,
-                                measuresGlareOnDevice: Bool) -> Bool { false }
+                                measuresGlareOnDevice: Bool) -> Bool {
+        guard developsOnDevice(stock: stock, options: options),
+              let invocation = try? FilmEngineInvocation(
+                validating: stock, options: options, width: width, height: height)
+        else { return false }
+        return Self.encodesOutput(invocation)
+    }
 
-    /// No Linux host hands over frames on a queue of its own, so nothing asks in earnest.
+    private static func encodesOutput(_ invocation: FilmEngineInvocation) -> Bool {
+        invocation.featureMask & FilmEngineFeature.densityOut == 0
+    }
+
     func developsOnDevice(stock: FilmStock, options: FotufilmEngine.Options,
-                          realtime: Bool = false, noFilm: Bool = false) -> Bool { true }
+                          realtime: Bool = false, noFilm: Bool = false) -> Bool {
+        Self.onDevice && options.transportConstruction(for: stock) == nil
+    }
 
-    func decodeStaged(_ staging: BridgeStaging, skipReport: Bool = false,
-                      width: Int, height: Int,
-                      transform: FilmInputTransform, realtime: Bool) -> FilmDecodeReport? { nil }
+    /// Decodes `source`, or the encoded pixels in `staging.developedPixels`, into the scene on the
+    /// device. `skipReport` leaves the report, and so the device, unwaited for.
+    func decodeStaged(_ staging: BridgeStaging, from source: fotufilm_gpu_picture? = nil,
+                      skipReport: Bool = false, width: Int, height: Int,
+                      transform: FilmInputTransform, realtime: Bool) -> FilmDecodeReport? {
+        guard Self.onDevice, staging.capacityPixels >= width * height else { return nil }
+        var peak: Float = 0
+        var repaired: Int32 = 0
+        let decoded = withOptionalPicture(source) { source in
+            withUnsafeMutablePointer(to: &peak) { peak in
+                fotufilm_gpu_frame_decode(staging.frame, source, Int32(width), Int32(height),
+                                          transform.parameters, skipReport ? nil : peak,
+                                          &repaired) == 0
+            }
+        }
+        return decoded ? FilmDecodeReport(peak: peak, repaired: repaired != 0) : nil
+    }
 
     func decodeRows(_ input: UnsafePointer<Float>, into output: UnsafeMutablePointer<Float>,
                     width: Int, rows: Int, transform: FilmInputTransform,
-                    realtime: Bool) -> FilmDecodeReport? { nil }
+                    realtime: Bool) -> FilmDecodeReport? {
+        guard let staging = pooledStaging(pixels: width * rows) else { return nil }
+        defer { recycleFrameStaging(staging) }
+        let count = width * rows * 4
+        staging.developedPixels.update(from: input, count: count)
+        guard let report = decodeStaged(staging, width: width, height: rows,
+                                        transform: transform, realtime: realtime),
+              fotufilm_gpu_frame_read_scene(staging.frame, Int32(width), Int32(rows)) == 0
+        else { return nil }
+        output.update(from: staging.scenePixels, count: count)
+        return report
+    }
 
-    func developStaged(_ staging: BridgeStaging, width: Int, height: Int, stock: FilmStock,
-                       options: FotufilmEngine.Options, outputTransform: inout FilmOutputTransform?,
+    private func withOptionalPicture<Result>(
+        _ picture: fotufilm_gpu_picture?, _ body: (UnsafePointer<fotufilm_gpu_picture>?) -> Result
+    ) -> Result {
+        guard var picture else { return body(nil) }
+        return body(&picture)
+    }
+
+    /// Develops the staging's scene, or `input`, into `staging.developedPixels`, or `output`.
+    /// `outputTransform` comes back nil when the frame was not encoded.
+    func developStaged(_ staging: BridgeStaging, input: fotufilm_gpu_picture? = nil,
+                       output: fotufilm_gpu_picture? = nil, width: Int, height: Int,
+                       stock: FilmStock, options: FotufilmEngine.Options,
+                       outputTransform: inout FilmOutputTransform?,
                        frameIndex: UInt64, realtime: Bool, measuresGlareOnDevice: Bool,
                        shouldContinue: (() -> Bool)?) -> Bool {
+        guard staging.capacityPixels >= width * height, shouldContinue?() != false
+        else { return false }
+        if developsOnDevice(stock: stock, options: options) {
+            return developOnDevice(staging, input: input, output: output, width: width,
+                                   height: height, stock: stock, options: options,
+                                   outputTransform: &outputTransform, frameIndex: frameIndex,
+                                   realtime: realtime,
+                                   measuresGlareOnDevice: measuresGlareOnDevice)
+                && shouldContinue?() != false
+        }
         outputTransform = nil
-        guard staging.capacityPixels >= width * height else { return false }
-        return develop(staging.scenePixels, into: staging.developedPixels, width: width,
-                       height: height, stock: stock, options: options, frameIndex: frameIndex,
-                       realtime: realtime, shouldContinue: shouldContinue ?? { true })
+        guard input == nil, output == nil,
+              fotufilm_gpu_frame_read_scene(staging.frame, Int32(width), Int32(height)) == 0
+        else { return false }
+        if developOnCPU(staging.scenePixels, into: staging.developedPixels, width: width,
+                        height: height, stock: stock, options: options, frameIndex: frameIndex) {
+            return shouldContinue?() != false
+        }
+        // The layered transport needs a Halide backend this build does not carry; the frame
+        // develops with the film's own halation rather than not at all.
+        guard Self.onDevice, shouldContinue?() != false else { return false }
+        return developOnDevice(staging, input: nil, output: nil, width: width, height: height,
+                               stock: stock, options: options.withoutLayeredTransport,
+                               outputTransform: &outputTransform, frameIndex: frameIndex,
+                               realtime: realtime, measuresGlareOnDevice: measuresGlareOnDevice)
+            && shouldContinue?() != false
     }
 
     /// The whole frame read, developed and written back at once: the staging is host memory, so
@@ -1164,74 +1278,91 @@ final class BridgeRenderer {
                           realtime: Bool, shouldContinue: (() -> Bool)?,
                           readRows: (Range<Int>, UnsafeMutableBufferPointer<Float>) -> Void,
                           writeRows: (Range<Int>, UnsafeBufferPointer<Float>) -> Void) -> Bool {
-        outputTransform = nil
         guard let staging = pooledStaging(pixels: width * height) else { return false }
         defer { recycleFrameStaging(staging) }
         let count = width * height * 4
         readRows(0..<height, UnsafeMutableBufferPointer(start: staging.scenePixels, count: count))
-        guard develop(staging.scenePixels, into: staging.developedPixels, width: width,
-                      height: height, stock: stock, options: options, frameIndex: frameIndex,
-                      realtime: realtime, shouldContinue: shouldContinue ?? { true })
+        guard developStaged(staging, width: width, height: height, stock: stock, options: options,
+                            outputTransform: &outputTransform, frameIndex: frameIndex,
+                            realtime: realtime, measuresGlareOnDevice: false,
+                            shouldContinue: shouldContinue)
         else { return false }
         writeRows(0..<height, UnsafeBufferPointer(start: staging.developedPixels, count: count))
         return true
     }
 
-    private func develop(_ scene: UnsafeMutablePointer<Float>,
-                         into output: UnsafeMutablePointer<Float>, width: Int, height: Int,
-                         stock: FilmStock, options: FotufilmEngine.Options, frameIndex: UInt64,
-                         realtime: Bool, shouldContinue: () -> Bool) -> Bool {
-        guard shouldContinue() else { return false }
-        let layered = options.transportConstruction(for: stock) != nil
-        if onDevice, !layered {
-            return developOnDevice(scene, into: output, width: width, height: height, stock: stock,
-                                   options: options, frameIndex: frameIndex, realtime: realtime)
-                && shouldContinue()
-        }
-        if developOnCPU(scene, into: output, width: width, height: height, stock: stock,
-                        options: options, frameIndex: frameIndex) {
-            return shouldContinue()
-        }
-        // The layered transport needs a Halide backend this build does not carry; the frame
-        // develops with the film's own halation rather than not at all.
-        guard onDevice, layered, shouldContinue() else { return false }
-        return developOnDevice(scene, into: output, width: width, height: height, stock: stock,
-                               options: options.withoutLayeredTransport, frameIndex: frameIndex,
-                               realtime: realtime) && shouldContinue()
-    }
-
-    private func developOnDevice(_ scene: UnsafeMutablePointer<Float>,
-                                 into output: UnsafeMutablePointer<Float>, width: Int,
-                                 height: Int, stock: FilmStock, options: FotufilmEngine.Options,
-                                 frameIndex: UInt64, realtime: Bool) -> Bool {
+    private func developOnDevice(_ staging: BridgeStaging, input: fotufilm_gpu_picture?,
+                                 output: fotufilm_gpu_picture?, width: Int, height: Int,
+                                 stock: FilmStock, options: FotufilmEngine.Options,
+                                 outputTransform: inout FilmOutputTransform?, frameIndex: UInt64,
+                                 realtime: Bool, measuresGlareOnDevice: Bool) -> Bool {
         guard var invocation = try? FilmEngineInvocation(
             validating: stock, options: options, width: width, height: height,
             frameIndex: frameIndex) else { return false }
         if realtime { invocation.featureMask |= FilmEngineFeature.realtime }
+        if let wanted = outputTransform, Self.encodesOutput(invocation) {
+            invocation.featureMask |= FilmEngineFeature.encodeOut
+            invocation.setOutputTransform(wanted)
+        } else {
+            outputTransform = nil
+        }
         // Whole-frame measurements, as the Mac's renderer takes them before developing.
-        if invocation.featureMask & FilmEngineFeature.flare != 0 {
-            invocation.flareMean = invocation.measuredAreaWeightedFlareMean(
-                linearRGBA: scene, width: width, height: height)
+        let glare = invocation.featureMask & FilmEngineFeature.flare != 0
+        if glare, measuresGlareOnDevice {
+            invocation.featureMask |= FilmEngineFeature.flareMeasure
         }
         if invocation.sceneMeteringActive {
-            var measurement = invocation.toneBaseMeasurement()
-            measurement.add(linearRGBA: scene, rows: 0..<height)
-            invocation.setToneBase(measurement)
+            guard let measured = toneBase(staging, invocation, width: width, height: height)
+            else { return false }
+            invocation.setToneBase(measured)
         }
-        let dimension = Int32(invocation.spectral.exposure.dimension)
-        let developed = invocation.configuration.withUnsafeBufferPointer { configuration in
+        if glare, !measuresGlareOnDevice {
+            guard fotufilm_gpu_frame_read_scene(staging.frame, Int32(width), Int32(height)) == 0
+            else { return false }
+            invocation.flareMean = invocation.measuredAreaWeightedFlareMean(
+                linearRGBA: staging.scenePixels, width: width, height: height)
+        }
+        return invocation.configuration.withUnsafeBufferPointer { configuration in
             invocation.withSpectralPointers { exposure, film, paper in
-                fotufilm_halide_cuda_prepare(invocation.featureMask, exposure, film, paper,
-                                             dimension, invocation.spectralCacheID) == 0
-                    && fotufilm_halide_cuda_process_linear_float(
-                        scene, output, Int32(width), Int32(height), 0, 0,
-                        configuration.baseAddress, exposure, film, paper, dimension,
-                        invocation.spectralCacheID, invocation.featureMask,
-                        invocation.seed) == 0
+                withOptionalPicture(input) { input in
+                    withOptionalPicture(output) { output in
+                        fotufilm_gpu_frame_develop(
+                            staging.frame, input, output, Int32(width), Int32(height),
+                            configuration.baseAddress, exposure, film, paper,
+                            Int32(invocation.spectral.exposure.dimension),
+                            invocation.spectralCacheID, invocation.featureMask,
+                            invocation.seed) == 0
+                    }
+                }
             }
         }
-        guard developed else { return false }
-        return true
+    }
+
+    /// The scene's tone grid, summed over cell rows on the device: its luminance, and each record
+    /// alone where Auto Levels meters colour.
+    private func toneBase(_ staging: BridgeStaging, _ invocation: FilmEngineInvocation,
+                          width: Int, height: Int) -> ToneBaseMeasurement? {
+        var measurement = invocation.toneBaseMeasurement()
+        let offset = FilmEngineInvocation.whiteBalanceOffset
+        let balance = SIMD3(invocation.configuration[offset], invocation.configuration[offset + 1],
+                            invocation.configuration[offset + 2])
+        var configuration = invocation.configuration
+        var sums = [Float](repeating: 0, count: height * measurement.gridWidth)
+        for channel in measurement.metersColour ? [nil, 0, 1, 2] : [Int?.none] {
+            if let channel {
+                let alone = ToneBaseMeasurement.channelMeteringBalance(balance, channel: channel)
+                for record in 0..<3 { configuration[offset + record] = alone[record] }
+            }
+            guard fotufilm_gpu_frame_measure_tone(
+                staging.frame, &sums, Int32(measurement.gridWidth), Int32(width), Int32(height),
+                configuration) == 0 else { return nil }
+            if let channel {
+                measurement.add(channel: channel, cellRowSums: sums, rows: 0..<height)
+            } else {
+                measurement.add(cellRowSums: sums, rows: 0..<height)
+            }
+        }
+        return measurement
     }
 
     /// The CPU engine, the frame's alpha carried across as the kernels carry it.

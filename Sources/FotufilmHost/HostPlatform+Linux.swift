@@ -6,10 +6,11 @@ import CFotufilmVideo
 
 extension HostPlatform {
     /// Linux: Vogel on Vulkan, the Halide GPU developer on CUDA or Vulkan, photographs,
-    /// scans, stills and thumbnails through the portable codecs, and movies through the system's
-    /// FFmpeg where it is installed, developed on the same device three frames at a time. Android
-    /// is the same with Vogel alone, which develops a movie frame by frame. The clipboard and the
-    /// other services are still to come; until then their features stay off.
+    /// scans, stills and thumbnails through the portable codecs, print frames drawn without a
+    /// graphics library, and movies through the system's FFmpeg where it is installed, developed on
+    /// the same device three frames at a time. Android is the same with Vogel alone, which develops
+    /// a movie frame by frame. The clipboard and the other services are still to come; until then
+    /// their features stay off.
     static var linux: HostPlatform {
         var platform = HostPlatform()
         #if !FOTUFILM_VOGEL_ONLY
@@ -19,6 +20,7 @@ extension HostPlatform {
         #if FOTUFILM_VOGEL_ENABLED
         platform.vogelDeveloper = VogelDeveloper()
         #endif
+        platform.frames = PixelFrameCompositor()
         #if canImport(CFotufilmCodecs)
         platform.decoder = PortableImageDecoder()
         platform.scans = PortableScanDecoder()

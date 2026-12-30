@@ -814,6 +814,11 @@ float3 applyDisplayTransform(float3 rec2020, DisplayParams d, uint2 pixelCoord, 
         } else if (d.gamut_mode == 1u) {
             c = rec2020ToDisplayP3(c);
         }
+#ifdef FILM_BAKE_KEEPS_NEGATIVE
+        // A table of linear output keeps what lies outside the gamut, so a read across its edge does not
+        // round the corner; the read clips instead.
+        if (d.transfer_mode != 1u)
+#endif
         c = max(c, float3(0.0f));
         if (d.shoulder_knee > 1e-4f && d.shoulder_knee < 0.9999f) {
             float k = clamp(d.shoulder_knee, 0.0f, 1.0f);
@@ -848,13 +853,26 @@ float3 applyDisplayTransform(float3 rec2020, DisplayParams d, uint2 pixelCoord, 
     return c;
 }
 
-// The light Shadows meters a pixel by: the geometric mean of its luminance and its strongest channel.
-// Luminance alone calls a saturated red or blue far darker than the layer that records it does, and so
-// lifts it as if it were near black. The two agree on a neutral, whose lift is unchanged. A blue LED whose
-// luminance is near or below zero is metered at the least a real light has.
-float sceneShadowMeter(float3 rgb, float3 lumaWeights)
+// How the baked delivery table holds linear light: a signed square root that straightens out near zero.
+// Strong print colours cross the edge of the display's gamut, where one channel passes zero; a plain root is
+// so steep there that a read between two nodes came out several 8-bit steps too dark. Pushed film sets the
+// nodes further apart in light, so the straight part has to reach well up the scale. Decoding clips.
+static const float kDeliverTableToe = 0.25f;
+
+float3 deliverTableEncode(float3 c)
 {
-    float peak = max(rgb.x, max(rgb.y, rgb.z));
-    float luminance = max(dot(rgb, lumaWeights), kLeastLuminanceShare * max(peak, 0.0f));
-    return sqrt(luminance * max(peak, luminance));
+    return sign(c) * (sqrt(abs(c) + kDeliverTableToe * kDeliverTableToe) - kDeliverTableToe);
+}
+
+float3 deliverTableDecode(float3 s)
+{
+    return max(s, float3(0.0f)) * (s + 2.0f * kDeliverTableToe);
+}
+
+// The light Shadows meters a pixel by: its strongest channel. That is the film layer the colour is recorded
+// in, so a dark red or blue is lifted as a grey giving that layer the same light is, and keeps its shading.
+// Luminance would call it far darker and lift it as if it were near black. A neutral meters the same by either.
+float sceneShadowMeter(float3 rgb)
+{
+    return max(rgb.x, max(rgb.y, rgb.z));
 }

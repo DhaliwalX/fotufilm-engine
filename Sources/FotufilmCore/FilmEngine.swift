@@ -155,6 +155,8 @@ public struct FilmInputTransform: Sendable, Equatable {
         /// carrying the change of base so a natural exponential reaches a curve published in
         /// base two.
         case exponential = 2
+        /// The camera curves none of the shapes above reach, on Linux's plug-in kernels alone.
+        case appleLog = 3, hlg = 4, dLog2 = 5, nLog = 6
     }
 
     /// Row-major 3x3 out of the host's primaries into the engine's linear Rec.2020 scene basis.

@@ -1557,9 +1557,14 @@ std::optional<ResolvedReflectionPaper> AssetPackView::resolveReflectionPaper(std
             }
             DensityBasis basis = compBasis.value_or(DensityBasis::AnalyticalNet);
             if (!out.is_monochrome && rc.curves.size() == 3 && basis == DensityBasis::StatusA) {
-                // Retain exact net Status A reflection densities so PrintToXYZLUT performs full 3D nonnegative
-                // Status A unmixing across saturated off-neutral dye combinations (avoiding 1D neutral chroma crush).
-                out.curves_are_status_a = true;
+                // The sheet's three curves are one neutral wedge read through Status A filters, each filter
+                // seeing all three overlapping dyes. Unmix the wedge once into the amount of dye each layer
+                // forms at each exposure. Unmixing every colour's readings instead would cancel the overlap
+                // the real paper has, and print strong colours stronger than it can.
+                std::array<SampledCurve1D, 3> triple = {rc.curves[0], rc.curves[1], rc.curves[2]};
+                if (!unmixCurveTripleInPlace(triple, basis, out.unit_dyes, Spectrum81{})) return std::nullopt;
+                rc.curves = {std::move(triple[0]), std::move(triple[1]), std::move(triple[2])};
+                out.curves_exclude_base = true;
             } else if (!out.is_monochrome && rc.curves.size() == 3 && basis != DensityBasis::AnalyticalNet) {
                 std::array<SampledCurve1D, 3> triple = {rc.curves[0], rc.curves[1], rc.curves[2]};
                 if (!unmixCurveTripleInPlace(triple, basis, out.unit_dyes, paperBaseDensity)) return std::nullopt;
@@ -1628,9 +1633,15 @@ std::optional<ResolvedTransmissionPrint> AssetPackView::resolveTransmissionPrint
         return std::nullopt;
     }
     DensityBasis resolvedBasis = basis.value_or(DensityBasis::AnalyticalNet);
-    if (!out.is_intermediate && resolvedBasis == DensityBasis::StatusA) {
-        // Keep exact net Status-A release print curves so PrintToXYZLUT performs full 3D nonnegative
-        // Status-A dye unmixing across saturated dye combinations (eliminating 1D neutral chroma crush!).
+    // Kodak's sheets for 2383 and 2393 draw the dyes at the amounts that form a neutral, so their curves, one
+    // neutral wedge read through Status A filters, unmix once into the dye each layer forms, as a paper's do.
+    // The dyes then overlap in strong colours as they do on the film.
+    const bool wedgeInDyeAmounts = out.id == "vision2383" || out.id == "vision2393";
+    if (!out.is_intermediate && resolvedBasis == DensityBasis::StatusA && wedgeInDyeAmounts) {
+        if (!unmixCurveTripleInPlace(out.hd_curves, resolvedBasis, unitDyes, Spectrum81{})) return std::nullopt;
+        out.curves_exclude_base = true;
+    } else if (!out.is_intermediate && resolvedBasis == DensityBasis::StatusA) {
+        // The other print films keep their net Status A curves; PrintToXYZLUT unmixes every colour's readings.
         out.curves_are_status_a = true;
     } else if (resolvedBasis != DensityBasis::AnalyticalNet) {
         if (!unmixCurveTripleInPlace(out.hd_curves, resolvedBasis, unitDyes, baseSpec)) {
@@ -1650,8 +1661,8 @@ std::optional<ResolvedTransmissionPrint> AssetPackView::resolveTransmissionPrint
             out.nominal_lad_status_a[c] = recipe->nominal_lad_status_a()->Get(c);
             ladGross[c] = static_cast<double>(out.nominal_lad_status_a[c]);
         }
-        if (out.curves_are_status_a) {
-            // Net Status-A LAD aim is evaluated directly at logH = 0 (where ffpack centers the release curves).
+        if (out.curves_are_status_a || out.curves_exclude_base) {
+            // The LAD aim is read at logH = 0, where ffpack centers the release curves.
             ladOverride = std::array<float, 3>{
                 out.hd_curves[0].evaluate(0.0f),
                 out.hd_curves[1].evaluate(0.0f),
@@ -1671,7 +1682,7 @@ std::optional<ResolvedTransmissionPrint> AssetPackView::resolveTransmissionPrint
         }
     }
 
-    out.material = buildFilmMaterial(out.id, ds, out.curves_are_status_a ? nullptr : bs, out.hd_curves, false, ladOverride);
+    out.material = buildFilmMaterial(out.id, ds, (out.curves_are_status_a || out.curves_exclude_base) ? nullptr : bs, out.hd_curves, false, ladOverride);
     if (out.curves_are_status_a && out.material) {
         out.material->curves_are_status_a = true;
         uint8_t flag = 2;

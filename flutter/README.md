@@ -189,7 +189,7 @@ are not there yet on Android.
 ## Windows (in progress)
 
 The app builds for Windows 10 and 11 on x64 and develops through Vogel on Vulkan alone; there is no
-Halide engine in it. Photographs, scans, stills and thumbnails work. Movies, the clipboard, tethered
+Halide engine in it. Photographs, scans, stills, thumbnails and print frames work. Movies, the clipboard, tethered
 cameras, film packs, plug-ins and updates are not wired up yet.
 
 1. On a Mac or Linux, with slangc, flatc, Python and Node:

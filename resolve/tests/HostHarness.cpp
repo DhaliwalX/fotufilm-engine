@@ -13,6 +13,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include <dlfcn.h>
@@ -93,6 +94,63 @@ void letGo(void *held) {
     release(held);
 }
 }  // namespace HostMetal
+#else
+#ifndef kOfxImageEffectPropCudaRenderSupported
+#define kOfxImageEffectPropCudaRenderSupported "OfxImageEffectPropCudaRenderSupported"
+#define kOfxImageEffectPropCudaEnabled "OfxImageEffectPropCudaEnabled"
+#define kOfxImageEffectPropCudaStreamSupported "OfxImageEffectPropCudaStreamSupported"
+#define kOfxImageEffectPropCudaStream "OfxImageEffectPropCudaStream"
+#endif
+
+/// Just enough CUDA, from the driver's own library, to play a host that renders through the OFX
+/// CUDA extension: the device's primary context, as Resolve uses, and one stream.
+namespace HostCuda {
+struct Driver {
+    int (*init)(unsigned) = nullptr;
+    int (*retain)(void **, int) = nullptr;
+    int (*push)(void *) = nullptr;
+    int (*pop)(void **) = nullptr;
+    int (*createStream)(void **, unsigned) = nullptr;
+    int (*allocate)(unsigned long long *, size_t) = nullptr;
+    int (*release)(unsigned long long) = nullptr;
+    int (*upload)(unsigned long long, const void *, size_t, void *) = nullptr;
+    int (*download)(void *, unsigned long long, size_t) = nullptr;
+    int (*callHost)(void *, void (*)(void *), void *) = nullptr;
+    int (*finish)(void *) = nullptr;
+    void *context = nullptr, *stream = nullptr;
+    bool ready = false;
+
+    Driver() {
+        void *library = dlopen("libcuda.so.1", RTLD_NOW);
+        if (!library) return;
+        bool found = true;
+        auto bind = [&](auto &function, const char *name) {
+            function = reinterpret_cast<std::remove_reference_t<decltype(function)>>(
+                dlsym(library, name));
+            found = found && function;
+        };
+        bind(init, "cuInit");
+        bind(retain, "cuDevicePrimaryCtxRetain");
+        bind(push, "cuCtxPushCurrent_v2");
+        bind(pop, "cuCtxPopCurrent_v2");
+        bind(createStream, "cuStreamCreate");
+        bind(allocate, "cuMemAlloc_v2");
+        bind(release, "cuMemFree_v2");
+        bind(upload, "cuMemcpyHtoDAsync_v2");
+        bind(download, "cuMemcpyDtoH_v2");
+        bind(callHost, "cuLaunchHostFunc");
+        bind(finish, "cuStreamSynchronize");
+        if (!found || init(0) || retain(&context, 0) || push(context)) return;
+        ready = createStream(&stream, 0) == 0;
+        void *popped = nullptr;
+        pop(&popped);
+    }
+};
+Driver &driver() {
+    static Driver shared;
+    return shared;
+}
+}  // namespace HostCuda
 #endif
 
 namespace {
@@ -919,6 +977,16 @@ int testPlugin() {
 #else
     check(describer.properties->strings.count(kOfxImageEffectPropMetalRenderSupported) == 0,
           "offers Metal frames only where there is Metal");
+    {
+        auto cuda = describer.properties->strings.find(kOfxImageEffectPropCudaRenderSupported);
+        const char *hostCuda = std::getenv("FOTUFILM_HOST_CUDA");
+        const bool offered = fotufilm_bridge_takes_cuda_frames() &&
+                             !(hostCuda && std::strcmp(hostCuda, "0") == 0);
+        check(offered ? cuda != describer.properties->strings.end() &&
+                            cuda->second.size() == 1 && cuda->second[0] == "true"
+                      : cuda == describer.properties->strings.end(),
+              "offers to take the host's CUDA frames where it develops on CUDA; not with FOTUFILM_HOST_CUDA=0");
+    }
 #endif
     {
         // The clip preferences follow the span, so the host has to be told which parameters
@@ -1144,7 +1212,11 @@ int testPlugin() {
     const OfxStatus rendered = plugin->mainEntry(
         kOfxImageEffectActionRender, instanceHandle, handleOf(renderArgs), nullptr);
     check(rendered == kOfxStatOK, "renders");
+#ifdef __APPLE__
+    // On Linux the plugin spreads rows over its own threads: Resolve there runs the host's one
+    // after another.
     check(gThreadFanOuts > 0, "and fans the transcode across the host's threads");
+#endif
 
     if (rendered == kOfxStatOK) {
         bool wrote = false, finite = true, monotonic = true;
@@ -1726,6 +1798,88 @@ int testPlugin() {
         }
         check(outsideUntouched, "leaves everything outside the window alone");
         check(insideFinite && insideChanged > 0, "fills the window with finite pixels");
+
+#ifndef __APPLE__
+        // A host rendering through the CUDA extension hands the same frame over as device
+        // pointers and a stream. The source arrives on that stream behind a slow host task, so a
+        // render that did not take its turn would develop what was there before it.
+        if (fotufilm_bridge_takes_cuda_frames() && HostCuda::driver().ready) {
+            std::printf("CUDA host frames\n");
+            HostCuda::Driver &cuda = HostCuda::driver();
+            auto matchesCPU = [&](const char *label) {
+                std::fill(output->pixels.begin(), output->pixels.end(), -7.0f);
+                const bool cpuRendered = renderNow();
+                const std::vector<float> cpu = output->pixels;
+                std::fill(output->pixels.begin(), output->pixels.end(), -7.0f);
+                const size_t sourceBytes = source->pixels.size() * sizeof(float);
+                const size_t outputBytes = output->pixels.size() * sizeof(float);
+                const std::vector<float> blank(source->pixels.size(), 0.5f);
+                std::vector<float> developed(output->pixels.size());
+                unsigned long long in = 0, out = 0;
+                void *popped = nullptr;
+                bool moved = cuda.push(cuda.context) == 0 &&
+                             cuda.allocate(&in, sourceBytes) == 0 &&
+                             cuda.allocate(&out, outputBytes) == 0 &&
+                             cuda.upload(in, blank.data(), sourceBytes, cuda.stream) == 0 &&
+                             cuda.upload(out, output->pixels.data(), outputBytes,
+                                         cuda.stream) == 0 &&
+                             cuda.finish(cuda.stream) == 0 &&
+                             cuda.callHost(cuda.stream, [](void *) {
+                                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                             }, nullptr) == 0 &&
+                             cuda.upload(in, source->pixels.data(), sourceBytes, cuda.stream) == 0;
+                propSetPointer(handleOf(source->image), kOfxImagePropData, 0,
+                               reinterpret_cast<void *>(in));
+                propSetPointer(handleOf(output->image), kOfxImagePropData, 0,
+                               reinterpret_cast<void *>(out));
+                propSetInt(handleOf(renderArgs), kOfxImageEffectPropCudaEnabled, 0, 1);
+                propSetPointer(handleOf(renderArgs), kOfxImageEffectPropCudaStream, 0,
+                               cuda.stream);
+                const bool rendered = moved && renderNow();
+                moved = cuda.finish(cuda.stream) == 0 &&
+                        cuda.download(developed.data(), out, outputBytes) == 0 && moved;
+                propSetInt(handleOf(renderArgs), kOfxImageEffectPropCudaEnabled, 0, 0);
+                propSetPointer(handleOf(renderArgs), kOfxImageEffectPropCudaStream, 0, nullptr);
+                propSetPointer(handleOf(source->image), kOfxImagePropData, 0,
+                               source->pixels.data());
+                propSetPointer(handleOf(output->image), kOfxImagePropData, 0,
+                               output->pixels.data());
+                cuda.release(in);
+                cuda.release(out);
+                cuda.pop(&popped);
+                float worst = 0;
+                for (size_t i = 0; i < cpu.size(); ++i) {
+                    worst = std::max(worst, std::fabs(cpu[i] - developed[i]));
+                }
+                std::printf("       %s: worst %.3g\n", label, worst);
+                check(cpuRendered && rendered && moved && developed == cpu, label);
+            };
+            provision(64, 48, -7, 5);
+            propSetIntN(handleOf(renderArgs), kOfxImageEffectPropRenderWindow, 4, subwindow);
+            matchesCPU("develops an offset CUDA frame through a subwindow as the CPU frame");
+            provision(96, 64, 0, 0, true);
+            matchesCPU("develops a whole CUDA frame as the CPU frame");
+            provision(1920, 1080, 0, 0, true);
+            matchesCPU("and one tall enough for the row-window kernels");
+            provision(96, 64, 0, 0, true);
+            propSetDouble(handleOf(source->properties), kOfxImagePropPixelAspectRatio, 0, 2.0);
+            matchesCPU("and a resampled one, through CPU mirrors");
+            propSetDouble(handleOf(source->properties), kOfxImagePropPixelAspectRatio, 0, 1.0);
+            auto withParam = [&](const char *name, double value, const char *label) {
+                auto &param = *instance.params.params.find(name)->second;
+                const double before = param.doubleValue;
+                setParam(instance.params, name, value);
+                matchesCPU(label);
+                setParam(instance.params, name, before);
+            };
+            withParam("localTone", 1, "and one whose regional tone is metered");
+            withParam("flare", 2, "and one with glare");
+            const int modelBefore = getInt(instance.params, "halationModel");
+            setChoice(plugin, instanceHandle, instance.params, "halationModel", 1);
+            matchesCPU("and a Layered Transport one");
+            setChoice(plugin, instanceHandle, instance.params, "halationModel", modelBefore);
+        }
+#endif
 
 #ifdef __APPLE__
         // A host rendering through the Metal extension hands the same frame over as buffers. The
@@ -3283,7 +3437,14 @@ int testPlugin() {
             // decode runs on the device's own `pow` and the encode on libm's. The span itself
             // contributes nothing measurable — on Linear Rec.2020, where the round trip is the
             // identity, the frame comes back bit for bit.
-            check(moved < 1e-4, "an unselected texture span leaves the frame where it was");
+#ifdef __APPLE__
+            constexpr double kRoundTrip = 1e-4;
+#else
+            // Linux encodes on the device too, where the realtime power law starts at a linear
+            // 1e-8: a black that the primaries' round trip left just off zero comes back 4.6e-4.
+            constexpr double kRoundTrip = 5e-4;
+#endif
+            check(moved < kRoundTrip, "an unselected texture span leaves the frame where it was");
         }
         setParam(instance.params, "colorSpace",
                  spaceMenuIndex(fotufilm::Encoding::LinearRec2020));
@@ -5243,6 +5404,24 @@ int runVogelOfxTests(bool benchmarkOnly) {
             propSetPointer(handleOf(renderArgs), kOfxImageEffectPropMetalCommandQueue, 0,
                            HostMetal::queue());
         }
+#else
+        // FOTUFILM_BENCHMARK_CUDA hands the frames over as CUDA pointers, as Resolve does.
+        HostCuda::Driver &cuda = HostCuda::driver();
+        unsigned long long cudaIn = 0, cudaOut = 0;
+        const bool useCuda = std::getenv("FOTUFILM_BENCHMARK_CUDA") && cuda.ready &&
+                             cuda.push(cuda.context) == 0 &&
+                             cuda.allocate(&cudaIn, source->pixels.size() * sizeof(float)) == 0 &&
+                             cuda.allocate(&cudaOut, output->pixels.size() * sizeof(float)) == 0 &&
+                             cuda.upload(cudaIn, source->pixels.data(),
+                                         source->pixels.size() * sizeof(float), cuda.stream) == 0;
+        if (useCuda) {
+            propSetPointer(handleOf(source->image), kOfxImagePropData, 0,
+                           reinterpret_cast<void *>(cudaIn));
+            propSetPointer(handleOf(output->image), kOfxImagePropData, 0,
+                           reinterpret_cast<void *>(cudaOut));
+            propSetInt(handleOf(renderArgs), kOfxImageEffectPropCudaEnabled, 0, 1);
+            propSetPointer(handleOf(renderArgs), kOfxImageEffectPropCudaStream, 0, cuda.stream);
+        }
 #endif
 
         // Warmup 3 frames
@@ -5250,6 +5429,8 @@ int runVogelOfxTests(bool benchmarkOnly) {
             if (renderOnce(w, h, i) != kOfxStatOK) return fail("warmup render failed");
 #ifdef __APPLE__
             if (useMetal) HostMetal::sync();
+#else
+            if (useCuda) cuda.finish(cuda.stream);
 #endif
         }
 
@@ -5260,6 +5441,8 @@ int runVogelOfxTests(bool benchmarkOnly) {
             if (renderOnce(w, h, i + 10) != kOfxStatOK) return fail("timed render failed");
 #ifdef __APPLE__
             if (useMetal) HostMetal::sync();
+#else
+            if (useCuda) cuda.finish(cuda.stream);
 #endif
             double ms = 1000.0 * std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - t0).count();
@@ -5284,6 +5467,24 @@ int runVogelOfxTests(bool benchmarkOnly) {
             propSetPointer(handleOf(output->image), kOfxImagePropData, 0, output->pixels.data());
             HostMetal::release(metalIn);
             HostMetal::release(metalOut);
+        }
+#else
+        if (useCuda) {
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int i = 0; i < frames; ++i) {
+                if (renderOnce(w, h, i + 100) != kOfxStatOK) return fail("queued render failed");
+            }
+            cuda.finish(cuda.stream);
+            queuedMs = 1000.0 * std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - t0).count() / frames;
+            propSetInt(handleOf(renderArgs), kOfxImageEffectPropCudaEnabled, 0, 0);
+            propSetPointer(handleOf(renderArgs), kOfxImageEffectPropCudaStream, 0, nullptr);
+            propSetPointer(handleOf(source->image), kOfxImagePropData, 0, source->pixels.data());
+            propSetPointer(handleOf(output->image), kOfxImagePropData, 0, output->pixels.data());
+            cuda.release(cudaIn);
+            cuda.release(cudaOut);
+            void *popped = nullptr;
+            cuda.pop(&popped);
         }
 #endif
         std::printf("BENCH engine=%s size=%dx%d stock=%s frames=%d synced_median=%.2fms synced_avg=%.2fms synced_p95=%.2fms queued=%.2fms (%.1f fps)\n",

@@ -30,6 +30,7 @@ $versions = foreach ($list in Get-ChildItem "$CodecRoot\..\vcpkg\info" -Filter "
   "$package $packageVersion"
 }
 Copy-Item "$root\licenses\SWIFT-APACHE-2.0-RUNTIME.txt" "$licences\swift.txt"
+Copy-Item "$root\licenses\FRAME-LETTERING.txt" "$licences\frame-lettering.txt"
 [IO.File]::WriteAllLines("$licences\VERSIONS.txt", [string[]] $versions)
 
 # Every DLL a carried file needs is carried too, or is Windows' own (Vulkan comes with the driver).

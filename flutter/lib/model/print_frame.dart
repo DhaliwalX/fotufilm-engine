@@ -86,8 +86,8 @@ class PrintFrame extends ChangeNotifier {
 
   final EditorModel editor;
 
-  /// Whether this host draws frames. Linux, Windows and Android do not yet: there no frame is
-  /// offered, and a photograph whose edit names one prints and exports without it.
+  /// Whether this host draws frames. On one that does not no frame is offered, and a photograph
+  /// whose edit names one prints and exports without it.
   bool get offered => editor.engine?.capabilities['printFrames'] != false;
 
   List<Json> get _printLights =>

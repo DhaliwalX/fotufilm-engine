@@ -4,9 +4,10 @@
 // Built once per medium; runs again only when an output control or the metered print tone moves.
 //
 // Node i of n sits at density i / (n - 1) * the film's nominal D-max, which is where the chain clamps.
-// Linear output is stored as a signed square root (bake_size.w = 1), display-encoded output as it is.
+// Linear output is stored through deliverTableEncode (bake_size.w = 1), display-encoded output as it is.
 
 #define FILM_STREAM_FAST_LUT 1
+#define FILM_BAKE_KEEPS_NEGATIVE 1
 #ifdef FILM_BAKE_PRINT
 #define FILM_LINEAR_SAMPLER_BINDING 7
 #include "common/print_media.slang"
@@ -19,7 +20,7 @@
 #endif
 
 struct BakeDeliverParams {
-    uint4  size;     // xyz = nodes per layer (y = z = 1 for monochrome), w = 1: store a signed square root
+    uint4  size;     // xyz = nodes per layer (y = z = 1 for monochrome), w = 1: store through deliverTableEncode
     float4 film;     // x = bleach bypass, y = 1 for monochrome
 };
 
@@ -71,6 +72,6 @@ void streamBakeDeliver(uint3 tid : SV_DispatchThreadID)
 #endif
     lin = applyPointwiseOutputGrade(lin, gOutParams.grade);
     float3 c = applyDisplayTransform(lin, gOutParams.display, uint2(0u), gGamutHull);
-    if (gBake.size.w != 0u) c = sign(c) * sqrt(abs(c));
+    if (gBake.size.w != 0u) c = deliverTableEncode(c);
     gOut.Store(tid, float4(c, 1.0f));
 }

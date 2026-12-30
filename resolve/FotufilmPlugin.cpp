@@ -27,8 +27,14 @@
 #include "WorkingSpace.h"
 
 /// The GPU render extension (ofxGPURender.h), which the vendored headers predate. A host that
-/// enables it for a render hands kOfxImagePropData over as an id<MTLBuffer> rather than a CPU
-/// pointer, with the command queue that drew it.
+/// enables it for a render hands kOfxImagePropData over as an id<MTLBuffer> or a CUDA device
+/// pointer rather than a CPU one, with the command queue or stream that drew it.
+#ifndef kOfxImageEffectPropCudaRenderSupported
+#define kOfxImageEffectPropCudaRenderSupported "OfxImageEffectPropCudaRenderSupported"
+#define kOfxImageEffectPropCudaEnabled "OfxImageEffectPropCudaEnabled"
+#define kOfxImageEffectPropCudaStreamSupported "OfxImageEffectPropCudaStreamSupported"
+#define kOfxImageEffectPropCudaStream "OfxImageEffectPropCudaStream"
+#endif
 #ifndef kOfxImageEffectPropMetalRenderSupported
 #define kOfxImageEffectPropMetalRenderSupported "OfxImageEffectPropMetalRenderSupported"
 #define kOfxImageEffectPropMetalEnabled "OfxImageEffectPropMetalEnabled"
@@ -123,15 +129,27 @@ int gDescribedLensFilters = -1, gDescribedDiffusions = -1;
 void report(const char *format, ...) __attribute__((format(printf, 1, 2)));
 void initializeEngine();
 
+/// The host's GPU extension on this platform: whether a render uses it, and the queue it uses.
 #ifdef __APPLE__
-/// RAII guard that opens and closes the host Metal async scope around a GPU frame render.
+constexpr const char *kHostGpuName = "Metal";
+constexpr const char *kHostGpuEnabled = kOfxImageEffectPropMetalEnabled;
+constexpr const char *kHostGpuQueue = kOfxImageEffectPropMetalCommandQueue;
+constexpr bool kHostGpuNeedsQueue = true;
+#else
+constexpr const char *kHostGpuName = "CUDA";
+constexpr const char *kHostGpuEnabled = kOfxImageEffectPropCudaEnabled;
+constexpr const char *kHostGpuQueue = kOfxImageEffectPropCudaStream;
+constexpr bool kHostGpuNeedsQueue = false;
+#endif
+
+/// RAII guard that opens and closes the host's GPU scope around a GPU frame render.
 /// Ensures fotufilm_bridge_host_metal_end is called right after copyFrameOut or on any early exit
 /// before StagingRelease recycles the borrowed staging.
 struct FrameScope {
     FotufilmBridgeContext bridge;
     bool active;
-    FrameScope(FotufilmBridgeContext b, void *queue)
-        : bridge(b), active(queue != nullptr) {
+    FrameScope(FotufilmBridgeContext b, bool gpuFrame, void *queue)
+        : bridge(b), active(gpuFrame) {
         if (active) fotufilm_bridge_host_metal_begin(bridge, queue);
     }
     /// False when something inside the scope asked for results back on the CPU: the request
@@ -145,7 +163,6 @@ struct FrameScope {
     FrameScope(const FrameScope &) = delete;
     FrameScope &operator=(const FrameScope &) = delete;
 };
-#endif
 
 /// Where a frame's time went, printed every `kProfileFrames` frames when FOTUFILM_PROFILE is set
 /// in the environment. Off by default and reading one atomic when off: the point of it is to be
@@ -196,7 +213,7 @@ void frame(Clock::time_point began, Clock::time_point decodeBegan,
            "setup %.1f (%.0f%%), query %.1f (%.0f%%), engine %.1f (%.0f%%), "
            "encode %.1f (%.0f%%)",
            gFrames, width, height, staged ? "staged" : "striped",
-           viewer ? "viewer" : "delivered", metal ? ", Metal frames" : "",
+           viewer ? "viewer" : "delivered", metal ? ", GPU frames" : "",
            total / gFrames, gDecodeMs / gFrames,
            100 * gDecodeMs / total, gSetupMs / gFrames, 100 * gSetupMs / total,
            gQueryMs / gFrames, 100 * gQueryMs / total,
@@ -765,6 +782,14 @@ OfxStatus describe(OfxImageEffectHandle effect) {
             gProperty->propSetString(properties, kOfxImageEffectPropMetalRenderSupported, 0,
                                      "true");
         }
+    }
+#elif defined(__linux__)
+    // Where the engine develops on CUDA it reads and writes the host's CUDA frames in place, in
+    // the order of the host's own stream. Set FOTUFILM_HOST_CUDA=0 to use host-memory frames.
+    if (const char *hostCuda = std::getenv("FOTUFILM_HOST_CUDA");
+        fotufilm_bridge_takes_cuda_frames() && !(hostCuda && std::strcmp(hostCuda, "0") == 0)) {
+        gProperty->propSetString(properties, kOfxImageEffectPropCudaRenderSupported, 0, "true");
+        gProperty->propSetString(properties, kOfxImageEffectPropCudaStreamSupported, 0, "true");
     }
 #elif defined(__APPLE__)
     if (const char *hostMetal = std::getenv("FOTUFILM_HOST_METAL");
@@ -2117,6 +2142,14 @@ void forRows(int begin, int end, void (*work)(int begin, int end, void *context)
              void *context) {
     const int rows = end - begin;
     if (rows <= 0) return;
+    RowJob job{work, context, begin, end};
+#ifdef __linux__
+    // Resolve's suite on Linux runs every lane on the calling thread; the engine's threads don't.
+    if (rows >= 64) {
+        fotufilm_bridge_run_lanes(rowThunk, &job);
+        return;
+    }
+#endif
     if (gCPUs == 0) {
         unsigned int queried = 1;
         if (gThread && gThread->multiThread && gThread->multiThreadNumCPUs) {
@@ -2131,7 +2164,6 @@ void forRows(int begin, int end, void (*work)(int begin, int end, void *context)
         work(begin, end, context);
         return;
     }
-    RowJob job{work, context, begin, end};
     if (gThread->multiThread(rowThunk, lanes, &job) != kOfxStatOK) {
         work(begin, end, context);
     }
@@ -2646,24 +2678,23 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         return kOfxStatFailed;
     }
 
-    // A host rendering through the Metal extension hands both images over as id<MTLBuffer>, with
-    // no CPU pixels at all. The buffers are kept here: a frame that cannot stay on the GPU has its
-    // `data` pointed at CPU mirrors of them below.
-    int metalEnabled = 0;
-    gProperty->propGetInt(inArgs, kOfxImageEffectPropMetalEnabled, 0, &metalEnabled);
-    const bool hostMetal = metalEnabled == 1;
-    void *metalQueue = nullptr;
-    if (hostMetal) {
-        gProperty->propGetPointer(inArgs, kOfxImageEffectPropMetalCommandQueue, 0, &metalQueue);
-    }
+    // A host rendering on its GPU hands both images over with no CPU pixels at all: id<MTLBuffer>s
+    // and a command queue through the Metal extension, CUDA device pointers and a stream through
+    // the CUDA one. The buffers are kept here: a frame that cannot stay on the GPU has its `data`
+    // pointed at CPU mirrors of them below.
+    int hostGpuEnabled = 0;
+    gProperty->propGetInt(inArgs, kHostGpuEnabled, 0, &hostGpuEnabled);
+    const bool hostGpu = hostGpuEnabled == 1;
+    void *hostQueue = nullptr;
+    if (hostGpu) gProperty->propGetPointer(inArgs, kHostGpuQueue, 0, &hostQueue);
     void *const sourceBuffer = source.data;
     void *const outputBuffer = output.data;
-    if (hostMetal &&
-        (!metalQueue ||
-         fotufilm_bridge_host_metal_usable(metalQueue, sourceBuffer, outputBuffer) != 1)) {
+    if (hostGpu &&
+        ((!hostQueue && kHostGpuNeedsQueue) ||
+         fotufilm_bridge_host_metal_usable(hostQueue, sourceBuffer, outputBuffer) != 1)) {
         post(kOfxMessageError, effect,
-             "Fotufilm cannot render: the host's Metal frames are not on the GPU the engine "
-             "develops on");
+             "Fotufilm cannot render: the host's %s frames are not on a GPU the engine can use",
+             kHostGpuName);
         return kOfxStatFailed;
     }
     // An image's row stride in pixels, or 0 when its rows are not whole pixels apart.
@@ -2932,10 +2963,10 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
 
         std::string vogelError;
         bool ok = false;
-        if (hostMetal) {
+        if (hostGpu) {
             const bool syncWait = std::getenv("FOTUFILM_VOGEL_OFX_SYNC") != nullptr;
             ok = instance->vogel->renderMetal(
-                gResourcesPath, metalQueue, sourceBuffer, source.rowBytes,
+                gResourcesPath, hostQueue, sourceBuffer, source.rowBytes,
                 outputBuffer, output.rowBytes, syncWait, req, vogelError);
         } else {
             ok = instance->vogel->renderCpu(
@@ -2983,11 +3014,11 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
 
     // Everything from here on develops the frame from what was read above, and none of it asks
     // the host anything a render call must be open for — so the same code develops a frame
-    // inside the call and one deferred past it. `hostMetal` says whether `source` and `output`
+    // inside the call and one deferred past it. `hostGpu` says whether `source` and `output`
     // carry the host's Metal buffers or CPU pixels; `mirrored`, that the CPU pixels are mirrors
     // of a Metal frame; `deferred`, that the render call has already returned, when the
     // instance and the host's suites are no longer this frame's to touch.
-    const auto develop = [=](Image source, Image output, const bool hostMetal,
+    const auto develop = [=](Image source, Image output, const bool hostGpu,
                              const bool mirrored, const Lane lane,
                              const bool deferred) -> OfxStatus {
     std::atomic<float> peak{0.0f};
@@ -3045,9 +3076,9 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
     // it — at UHD, more time than the film model itself takes. Pass the candidate Metal queue so
     // the 2-slot pool can reuse an in-flight slot on the same serial queue without stalling CPU.
     void *const stagingQueue =
-        (hostMetal && processWidth == width && pixelStride(source) && pixelStride(output) &&
+        (hostGpu && processWidth == width && pixelStride(source) && pixelStride(output) &&
          (readsInterchange || decodesOnDevice || cameraHasGpuDecode))
-            ? metalQueue
+            ? hostQueue
             : nullptr;
     float *stagedInput = nullptr, *stagedOutput = nullptr;
     const bool staged =
@@ -3098,31 +3129,6 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
                                          parameters, processWidth, height,
                                          (staged && viewerFrame) ? 1 : 0) != 0;
 
-    // A Metal frame stays on the GPU when nothing between the host's buffer and the engine's
-    // staging is the CPU's to do: it develops in one pass in the kernels, decodes and encodes
-    // in them, and needs no resampling. Any other Metal frame has its pixels mirrored into
-    // CPU-visible buffers on the host's queue and takes the CPU road through those.
-    void *stagedScene = nullptr, *stagedDeveloped = nullptr;
-    const bool gpuFrames =
-        hostMetal && staged && processWidth == width && pixelStride(source) &&
-        pixelStride(output) &&
-        (readsInterchange || decodesOnDevice || cameraHasGpuDecode) &&
-        (encodeInKernel || writesInterchange) &&
-        fotufilm_bridge_develops_on_device(stock, format, paper, parameters) == 1 &&
-        fotufilm_bridge_host_metal_staging(lane.bridge, &stagedScene,
-                                           &stagedDeveloped) == 1;
-    // Any other Metal frame needs its pixels on the CPU. The caller mirrors them and comes back
-    // with a CPU frame; the staging claimed above is returned on the way out.
-    if (hostMetal && !gpuFrames) return kStatNeedsCpuPixels;
-    // Once per instance, name the path the host and the engine actually chose — the only way
-    // anyone outside this function can know whether either handshake happened.
-    if (!deferred && !instance->reportedFramePath) {
-        instance->reportedFramePath = true;
-        report("%s host frames, %s%s",
-               !hostMetal ? (mirrored ? "Metal (mirrored to the CPU)" : "CPU") : "Metal",
-               staged ? "developed in engine staging" : "streamed through the engine",
-               processWidth == width ? "" : ", square-pixel normalized");
-    }
     // The host's rows run bottom-up; the engine's top-down. Frame row r is the host's row
     // height - 1 - r.
     const long long sourceStride = pixelStride(source);
@@ -3135,9 +3141,42 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         x1 == 0 && y1 == 0 && x2 == width && y2 == height &&
         source.bounds.x1 == 0 && source.bounds.y1 == 0 &&
         source.bounds.x2 == width && source.bounds.y2 == height;
+    const bool wholePicture = fullWindow &&
+        output.bounds.x1 == 0 && output.bounds.y1 == 0 &&
+        output.bounds.x2 == width && output.bounds.y2 == height;
+
+    // A Metal frame stays on the GPU when nothing between the host's buffer and the engine's
+    // staging is the CPU's to do: it develops in one pass in the kernels, decodes and encodes
+    // in them, and needs no resampling. Any other Metal frame has its pixels mirrored into
+    // CPU-visible buffers on the host's queue and takes the CPU road through those.
+    void *stagedScene = nullptr, *stagedDeveloped = nullptr;
+    const bool gpuFrames =
+        hostGpu && staged && processWidth == width && pixelStride(source) &&
+        pixelStride(output) &&
+        (readsInterchange || decodesOnDevice || cameraHasGpuDecode) &&
+        (encodeInKernel || writesInterchange) &&
+#ifdef __linux__
+        // CUDA frames are read and written where the host holds them, whole or not at all.
+        wholePicture && sourceStride >= width && outputStride >= width &&
+#endif
+        fotufilm_bridge_develops_on_device(stock, format, paper, parameters) == 1 &&
+        fotufilm_bridge_host_metal_staging(lane.bridge, &stagedScene,
+                                           &stagedDeveloped) == 1;
+    // Any other Metal frame needs its pixels on the CPU. The caller mirrors them and comes back
+    // with a CPU frame; the staging claimed above is returned on the way out.
+    if (hostGpu && !gpuFrames) return kStatNeedsCpuPixels;
+    // Once per instance, name the path the host and the engine actually chose — the only way
+    // anyone outside this function can know whether either handshake happened.
+    if (!deferred && !instance->reportedFramePath) {
+        instance->reportedFramePath = true;
+        report("%s host frames, %s%s",
+               !hostGpu ? (mirrored ? "GPU (mirrored to the CPU)" : "CPU") : kHostGpuName,
+               staged ? "developed in engine staging" : "streamed through the engine",
+               processWidth == width ? "" : ", square-pixel normalized");
+    }
     const bool directSourceDecode =
         gpuFrames && fullWindow && sourceStride >= width;
-#if defined(__APPLE__) && defined(__aarch64__)
+#if (defined(__APPLE__) && defined(__aarch64__)) || defined(__linux__)
     const bool directInterchangeInput =
         gpuFrames && readsInterchange && fullWindow && sourceStride >= width;
 #else
@@ -3145,9 +3184,7 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
 #endif
     const bool directOutputDevelop =
         gpuFrames && fullWindow && outputStride >= width &&
-        (encodeInKernel || writesInterchange) &&
-        output.bounds.x1 == 0 && output.bounds.y1 == 0 &&
-        output.bounds.x2 == width && output.bounds.y2 == height;
+        (encodeInKernel || writesInterchange) && wholePicture;
     auto copyFrameIn = [&](void *to) {
         return hostCopy(sourceBuffer, (height - 1) * sourceStride, -sourceStride, to, 0, width,
                         width, height);
@@ -3155,11 +3192,11 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
 
     const auto decodeBegan = Profile::now();
     bool decodedOnDevice = false;
-#ifdef __APPLE__
     // Open a single host Metal command buffer + compute encoder for the entire gpuFrames render.
     // The RAII dtor commits the CB asynchronously via fotufilm_bridge_host_metal_end, and the
     // staging pool records the returned fence so recycling never stalls the GPU unnecessarily.
-    FrameScope metalScope{lane.bridge, gpuFrames ? metalQueue : nullptr};
+    FrameScope gpuScope{lane.bridge, gpuFrames, hostQueue};
+#ifdef __APPLE__
     if (gpuFrames) {
         // The GPU runs this frame after the call returns, so a failure there is told to the
         // node's next render, and so is what the decode would have reported.
@@ -3177,8 +3214,15 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
     bool reportsLater = false;
     if (gpuFrames) {
         const unsigned frame = instance->metalFrames++;
-        reportsLater = watchRange ||
-                       (!instance->warnedNonFiniteInput && (frame < 4 || frame % 16 == 0));
+#ifdef __APPLE__
+        const bool watchesEveryFrame = watchRange;
+#else
+        // A CUDA frame's report is waited for inside the call, so the range is sampled as well.
+        const bool watchesEveryFrame = false;
+#endif
+        reportsLater = watchesEveryFrame ||
+                       ((watchRange || !instance->warnedNonFiniteInput) &&
+                        (frame < 4 || frame % 16 == 0));
     }
     auto laterNotes = [&] {
         return static_cast<void *>(new std::shared_ptr<AsyncNotes>(instance->asyncNotes));
@@ -3199,14 +3243,21 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         bool deviceRepaired = false;
         if (staged) {
             int32_t reportedRepair = 0;
+#ifdef __APPLE__
             if (reportsLater) {
                 fotufilm_bridge_decode_report_later(decodeReportedLater, laterNotes());
             }
+#endif
             if (directSourceDecode) {
                 decodedOnDevice = fotufilm_bridge_decode_staged_from_metal(
                     lane.bridge, sourceBuffer, processWidth, height,
                     static_cast<int32_t>(sourceStride), &inputTransform,
-                    &devicePeak, &reportedRepair,
+#ifdef __APPLE__
+                    &devicePeak,
+#else
+                    reportsLater ? &devicePeak : nullptr,
+#endif
+                    &reportedRepair,
                     fotufilm_bridge_effective_realtime(parameters)) == 1;
             }
             if (!decodedOnDevice) {
@@ -3277,7 +3328,7 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         // The host's threads have no pixels to fall back on: they are in the host's buffer.
         char message[512] = "";
         fotufilm_bridge_last_error(lane.bridge, message, sizeof(message));
-        tell(kOfxMessageError, "Fotufilm could not decode the host's Metal frame%s%s",
+        tell(kOfxMessageError, "Fotufilm could not decode the host's %s frame%s%s", kHostGpuName,
              message[0] ? ": " : "", message);
         return kOfxStatFailed;
     }
@@ -3426,9 +3477,7 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
                           outputStride, x2 - x1, y2 - y1)) {
                 return kOfxStatFailed;
             }
-#ifdef __APPLE__
-            if (!metalScope.finish()) return kStatHostQueueHeld;
-#endif
+            if (!gpuScope.finish()) return kStatHostQueueHeld;
         } else if (developed > 0) {
             writeDevelopedRows(&state, 0, height, stagedOutput);
         }
@@ -3442,16 +3491,14 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         // Streaming interleaves the encode with the develop, so the two cannot be told apart.
         engineEnded = Profile::now();
     }
-#ifdef __APPLE__
     // A metered frame reads its measurement back while it is being encoded. If the host's queue
     // did not return it, the host is holding the queue and the frame cannot be finished in this
     // call: it is developed from mirrors instead, after the call. Nothing of it has reached the
     // host's output yet — the develop that writes there is encoded after the measurement.
-    if (gpuFrames && developed <= 0 && !metalScope.finish()) return kStatHostQueueHeld;
-#endif
+    if (gpuFrames && developed <= 0 && !gpuScope.finish()) return kStatHostQueueHeld;
     Profile::frame(renderBegan, decodeBegan, decodeEnded, engineBegan, engineEnded,
                    Profile::now(),
-                   processWidth, height, staged, viewerFrame, hostMetal);
+                   processWidth, height, staged, viewerFrame, hostGpu);
     if (developed < 0) return kOfxStatOK;  // The host aborted; it discards the frame.
     if (developed == 0) {
         char message[512] = "";
@@ -3463,7 +3510,7 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
     };
 
     const Lane lane{instance->bridge, &instance->frame, &instance->decodeScratch};
-    const OfxStatus status = develop(source, output, hostMetal, false, lane, false);
+    const OfxStatus status = develop(source, output, hostGpu, false, lane, false);
     if (status != kStatNeedsCpuPixels && status != kStatHostQueueHeld) return status;
 
     // A Metal frame that needs the CPU. Its pixels are mirrored on the host's queue, which
@@ -3472,7 +3519,7 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
     float *sourcePixels = nullptr, *outputPixels = nullptr;
     const FotufilmMirroredFrame mirror = pixelStride(source) && pixelStride(output)
         ? fotufilm_bridge_host_mirror_begin(
-              metalQueue, sourceBuffer, pixelStride(source), height,
+              hostQueue, sourceBuffer, pixelStride(source), height,
               outputBuffer, pixelStride(output), output.height(), &sourcePixels, &outputPixels)
         : nullptr;
     if (!mirror) {

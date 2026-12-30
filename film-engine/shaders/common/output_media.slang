@@ -260,6 +260,58 @@ float3 applyDigitalRefColorFinishRec2020(float3 rec2020, float strength)
     return max(xyzToRec2020(outXyz), float3(0.0f));
 }
 
+// Paper white: the last bend of the print's curve, where the print stops getting lighter. It is the softplus of
+// digitalGradedTransmittanceFast (sharpness 3 at density 0.004) written on the light itself, so a light
+// below zero, a colour Display P3 cannot hold, passes through unbent. The second takes the bend back out, up to
+// a density of 1 past paper white: beyond that the curve is too flat to say how much light there was.
+static const float kPaperWhite    = 0.99083194f; // 10^-0.004
+static const float kPaperBend     = 1.3028834f;  // 3 / ln 10
+static const float kPaperBendBack = 0.76752836f; // ln 10 / 3
+static const float kPaperBendMost = 0.95f;       // 1 - 10^-(3 / ln 10)
+
+float3 bendToPaperWhite(float3 light)
+{
+    float3 q = light * (1.0f / kPaperWhite);
+    return light / pow(float3(1.0f) + kPaperBendMost * pow(max(q, float3(0.0f)), float3(kPaperBend)), float3(kPaperBendBack));
+}
+
+float3 unbendPaperWhite(float3 light)
+{
+    float3 q = clamp(light * (1.0f / kPaperWhite), float3(0.0f), float3(1.0f));
+    return light / pow(float3(1.0f) - kPaperBendMost * pow(q, float3(kPaperBend)), float3(kPaperBendBack));
+}
+
+// Screen's picture is a print: its three Display P3 records are amounts of cyan, magenta and yellow dye, and
+// real print dyes overlap, so a strong red also loses some of its red light and lets some green and blue
+// back. The dyes overlap at the densities they were laid down at, black and all, but short of paper white:
+// a strong colour then meets that last bend where its visible light falls, not where its lightest dye does,
+// and keeps its light and shade. Each dye's share of the density at every wavelength comes from the
+// Ektacolor Edge paper dyes; the shares add up to one, so equal records are a flat spectrum and greys stay
+// exactly where they were. The 81-band integral under D65 is reduced to eight nodes (within 0.01% of it).
+float3 viewThroughPrintDyes(float3 lin, bool isPrintHDR, DigitalOutputParams p)
+{
+    // The records come with the print's own black (density 2.3) already taken off.
+    const float black = 0.00501187234f;
+    float3 light = max(lin, float3(0.0f)) * (1.0f - black) + float3(black);
+    // An HDR print has no paper white to bend into.
+    if (!isPrintHDR) light = unbendPaperWhite(light);
+    float3 l = log2(light);
+    float4 a = exp2(l.x * float4(0.063194f, 0.023872f, 0.037438f, 0.057626f)
+                  + l.y * float4(0.060846f, 0.085864f, 0.312510f, 0.712209f)
+                  + l.z * float4(0.875960f, 0.890264f, 0.650052f, 0.230165f));
+    float4 b = exp2(l.x * float4(0.114870f, 0.323968f, 0.712156f, 0.942779f)
+                  + l.y * float4(0.836126f, 0.663240f, 0.280495f, 0.048968f)
+                  + l.z * float4(0.049004f, 0.012792f, 0.007349f, 0.008253f));
+    float3 p3 = float3(
+        dot(a, float4(0.027888f, 0.018471f, -0.080926f, -0.148635f)) + dot(b, float4(-0.029044f, 0.255080f, 0.402046f, 0.555120f)),
+        dot(a, float4(-0.037666f, -0.045520f, 0.076572f, 0.281838f)) + dot(b, float4(0.451902f, 0.226643f, 0.070243f, -0.024012f)),
+        dot(a, float4(0.286088f, 0.517180f, 0.198148f, 0.024891f)) + dot(b, float4(-0.015308f, -0.009197f, -0.002892f, 0.001090f)));
+    if (!isPrintHDR) p3 = bendToPaperWhite(p3);
+    p3 = (p3 - float3(black)) * (1.0f / (1.0f - black));
+    return max(float3(dot(p.color_mat_row0.xyz, p3), dot(p.color_mat_row1.xyz, p3), dot(p.color_mat_row2.xyz, p3)),
+               float3(0.0f));
+}
+
 float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOutputParams p)
 {
     float3 d3 = (p.d_max.w > 0.5f) ? float3(d.x, 0.0f, 0.0f) : d.xyz;
@@ -539,15 +591,7 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
             return float3(lin.x);
         }
 
-        float3 rec2020 = float3(
-            dot(p.color_mat_row0.xyz, lin),
-            dot(p.color_mat_row1.xyz, lin),
-            dot(p.color_mat_row2.xyz, lin)
-        );
-        if (p.d_max.w > 0.5f) {
-            rec2020 = float3(rec2020.x);
-        }
-        return rec2020;
+        return viewThroughPrintDyes(lin, isPrintHDR, p);
     }
 
     float signPol = (p.polarity == 0u) ? -1.0f : 1.0f;
@@ -778,11 +822,7 @@ float3 evaluateDigitalOutputLinearStream(float4 d,
         lerp(filmHd[i0.y].w, filmHd[i0.y + 1u].w, f3.y),
         lerp(filmHd[i0.z].w, filmHd[i0.z + 1u].w, f3.z)
     );
-    return float3(
-        dot(p.color_mat_row0.xyz, lin),
-        dot(p.color_mat_row1.xyz, lin),
-        dot(p.color_mat_row2.xyz, lin)
-    );
+    return viewThroughPrintDyes(lin, isPrintHDR, p);
 }
 
 // Specialized fast-only 4K60 Digital Reference LUT path (no 6-point Cholesky GH or LabTone fallback
@@ -811,6 +851,8 @@ float3 evaluateDigitalOutputFastLutOnly(float4 d,
     float expShiftLogH = p.shadow_toe_params.y;
     const float kGradedBase = 0.73f;
 
+    bool isPrintHDR = (p.display.delivery_intent == kDeliveryIntentHDR)
+        && (p.display.hdr_headroom_stops > 1e-4f);
     int style = int(round(p.hdr_and_gh.w));
     float3 rVec;
     if (style == 1) {
@@ -829,8 +871,6 @@ float3 evaluateDigitalOutputFastLutOnly(float4 d,
             float hold = evalPrintDetailHold(at, 0.0f, kGradedBase, -0.30103f, -0.5948148f, shDet, hiDet);
             rVec -= float3(hold);
         }
-        bool isPrintHDR = (p.display.delivery_intent == kDeliveryIntentHDR)
-            && (p.display.hdr_headroom_stops > 1e-4f);
         if (style == 2 && !isPrintHDR) rVec = digitalGradedRollOff(rVec, false);
     }
 
@@ -844,10 +884,6 @@ float3 evaluateDigitalOutputFastLutOnly(float4 d,
         lerp(filmHd[i0.y].w, filmHd[i0.y + 1u].w, f3.y),
         lerp(filmHd[i0.z].w, filmHd[i0.z + 1u].w, f3.z)
     );
-    return float3(
-        dot(p.color_mat_row0.xyz, lin),
-        dot(p.color_mat_row1.xyz, lin),
-        dot(p.color_mat_row2.xyz, lin)
-    );
+    return viewThroughPrintDyes(lin, isPrintHDR, p);
 }
 #endif

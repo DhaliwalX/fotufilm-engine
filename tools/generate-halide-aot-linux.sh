@@ -22,7 +22,8 @@ spec = importlib.util.spec_from_file_location("aot_release", "tools/aot-release.
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 halide = Path(sys.argv[1])
-files = sorted(release.generator_inputs() | {"tools/generate-halide-aot-linux.sh"})
+files = sorted(release.generator_inputs() | {"tools/generate-halide-aot-linux.sh",
+                                             "tools/generate_halide_linux.cpp"})
 record = {name: release.digest(Path(name).read_bytes()) for name in files}
 for name in ("include/Halide.h", "lib/libHalide.so"):
     record[name] = release.digest((halide / name).resolve().read_bytes())
@@ -37,9 +38,12 @@ fi
 rm -f "$STAMP"
 
 echo "Building the Halide generator…"
-"${CXX:-clang++}" -std=c++17 -O2 -I"$HALIDE/include" -ISources/FotufilmHalide/include \
-  tools/generate_halide_ios.cpp -L"$HALIDE/lib" -lHalide -Wl,-rpath,"$HALIDE/lib" -lpthread -ldl \
-  -o "$GENERATOR"
+for source in generate_halide_ios:"$GENERATOR" generate_halide_linux:"$GENERATOR-plugin"; do
+  "${CXX:-clang++}" -std=c++17 -O2 -I"$HALIDE/include" -ISources/FotufilmHalide/include \
+    "tools/${source%%:*}.cpp" -L"$HALIDE/lib" -lHalide -Wl,-rpath,"$HALIDE/lib" -lpthread -ldl \
+    -o "${source#*:}" &
+done
+for job in $(jobs -p); do wait "$job"; done
 
 VARIANTS="$("$GENERATOR" "$OUTPUT" --count)"
 for device in cuda vulkan; do
@@ -48,6 +52,7 @@ for device in cuda vulkan; do
     "$GENERATOR" "$OUTPUT" "--linux-$device" "--prefix=fotufilm_aot_${device}_" "--variant={}"
 done
 "$GENERATOR" "$OUTPUT" --linux-cuda --prefix=fotufilm_aot_ --extras
+"$GENERATOR-plugin" "$OUTPUT"
 cp "$HALIDE/include/HalideBuffer.h" "$HALIDE/include/HalideRuntime.h" \
    "$HALIDE/include/HalideRuntimeCuda.h" "$HALIDE/include/HalideRuntimeVulkan.h" "$OUTPUT/"
 echo "$FINGERPRINT" > "$STAMP"
