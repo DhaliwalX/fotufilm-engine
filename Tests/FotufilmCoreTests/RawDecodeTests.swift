@@ -98,6 +98,38 @@ final class RawDecodeCameraMatrixTests: XCTestCase {
         XCTAssertNil(RawDecode.cameraMatrix(of: CIImage(color: .red)))
     }
 
+    /// A DNG states its camera's matrices at two lights, from XYZ to the camera.
+    func testReadsACamerasTwoMatricesFromItsDNG() throws {
+        // By day a camera that sees in Rec. 2020 itself; by lamp light its blue is another.
+        let camera = [1.716651188, -0.355670784, -0.253366281,
+                      -0.666684352, 1.616481237, 0.015768546,
+                      0.017639857, -0.042770613, 0.942103121].map { NSNumber(value: $0) }
+        var lamp = camera
+        lamp[7] = 0.2
+        let dng: [String: Any] = [
+            kCGImagePropertyDNGColorMatrix1 as String: lamp,
+            kCGImagePropertyDNGColorMatrix2 as String: camera,
+            kCGImagePropertyDNGCalibrationIlluminant1 as String: 17,
+            kCGImagePropertyDNGCalibrationIlluminant2 as String: 21,
+        ]
+        let read = try XCTUnwrap(RawDecode.calibration(dng: dng))
+        XCTAssertLessThan(DualIlluminantMatrices.maxDeviationFromIdentity(read.daylight), 1e-4)
+        XCTAssertGreaterThan(DualIlluminantMatrices.maxDeviationFromIdentity(read.tungsten), 0.05)
+        for row in read.tungsten { XCTAssertEqual(row.sum(), 1, accuracy: 1e-4) }
+
+        for (key, value) in [
+            (kCGImagePropertyDNGCalibrationIlluminant1, 20 as Any),
+            (kCGImagePropertyDNGColorMatrix2, [NSNumber(value: 1)]),
+            (kCGImagePropertyDNGForwardMatrix1, camera),
+            (kCGImagePropertyDNGColorMatrix1, camera),
+        ] {
+            var other = dng
+            other[key as String] = value
+            XCTAssertNil(RawDecode.calibration(dng: other), "\(key)")
+        }
+        XCTAssertNil(RawDecode.calibration(dng: [:]))
+    }
+
     private let sensor = """
               kernel deBayer_v8( src, black=[0.0078126 0.0078126 0.0078126 0.0078126], range=4.12923, \
     phase=[0 1], size=[5088 3392], crop=[0 0 5088 3392]) outputFormat=RGBAh extent=[0 0 5088 3392]

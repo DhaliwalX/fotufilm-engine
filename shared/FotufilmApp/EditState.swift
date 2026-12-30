@@ -502,6 +502,10 @@ struct EditState: Equatable {
     /// Rebuild Highlights: true lets a camera RAW's clipped lights be as bright as they probably were
     /// (`RawDecode.Development.rebuildsHighlights`). Edits saved without it decode false.
     var rebuildHighlights = true
+    /// Whether the film is exposed through sensitivities estimated from a camera RAW's own matrices
+    /// where nobody has measured the camera's (`CameraSpectralProfile.estimated`). The
+    /// photograph's own, and no control's; edits saved without it decode false.
+    var estimatesCameraColour = true
     /// Digital Denoise: how much of the sensor's noise a camera RAW's decode takes out, from 0 to 1
     /// (`RawDecode.Recipe.noiseRemoval`). The film's grain comes after it and is not its business.
     var digitalDenoise = 0.7

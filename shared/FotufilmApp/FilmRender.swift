@@ -194,6 +194,7 @@ enum FilmRender {
         var rawCorrections: Bool
         var cameraBrightness: Bool
         var rebuildHighlights: Bool
+        var estimatesCameraColour: Bool
         var digitalDenoise: Double
 
         init(state: EditState, longEdge: Int?,
@@ -215,6 +216,7 @@ enum FilmRender {
             rawCorrections = state.rawCorrections
             cameraBrightness = state.raisesToCameraBrightness
             rebuildHighlights = state.rebuildHighlights
+            estimatesCameraColour = state.estimatesCameraColour
             digitalDenoise = state.digitalDenoise
         }
     }
@@ -650,7 +652,8 @@ enum FilmRender {
 
         // Core Image develops a RAW with a matrix it already fits to the shot's light, so the
         // samples stand as decoded. A measured camera states that matrix beside its sensitivities,
-        // and the film's exposure recovers the sensor's own values from it.
+        // and the film's exposure recovers the sensor's own values from it. A camera nobody has
+        // measured has its sensitivities estimated from the matrices its files are decoded with.
         let decodeKelvin = source.isRaw
             ? fixedCaptureIlluminant
                 ?? source.descriptor.asShotKelvin
@@ -659,7 +662,8 @@ enum FilmRender {
             ? CameraProfileCorrection.sensorObservation(
                 camera: source.camera,
                 sceneKelvin: decodeKelvin,
-                decoderMatrix: RawDecode.cameraMatrix(of: decoded) ?? source.developedMatrix)
+                decoderMatrix: RawDecode.cameraMatrix(of: decoded) ?? source.developedMatrix,
+                calibration: state.estimatesCameraColour ? source.calibration : nil)
             : nil
         // Capture metadata remains a decode fact. Film exposure uses the edit's independent
         // Source Illuminant; changing it does not invalidate or re-demosaic these pixels.
@@ -1850,19 +1854,29 @@ struct PhotoSource: @unchecked Sendable {
         guard isRaw else { return nil }
         return cameraBrightness.cached
     }
-    private let cameraBrightness = MeasuredOnce()
+    private let cameraBrightness = MeasuredOnce<Float>()
 
-    private final class MeasuredOnce: @unchecked Sendable {
+    /// The matrices Core Image decodes this RAW's camera with at the two calibration lights, for a
+    /// camera nobody has measured. Read the first time it is asked for, then kept across copies.
+    var calibration: DualIlluminantMatrices? {
+        guard isRaw, let data, CameraSpectralProfileStore.resolve(camera) == nil else { return nil }
+        return cameraCalibration.value {
+            RawDecode.calibration(data: data, identifierHint: rawHint)
+        }
+    }
+    private let cameraCalibration = MeasuredOnce<DualIlluminantMatrices?>()
+
+    private final class MeasuredOnce<Value>: @unchecked Sendable {
         private let lock = NSLock()
-        private var measured: Float?
+        private var measured: Value?
 
-        var cached: Float? {
+        var cached: Value? {
             lock.lock()
             defer { lock.unlock() }
             return measured
         }
 
-        func value(_ measure: () -> Float) -> Float {
+        func value(_ measure: () -> Value) -> Value {
             lock.lock()
             defer { lock.unlock() }
             if let measured { return measured }

@@ -5,6 +5,7 @@ import CoreImage
 import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
+import simd
 #endif
 
 #if canImport(FotufilmCore)
@@ -636,6 +637,87 @@ public enum RawDecode {
         }
         return (matrix, white.map { Float(white[1] / $0) })
     }
+
+    /// Core Image's matrices for the camera of `data` at the two lights a camera is calibrated for,
+    /// whatever light the shot was taken in: between them it blends by the shot's temperature, as
+    /// `DualIlluminantMatrices.matrix(cct:)` does. Read off its images where they state a matrix.
+    /// An Apple camera's ProRAW does not; it is a DNG, and Core Image goes by the matrices in it.
+    /// Nil for a camera calibrated under one light only: the second says nothing the first does not.
+    public static func calibration(data: Data, identifierHint: String? = nil)
+        -> DualIlluminantMatrices? {
+        guard let filter = filter(data: data, identifierHint: identifierHint) else { return nil }
+        func stated(_ kelvin: Float) -> [SIMD3<Float>]? {
+            configure(filter, recipe: Recipe(neutralKelvin: kelvin))
+            return filter.outputImage.flatMap(cameraMatrix(of:)).map { m in
+                (0..<3).map { SIMD3(m[$0 * 3], m[$0 * 3 + 1], m[$0 * 3 + 2]) }
+            }
+        }
+        if let daylight = stated(DualIlluminantMatrices.daylightKelvin),
+           let tungsten = stated(DualIlluminantMatrices.tungstenKelvin) {
+            return calibration(tungsten: tungsten, daylight: daylight)
+        }
+        let properties = properties(data: data, identifierHint: identifierHint)
+        return (properties?[kCGImagePropertyDNGDictionary as String] as? [String: Any])
+            .flatMap(calibration(dng:))
+    }
+
+    /// The same from a DNG's own ColorMatrix1 and ColorMatrix2, where those are for standard light A
+    /// and D65 and nothing else in the file has a say.
+    static func calibration(dng: [String: Any]) -> DualIlluminantMatrices? {
+        func numbers(_ key: CFString) -> [Double]? {
+            (dng[key as String] as? [NSNumber])?.map(\.doubleValue)
+        }
+        guard (dng[kCGImagePropertyDNGCalibrationIlluminant1 as String] as? NSNumber)?.intValue == 17,
+              (dng[kCGImagePropertyDNGCalibrationIlluminant2 as String] as? NSNumber)?.intValue == 21,
+              dng[kCGImagePropertyDNGForwardMatrix1 as String] == nil,
+              dng[kCGImagePropertyDNGCameraCalibration1 as String] == nil,
+              let lamp = numbers(kCGImagePropertyDNGColorMatrix1), lamp.count == 9,
+              let day = numbers(kCGImagePropertyDNGColorMatrix2), day.count == 9 else { return nil }
+        func rows(_ m: [Double]) -> simd_double3x3 {
+            simd_double3x3(rows: (0..<3).map { SIMD3(m[$0 * 3], m[$0 * 3 + 1], m[$0 * 3 + 2]) })
+        }
+        guard let tungsten = balanced(cameraFromXYZ: rows(lamp), white: lampWhite),
+              let daylight = balanced(cameraFromXYZ: rows(day), white: dayWhite) else { return nil }
+        return calibration(tungsten: tungsten, daylight: daylight)
+    }
+
+    /// The pair, unless the tungsten one is what the daylight one alone comes to under a lamp.
+    private static func calibration(tungsten: [SIMD3<Float>], daylight: [SIMD3<Float>])
+        -> DualIlluminantMatrices? {
+        let toRec2020 = simd_double3x3(rows: daylight.map { SIMD3<Double>($0) })
+        guard abs(toRec2020.determinant) > 1e-6,
+              let same = balanced(cameraFromXYZ: toRec2020.inverse * xyzToRec2020, white: lampWhite),
+              zip(same, tungsten).contains(where: { simd_reduce_max(abs($0 - $1)) > 0.03 })
+        else { return nil }
+        return DualIlluminantMatrices(tungsten: tungsten, daylight: daylight)
+    }
+
+    /// Camera RGB balanced on `white` to linear Rec. 2020, by rows, for a camera that sees XYZ
+    /// through `cameraFromXYZ`; the white is carried to D65 by Bradford.
+    private static func balanced(cameraFromXYZ camera: simd_double3x3, white: SIMD3<Double>)
+        -> [SIMD3<Float>]? {
+        guard abs(camera.determinant) > 1e-6 else { return nil }
+        let cones = simd_double3x3(diagonal: (bradford * dayWhite) / (bradford * white))
+        let m = xyzToRec2020 * (bradford.inverse * cones * bradford) * camera.inverse
+            * simd_double3x3(diagonal: camera * white)
+        return (0..<3).map { SIMD3(Float(m[0][$0]), Float(m[1][$0]), Float(m[2][$0])) }
+    }
+
+    /// Standard light A and D65 as XYZ.
+    private static let lampWhite = SIMD3(0.44758 / 0.40745, 1, 0.14497 / 0.40745)
+    private static let dayWhite = SIMD3(0.3127 / 0.3290, 1, 0.3583 / 0.3290)
+
+    private static let bradford = simd_double3x3(rows: [
+        SIMD3(0.8951, 0.2664, -0.1614),
+        SIMD3(-0.7502, 1.7135, 0.0367),
+        SIMD3(0.0389, -0.0685, 1.0296),
+    ])
+
+    private static let xyzToRec2020 = simd_double3x3(rows: [
+        SIMD3(1.716651188, -0.355670784, -0.253366281),
+        SIMD3(-0.666684352, 1.616481237, 0.015768546),
+        SIMD3(0.017639857, -0.042770613, 0.942103121),
+    ])
 
     /// Linear Adobe RGB (1998) to linear Rec. 2020, both on D65.
     private static let adobeRGBToRec2020: [Double] = [
