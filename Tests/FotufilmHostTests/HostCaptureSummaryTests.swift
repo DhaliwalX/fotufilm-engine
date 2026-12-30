@@ -52,5 +52,29 @@ final class HostCaptureSummaryTests: XCTestCase {
         let url = try photograph([:])
         XCTAssertNil(try CoreImageDecoder().decode(url).descriptor["capture"])
     }
+
+    /// What the library says of a photo that is not open, read by ImageIO and from Exif itself.
+    func testTheLibraryReadsWhatAFileSays() throws {
+        var properties = taken
+        var exif = try XCTUnwrap(taken[kCGImagePropertyExifDictionary] as? [CFString: Any])
+        exif[kCGImagePropertyExifDateTimeOriginal] = "2026:12:14 15:41:02"
+        properties[kCGImagePropertyExifDictionary] = exif
+        properties[kCGImagePropertyOrientation] = 6
+        let url = try photograph(properties)
+        for info in [try XCTUnwrap(HostPhotoInfo(imageIO: url)), try XCTUnwrap(HostPhotoInfo(exif: url))] {
+            XCTAssertEqual([info.width, info.height], [24, 32])
+            XCTAssertEqual(info.taken, "2026:12:14 15:41:02")
+            let capture = try XCTUnwrap(info.descriptor["capture"] as? [String: Any])
+            XCTAssertEqual(capture["model"] as? String, "Test One")
+            XCTAssertEqual(capture["lens"] as? String, "35mm f/2")
+            XCTAssertEqual(try XCTUnwrap(capture["fNumber"] as? Double), 2.8, accuracy: 1e-3)
+            XCTAssertEqual(try XCTUnwrap(capture["exposureTime"] as? Double), 0.004, accuracy: 1e-5)
+            XCTAssertEqual(capture["iso"] as? Double, 400)
+        }
+        let plain = try XCTUnwrap(HostPhotoInfo(imageIO: photograph([:]))).descriptor
+        XCTAssertEqual(plain["width"] as? Int, 32)
+        XCTAssertNil(plain["capture"])
+        XCTAssertNil(plain["taken"])
+    }
 }
 #endif

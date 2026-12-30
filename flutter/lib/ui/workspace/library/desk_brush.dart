@@ -1,5 +1,5 @@
-// Draws what lies on the library's desk: a photograph on white paper with its stars and marks, a
-// folder as a squared-up pile of prints with its name under it, and the headings between them.
+// Draws what lies on the library's desk: a photograph on white paper with its stars and marks,
+// and the headings between them.
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -211,65 +211,6 @@ class DeskBrush {
               ..close(),
             paint);
       });
-
-  // ── Piles ───────────────────────────────────────────────────────────────────────────────
-
-  /// The print on top of a pile at `place`, its name left out.
-  static Rect topOf(Rect place) {
-    const rise = DeskLayout.pileStep * DeskLayout.pileDepth;
-    return Rect.fromLTWH(place.left, place.top, place.width - rise,
-        DeskLayout.pileHeight(place.width) - rise);
-  }
-
-  void pile(Canvas canvas, Rect place, DeskPile pile, DeskPicture? cover,
-      {double hover = 0, bool pressed = false, bool focused = false}) {
-    final whole = topOf(place);
-    canvas.save();
-    if (pressed) {
-      canvas
-        ..translate(whole.center.dx, whole.center.dy)
-        ..scale(.97)
-        ..translate(-whole.center.dx, -whole.center.dy);
-    }
-    // As deep as what is in it, so one print lies alone.
-    for (var i = math.min(DeskLayout.pileDepth, pile.count - 1); i > 0; i--) {
-      final sheet = whole.shift(Offset(i * DeskLayout.pileStep, i * DeskLayout.pileStep));
-      canvas
-        ..drawRect(sheet.shift(const Offset(0, 1)), _shadow(.32, 1.2))
-        ..drawRect(sheet, Paint()..color = colors.paperBelow);
-    }
-    final top = whole.shift(Offset(0, -3 * hover));
-    canvas
-      ..drawRect(top.shift(Offset(0, 3 + 4 * hover)), _shadow(.3, 4 + 4 * hover))
-      ..drawRect(top, Paint()..color = DeskColors.paper);
-    _picture(canvas, top.deflate(6), cover);
-    canvas.restore();
-    if (focused) {
-      canvas.drawRect(
-          whole.inflate(4),
-          Paint()
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 2
-            ..color = accent);
-    }
-    final under = place.top + DeskLayout.pileHeight(place.width) + 8;
-    _written(pile.name, 13, FontWeight.w700, colors.ink, place.width)
-        .paint(canvas, Offset(place.left, under));
-    _written(pile.note ?? photoCount(pile.count), 11.5, FontWeight.w400, colors.faint, place.width)
-        .paint(canvas, Offset(place.left, under + 17));
-  }
-
-  /// The end of a row of piles: how many more there are, or with none that they fold away.
-  void more(Canvas canvas, Rect place, int hidden, {double hover = 0}) {
-    final whole = topOf(place);
-    canvas.drawRect(
-        whole,
-        Paint()
-          ..color = Color.lerp(colors.edge, colors.line, hover)!);
-    final words = _written(hidden > 0 ? '${formatCount(hidden)} More' : 'Show Fewer', 13,
-        FontWeight.w700, colors.ink, whole.width - 12);
-    words.paint(canvas, whole.center - Offset(words.width / 2, words.height / 2));
-  }
 
   // ── Headings ────────────────────────────────────────────────────────────────────────────
 

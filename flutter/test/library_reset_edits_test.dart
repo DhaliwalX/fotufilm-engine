@@ -229,7 +229,7 @@ void main() {
                   child: LibraryFolders(
                     folders: [folder],
                     scope: (folderId: 'f1', path: ''),
-                    total: 1,
+                    places: const [],
                     onSelect: (_) {},
                     onAdd: ({required negative}) {},
                     onRescan: (_) {},

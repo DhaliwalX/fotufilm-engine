@@ -175,6 +175,40 @@ Map<String, FolderNode> folderTree(List<LibraryPhoto> photos) {
   return tree;
 }
 
+/// The newest photo of each folder of a folderTree, by its path.
+Map<String, LibraryPhoto> newestPhotos(List<LibraryPhoto> photos) {
+  final newest = <String, LibraryPhoto>{};
+  for (final photo in photos) {
+    var path = photo.directory;
+    while (true) {
+      final known = newest[path];
+      if (known == null ||
+          photo.modified > known.modified ||
+          (photo.modified == known.modified && photo.order.compareTo(known.order) < 0)) {
+        newest[path] = photo;
+      }
+      if (path.isEmpty) break;
+      final slash = path.lastIndexOf('/');
+      path = slash < 0 ? '' : path.substring(0, slash);
+    }
+  }
+  return newest;
+}
+
+/// A folder's subfolders and the newest photo in each, known for as long as its photos are the
+/// same list.
+class LibraryTree {
+  LibraryTree._(List<LibraryPhoto> photos)
+      : nodes = folderTree(photos),
+        newest = newestPhotos(photos);
+
+  static final _known = Expando<LibraryTree>();
+  static LibraryTree of(List<LibraryPhoto> photos) => _known[photos] ??= LibraryTree._(photos);
+
+  final Map<String, FolderNode> nodes;
+  final Map<String, LibraryPhoto> newest;
+}
+
 /// The grid's chosen photos, and where the next Shift range starts.
 class LibrarySelection {
   const LibrarySelection([this.selected = const {}, this.anchor]);

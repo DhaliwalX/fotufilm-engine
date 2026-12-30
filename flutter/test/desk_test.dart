@@ -1,5 +1,5 @@
-// The library's desk: the rows, months and piles its prints lie in, how it is zoomed and opened,
-// and settings pasted onto its photos.
+// The library's desk: the rows and months its prints lie in, how it is zoomed, the folders and a
+// photo's information at its sides, and settings pasted onto its photos.
 import 'dart:async';
 
 import 'package:flutter/gestures.dart';
@@ -13,11 +13,15 @@ import 'package:fotufilm_flutter/model/edit.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/host_thumbnails.dart';
 import 'package:fotufilm_flutter/model/library_model.dart';
+import 'package:fotufilm_flutter/model/photo_info.dart';
 import 'package:fotufilm_flutter/model/photo_shapes.dart';
+import 'package:fotufilm_flutter/ui/kit/buttons.dart';
 import 'package:fotufilm_flutter/ui/kit/icons.dart';
 import 'package:fotufilm_flutter/ui/theme/theme.dart';
 import 'package:fotufilm_flutter/ui/workspace/library/desk_view.dart';
 import 'package:fotufilm_flutter/ui/workspace/library/library_bar.dart';
+import 'package:fotufilm_flutter/ui/workspace/library/library_folders.dart';
+import 'package:fotufilm_flutter/ui/workspace/library/photo_info_panel.dart';
 import 'package:fotufilm_flutter/ui/workspace/library/photo_library_view.dart';
 import 'package:fotufilm_flutter/ui/workspace/picture.dart';
 import 'package:material_ui/material_ui.dart' show Material, MaterialApp;
@@ -29,6 +33,10 @@ class _Engine implements EngineConnection {
       EngineReply(switch (method) {
         'fileIdentities' => <String, dynamic>{
             'identities': [for (final p in params['paths'] as List) 'id:$p'],
+          },
+        'photoInfo' => <String, dynamic>{
+            'width': 6048, 'height': 4024, 'taken': '2026:12:14 15:41:02', //
+            'capture': {'make': 'NIKON', 'model': 'NIKON Z5_2', 'iso': 400, 'fNumber': 2.8},
           },
         _ => <String, dynamic>{},
       }, null);
@@ -71,8 +79,6 @@ int _on(int year, int month, int day) => DateTime(year, month, day, 12).millisec
 LibraryPhoto _photo(String path, int modified, {String folder = 'f', bool negative = false}) =>
     LibraryPhoto(
         folderId: folder, root: '/$folder', path: path, size: 1, modified: modified, negative: negative);
-
-DeskPile _pile(int i) => DeskPile(folderId: 'p$i', path: '', name: 'Roll $i', count: 3);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -127,7 +133,31 @@ void main() {
     expect(deskDates(photos.take(1)), 'December 20, 2026');
   });
 
-  test('a pile shows the newest photo in it or below it', () {
+  test('a photo’s facts are said in full, and what its file leaves out is not', () {
+    final photo = LibraryPhoto(
+        folderId: 'f', root: '/f', path: 'a.nef', size: 28400000, modified: _on(2026, 12, 20));
+    expect(photoFacts(photo, null), [
+      ('File Date', 'December 20, 2026 at 12:00 PM'), ('Kind', 'NEF camera RAW'), //
+      ('File Size', '28.4 MB'),
+    ]);
+    final info = PhotoInfo.fromJson({
+      'width': 6048, 'height': 4024, 'taken': '2026:12:14 00:05:02', 'colorProfile': 'Adobe RGB (1998)', //
+    });
+    expect(photoFacts(photo, info), [
+      ('Taken', 'December 14, 2026 at 12:05 AM'), ('Dimensions', '6048 × 4024'), //
+      ('Resolution', '24.3 MP'), ('Kind', 'NEF camera RAW'),
+      ('File Size', '28.4 MB'),
+    ]);
+    expect(photoFacts(_photo('a.jpg', 0), info), contains(('Color', 'Adobe RGB (1998)')));
+    final movie = LibraryPhoto(folderId: 'f', root: '/f', path: 'b.mov', size: 1240000000, modified: 0);
+    final facts = photoFacts(movie, const PhotoInfo(duration: 3849.2, frameRate: 23.976));
+    expect(facts.skip(1), [
+      ('Length', '1:04:09'), ('Frame Rate', '23.98 fps'), ('Kind', 'MOV'), ('File Size', '1.24 GB'), //
+    ]);
+    expect(PhotoInfo.fromJson({'taken': '0000:00:00 00:00:00'}).taken, isNull);
+  });
+
+  test('a folder is told by the newest photo in it or below it', () {
     final newest = newestPhotos([
       _photo('a.jpg', 5), _photo('roll/b.jpg', 7), _photo('roll/deep/c.jpg', 9), //
     ]);
@@ -139,12 +169,9 @@ void main() {
     final photos = [
       for (var i = 0; i < 60; i++) _photo('$i.jpg', _on(2026, 12 - i ~/ 20, 28 - i % 20)),
     ];
-    DeskLayout lay({int piles = 3, bool all = false, double width = 1000, DeskSize size = DeskSize.medium}) =>
-        DeskLayout(
-            width: width,
+    DeskLayout lay({DeskSize size = DeskSize.medium}) => DeskLayout(
+            width: 1000,
             size: size,
-            piles: [for (var i = 0; i < piles; i++) _pile(i)],
-            allPiles: all,
             stretches: deskStretches(photos, 'newest', byYear: size.byYear),
             shapeOf: (_) => null);
 
@@ -155,28 +182,15 @@ void main() {
         expect(i >= first && i < end, place.bottom > 600 && place.top < 1200, reason: 'print $i');
       }
       expect(layout.at(layout.prints[30].center), photos[30].key);
-      expect(layout.at(layout.pilePlaces[1].center), pileKey('p1', ''));
       expect(layout.at(Offset(500, layout.headings.first.place.center.dy)), isNull);
       expect(layout.nearest(layout.prints[30].topLeft - const Offset(3, 3)), isNotNull);
     });
 
-    test('says how many piles one row has no room for', () {
-      final row = lay(piles: 20);
-      expect(row.piles.length + row.hidden, 20);
-      expect(row.hidden, greaterThan(0));
-      expect(row.more!.top, row.pilePlaces.first.top);
-      final all = lay(piles: 20, all: true);
-      expect(all.piles, hasLength(20));
-      expect(all.hidden, 0);
-      expect(all.more, isNotNull);
-      expect(lay().more, isNull);
-    });
-
-    test('arrow keys go along the piles into the prints, and up and down to what is nearest', () {
+    test('arrow keys go along the prints, and up and down to what is nearest', () {
       final layout = lay();
       expect(layout.stepped(null, along: 1), photos.first.key);
-      expect(layout.stepped(pileKey('p2', ''), along: 1), photos.first.key);
-      expect(layout.stepped(photos.first.key, down: -1), pileKey('p0', ''));
+      expect(layout.stepped(photos.first.key, along: 1), photos[1].key);
+      expect(layout.stepped(photos.first.key, down: -1), photos.first.key);
       final below = layout.stepped(photos.first.key, down: 1)!;
       expect(layout.placeOf(below)!.left, layout.prints.first.left);
       expect(layout.placeOf(below)!.top, greaterThan(layout.prints.first.top));
@@ -219,7 +233,7 @@ void main() {
       (tester) async {
     await tester.runAsync(() async {
       final engine = _Thumbnails(), thumbnails = HostThumbnails(() => engine);
-      Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 20));
+      Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 150));
       void ask(String path, int edge) => thumbnails.request(path, maxEdge: edge);
       for (var i = 0; i < 8; i++) {
         ask('/f/$i.tif', 128);
@@ -294,6 +308,10 @@ void main() {
         ),
       ));
       editor.library.setOpen(true);
+      // Nothing is read from these folders, which would turn a ring at each for ever.
+      for (final folder in editor.library.folders) {
+        folder.status = 'ready';
+      }
       await tester.pumpAndSettle();
       return editor;
     }
@@ -302,54 +320,133 @@ void main() {
     DeskViewState state(WidgetTester tester) => tester.state<DeskViewState>(desk());
     DeskLayout layout(WidgetTester tester) => state(tester).layout;
     Offset at(WidgetTester tester, String key) =>
-        tester.getTopLeft(desk()) + layout(tester).placeOf(key)!.center;
+        tester.getTopLeft(desk()) +
+        layout(tester).placeOf(key)!.center -
+        Offset(0, tester.state<ScrollableState>(
+            find.descendant(of: desk(), matching: find.byType(Scrollable))).position.pixels);
 
-    testWidgets('photos lie by month with their folders as piles, and negatives on their own',
+    double room(WidgetTester tester) => tester.getSize(desk()).width;
+
+    testWidgets('the sidebar chooses the photos, the negatives, a folder and its subfolders',
         (tester) async {
       await show(tester);
+      expect(layout(tester).title, isNull);
       expect([for (final h in layout(tester).headings) h.title],
           ['December 2026', 'November 2026', 'June 2025']);
-      expect([for (final p in layout(tester).piles) p.name], ['Japan', 'Home']);
+      expect(find.text('Osaka'), findsNothing);
       await tester.tap(find.text('Negatives'));
       await tester.pumpAndSettle();
-      expect([for (final p in layout(tester).piles) p.name], ['Roll 3']);
       expect(layout(tester).photos, hasLength(3));
-      await tester.tap(find.text('Folders'));
-      await tester.pumpAndSettle();
-      expect(layout(tester).piles, hasLength(3));
-      expect(layout(tester).photos, isEmpty);
-    });
 
-    testWidgets('a pile opens to its photos and subfolders, the others beside it, and is left again',
-        (tester) async {
-      await show(tester);
-      await tester.tapAt(at(tester, pileKey('japan', '')));
+      await tester.tap(find.text('Japan'));
       await tester.pumpAndSettle();
       expect(layout(tester).title, 'Japan');
       expect(layout(tester).photos, hasLength(10));
-      expect([for (final p in layout(tester).piles) p.name], ['Osaka']);
-      final aside = tester.state<DeskViewState>(find.byType(DeskView).last).layout;
-      expect([for (final p in aside.piles) p.name], ['Home']);
-
-      await tester.tapAt(at(tester, pileKey('japan', 'Osaka')));
+      await tester.tap(find.text('Osaka'));
       await tester.pumpAndSettle();
       expect(layout(tester).title, 'Osaka');
       expect(layout(tester).photos, hasLength(6));
 
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-      await tester.pumpAndSettle();
+      // The keyboard is the desk's again, and goes up a folder at a time.
+      Future<void> up() async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+        await tester.pumpAndSettle();
+      }
+
+      await up();
       expect(layout(tester).title, 'Japan');
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-      await tester.pumpAndSettle();
+      await up();
       expect(layout(tester).title, isNull);
       expect(layout(tester).photos, hasLength(40));
     });
 
-    testWidgets('a narrow window has no piles beside the open one', (tester) async {
-      await show(tester, size: const Size(760, 800));
-      await tester.tapAt(at(tester, pileKey('japan', '')));
+    testWidgets('a folder open in the sidebar can be folded, and stays so', (tester) async {
+      final editor = await show(tester);
+      await tester.tap(find.text('Japan'));
       await tester.pumpAndSettle();
-      expect(find.byType(DeskView), findsOneWidget);
+      await tester.tap(find.bySemanticsLabel('Hide subfolders'));
+      await tester.pumpAndSettle();
+      expect(find.text('Osaka'), findsNothing);
+      editor.library.rate({layout(tester).photos.first.key}, 3);
+      await tester.pumpAndSettle();
+      expect(find.text('Osaka'), findsNothing);
+    });
+
+    testWidgets('the sidebar is hidden and shown, and lies over a narrow desk', (tester) async {
+      final editor = await show(tester);
+      expect(room(tester), 1400 - 250);
+      await tester.tap(find.byWidgetPredicate((w) => w is QuietButton && w.icon == 'sidebar'));
+      await tester.pumpAndSettle();
+      expect(room(tester), 1400);
+      expect(find.text('Japan'), findsNothing);
+      expect(editor.settings.get<bool>('library.sidebar'), false);
+
+      tester.view.physicalSize = const Size(720, 700);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byWidgetPredicate((w) => w is QuietButton && w.icon == 'sidebar'));
+      await tester.pumpAndSettle();
+      expect(room(tester), 720);
+      await tester.tap(find.text('Home'));
+      await tester.pumpAndSettle();
+      expect(layout(tester).title, 'Home');
+      expect(find.byType(LibraryFolders), findsNothing);
+    });
+
+    testWidgets('one click shows a photo’s information, and the photo keeps its place',
+        (tester) async {
+      await show(tester);
+      final photos = layout(tester).photos;
+      double top(String key) => at(tester, key).dy;
+      final before = top(photos[5].key);
+      await tester.tapAt(at(tester, photos[5].key));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byType(PhotoInfoPanel), findsNothing);
+      await tester.pumpAndSettle(const Duration(milliseconds: 100));
+      expect(room(tester), 1400 - 250 - PhotoInfoPanel.width);
+      expect(find.text('NIKON Z5_2'), findsOneWidget);
+      expect(find.text('6048 × 4024'), findsOneWidget);
+      expect(find.text('Japan › Osaka'), findsOneWidget);
+      expect(top(photos[5].key), closeTo(before, 40));
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.tapAt(at(tester, photos[7].key));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pumpAndSettle();
+      expect(find.text('3 photos'), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(PhotoInfoPanel), findsNothing);
+      expect(room(tester), 1400 - 250);
+    });
+
+    testWidgets('a second click opens the photo first clicked, though the desk moved between',
+        (tester) async {
+      final editor = await show(tester);
+      final photo = layout(tester).photos[5], point = at(tester, photo.key);
+      await tester.tapAt(point);
+      await tester.pump(const Duration(milliseconds: 310));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(state(tester).layout.width, 1400 - 250 - PhotoInfoPanel.width);
+      expect(state(tester).layout.at(point - tester.getTopLeft(desk())), isNot(photo.key));
+      await tester.tapAt(point);
+      await tester.pump();
+      // Opening it finds that this library is made up.
+      expect(editor.library.error, '${photo.name} is no longer in its folder.');
+    });
+
+    testWidgets('its information hidden, a photo stays chosen', (tester) async {
+      await show(tester, size: const Size(860, 700));
+      await tester.tapAt(at(tester, layout(tester).photos[0].key));
+      await tester.pumpAndSettle(const Duration(milliseconds: 100));
+      expect(find.byType(PhotoInfoPanel), findsOneWidget);
+      expect(room(tester), 860 - 250);
+      await tester.tap(find.byWidgetPredicate((w) => w is QuietButton && w.icon == 'close'));
+      await tester.pumpAndSettle();
+      expect(find.byType(PhotoInfoPanel), findsNothing);
+      expect(find.byType(PickedBar).hitTestable(), findsOneWidget);
     });
 
     testWidgets('chosen prints bring up the bar, which rates them', (tester) async {
@@ -358,7 +455,7 @@ void main() {
       final photos = layout(tester).photos;
       await tester.tapAt(at(tester, photos[0].key));
       await tester.pumpAndSettle();
-      expect(find.text('0.jpg'), findsOneWidget);
+      expect(find.descendant(of: find.byType(PickedBar), matching: find.text('0.jpg')), findsOneWidget);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
       await tester.tapAt(at(tester, photos[2].key));
       await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);

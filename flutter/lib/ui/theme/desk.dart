@@ -12,20 +12,20 @@ class DeskColors {
     required this.onInk,
     required this.bar,
     required this.chosen,
-    required this.line,
+    required this.tray,
+    required this.hover,
     required this.edge,
-    required this.paperBelow,
   });
 
   /// The desk, what is written on it, and what is written on something filled with the ink.
   final Color surface, ink, faint, onInk;
 
-  /// The controls that lie on the desk, what is chosen among them, a line across it, and the
-  /// place that says how many more piles there are.
-  final Color bar, chosen, line, edge;
+  /// The controls that lie on the desk, and the bar over it for the picked photos; the shade at its
+  /// sides, and there the folder chosen and the one under the pointer.
+  final Color bar, tray, edge, chosen, hover;
 
-  /// The prints under the top one of a pile, in its shade.
-  final Color paperBelow;
+  /// The desk in that shade.
+  Color get side => Color.alphaBlend(edge, surface);
 
   static const paper = Color(0xFFFCFCFC);
 
@@ -38,22 +38,24 @@ class DeskColors {
     faint: Color(0xFF383838),
     onInk: Color(0xFFFFFFFF),
     bar: Color(0x99FFFFFF),
-    chosen: Color(0xFFFFFFFF),
-    line: Color(0x1F000000),
+    chosen: Color(0x99FFFFFF),
+    tray: Color(0xFFFFFFFF),
+    hover: Color(0x1F000000),
     edge: Color(0x12000000),
-    paperBelow: Color(0xFFE0E0E0),
   );
 
+  /// A grey that reflects 9% of the light, half a photographer's grey card. What is written small
+  /// stands on a darker one.
   static const _dark = DeskColors._(
-    surface: Color(0xFF2A2B2D),
+    surface: Color(0xFF555555),
     ink: Color(0xFFFFFFFF),
-    faint: Color(0xFFB5B5B5),
+    faint: Color(0xE6FFFFFF),
     onInk: Color(0xFF000000),
-    bar: Color(0x24FFFFFF),
-    chosen: Color(0x47FFFFFF),
-    line: Color(0x24FFFFFF),
-    edge: Color(0x33000000),
-    paperBelow: Color(0xFFCCCCCC),
+    bar: Color(0x47000000),
+    chosen: Color(0x24FFFFFF),
+    tray: Color(0xE63D3D3D),
+    hover: Color(0x38000000),
+    edge: Color(0x47000000),
   );
 
   static DeskColors of(BuildContext context) => Palette.of(context).dark ? _dark : _light;

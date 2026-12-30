@@ -141,7 +141,7 @@ class _NegativeFoldersPanelState extends State<NegativeFoldersPanel> {
     return LibraryFolders(
       folders: folders,
       scope: _activeScope(),
-      total: total,
+      places: [(id: allFolders, icon: 'library', name: 'All Photos', count: total)],
       onSelect: _select,
       onAdd: _addFolder,
       onRescan: library.scan,

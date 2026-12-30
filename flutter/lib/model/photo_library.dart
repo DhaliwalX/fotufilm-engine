@@ -11,6 +11,7 @@ import 'editor.dart';
 import 'host_thumbnails.dart';
 import 'library_files.dart';
 import 'library_model.dart';
+import 'photo_info.dart';
 import 'photo_shapes.dart';
 import 'edit_settings.dart' show pastedEdit;
 import 'saved_edits.dart';
@@ -75,6 +76,21 @@ class PhotoLibrary extends ChangeNotifier {
 
   /// The shapes of the photos seen so far, for their prints to lie in before they are read.
   late final shapes = PhotoShapes(editor.settings);
+
+  final _infos = <String, Future<PhotoInfo?>>{};
+
+  /// What a photo's file says of itself; null where the engine cannot say.
+  Future<PhotoInfo?> infoOf(LibraryPhoto photo) {
+    if (_infos.length > 500) _infos.clear();
+    return _infos['${photo.file}|${photo.size}:${photo.modified}'] ??= () async {
+      try {
+        final reply = await editor.engine?.callAside('photoInfo', {'path': photo.file});
+        return reply == null ? null : PhotoInfo.fromJson(reply.json);
+      } catch (_) {
+        return null;
+      }
+    }();
+  }
 
   static const _foldersKey = 'library.folders', _recordsKey = 'library.records';
 

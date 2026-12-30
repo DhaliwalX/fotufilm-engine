@@ -1,5 +1,5 @@
 // The library's desk, without state or files: how large its prints lie, the rows they lie in, the
-// months or years they are put under, and the folders among them as piles.
+// months or years they are put under.
 import 'dart:math' as math;
 import 'dart:ui' show Offset, Rect;
 
@@ -8,17 +8,17 @@ import 'library_model.dart';
 /// How large the prints lie, by the height a row of them aims for. The desk is zoomed from one of
 /// these to the next.
 enum DeskSize {
-  smallest(32, border: 1.5, gap: 5, pile: 92),
-  smaller(64, border: 3, gap: 8, pile: 112),
-  small(116, border: 5, gap: 12, pile: 136),
-  medium(190, border: 7, gap: 16, pile: 162),
-  large(290, border: 10, gap: 22, pile: 200);
+  smallest(32, border: 1.5, gap: 5),
+  smaller(64, border: 3, gap: 8),
+  small(116, border: 5, gap: 12),
+  medium(190, border: 7, gap: 16),
+  large(290, border: 10, gap: 22);
 
-  const DeskSize(this.points, {required this.border, required this.gap, required this.pile});
+  const DeskSize(this.points, {required this.border, required this.gap});
 
-  /// The height a row aims for, the white paper round a photograph, the desk between two prints,
-  /// and how wide a pile is.
-  final double points, border, gap, pile;
+  /// The height a row aims for, the white paper round a photograph, and the desk between two
+  /// prints.
+  final double points, border, gap;
 
   /// Too small for more than the picture: no stars and no marks.
   bool get far => index <= smaller.index;
@@ -118,6 +118,11 @@ String deskDates(Iterable<LibraryPhoto> photos) {
   return '${_months[b.month - 1]} ${b.day}, ${b.year}';
 }
 
+/// A moment as the desk writes it: "December 14, 2026 at 3:41 PM".
+String deskMoment(DateTime at) =>
+    '${_months[at.month - 1]} ${at.day}, ${at.year} at ${(at.hour + 11) % 12 + 1}:'
+    '${'${at.minute}'.padLeft(2, '0')} ${at.hour < 12 ? 'AM' : 'PM'}';
+
 /// Prints under one heading, which one of them all in one has none of.
 class DeskStretch {
   const DeskStretch(this.title, this.photos);
@@ -144,53 +149,7 @@ List<DeskStretch> deskStretches(List<LibraryPhoto> photos, String sort, {bool by
   return stretches;
 }
 
-/// A folder, or one of its subfolders, among the prints.
-class DeskPile {
-  const DeskPile({
-    required this.folderId,
-    required this.path,
-    required this.name,
-    required this.count,
-    this.cover,
-    this.negative = false,
-    this.note,
-  });
-  final String folderId, path, name;
-  final int count;
-
-  /// The print on top: its newest photo.
-  final LibraryPhoto? cover;
-  final bool negative;
-
-  /// What is said in place of the count: it is being read, or cannot be.
-  final String? note;
-
-  String get key => pileKey(folderId, path);
-}
-
-String pileKey(String folderId, String path) => 'pile:$folderId/$path';
-
-/// The newest photo of each folder in `tree` (folderTree), by its path.
-Map<String, LibraryPhoto> newestPhotos(List<LibraryPhoto> photos) {
-  final newest = <String, LibraryPhoto>{};
-  for (final photo in photos) {
-    var path = photo.directory;
-    while (true) {
-      final known = newest[path];
-      if (known == null ||
-          photo.modified > known.modified ||
-          (photo.modified == known.modified && photo.order.compareTo(known.order) < 0)) {
-        newest[path] = photo;
-      }
-      if (path.isEmpty) break;
-      final slash = path.lastIndexOf('/');
-      path = slash < 0 ? '' : path.substring(0, slash);
-    }
-  }
-  return newest;
-}
-
-/// A heading on the desk: a stretch's month beside its count, or an open pile's name over its own.
+/// A heading on the desk: a stretch's month beside its count, or the folder's name over its own.
 class DeskHeading {
   const DeskHeading(this.title, this.detail, this.place, {this.large = false});
   final String title, detail;
@@ -205,11 +164,8 @@ class DeskLayout {
     required this.size,
     this.title,
     this.detail,
-    List<DeskPile> piles = const [],
-    this.allPiles = false,
     List<DeskStretch> stretches = const [],
     required double? Function(LibraryPhoto photo) shapeOf,
-    double? pileWidth,
     double bottom = 0,
   }) : photos = [for (final s in stretches) ...s.photos] {
     final margin = width < 640 ? 16.0 : 28.0;
@@ -218,29 +174,6 @@ class DeskLayout {
     if (title case final title?) {
       headings.add(DeskHeading(title, detail ?? '', Rect.fromLTWH(margin, y, inner, 62), large: true));
       y += 62 + 14;
-    }
-    if (piles.isNotEmpty) {
-      final wide = pileWidth ?? size.pile, tall = pileHeight(wide);
-      final columns = math.max(1, ((inner + pileGap) / (wide + pileGap)).floor());
-      Rect place(int i) => Rect.fromLTWH(margin + (i % columns) * (wide + pileGap),
-          y + (i ~/ columns) * (tall + pileCaption + 18), wide, tall + pileCaption);
-      final fits = allPiles || piles.length <= columns;
-      // The last place of the one row says how many more there are.
-      final shown = fits ? piles.length : math.max(1, columns - 1);
-      this.piles = piles.sublist(0, shown);
-      pilePlaces = [for (var i = 0; i < shown; i++) place(i)];
-      var last = pilePlaces.last;
-      if (!fits && columns > 1) {
-        hidden = piles.length - shown;
-        last = more = place(shown);
-      } else if (allPiles && stretches.isNotEmpty && piles.length > columns) {
-        last = more = place(shown);
-      }
-      y = last.bottom + 18;
-      if (stretches.isNotEmpty) {
-        rule = Rect.fromLTWH(margin, y, inner, 1);
-        y += 1 + 20;
-      }
     }
     for (final stretch in stretches) {
       if (stretch.title case final title?) {
@@ -258,31 +191,17 @@ class DeskLayout {
     height = y + bottom;
   }
 
-  static const topSpace = 16.0, pileGap = 26.0, pileCaption = 42.0;
-
-  /// How far each print of a pile shows from under the one above, and how many can.
-  static const pileStep = 4.0, pileDepth = 3;
-  static double pileHeight(double width) =>
-      ((width - pileStep * pileDepth) * .69).roundToDouble() + pileStep * pileDepth;
+  static const topSpace = 16.0;
 
   final double width;
   final DeskSize size;
   final String? title, detail;
-  final bool allPiles;
 
   /// The prints in their order, and where each lies.
   final List<LibraryPhoto> photos;
   final List<Rect> prints = [];
-  List<DeskPile> piles = const [];
-  List<Rect> pilePlaces = const [];
   final List<DeskHeading> headings = [];
 
-  /// The line between the piles and the prints under them.
-  Rect? rule;
-
-  /// Where the row of piles says there are `hidden` more, or with none that they fold away again.
-  Rect? more;
-  int hidden = 0;
   late final double height;
 
   late final Map<String, int> _index = {for (final (i, p) in photos.indexed) p.key: i};
@@ -303,25 +222,21 @@ class DeskLayout {
     return (search((r) => r.bottom <= top), search((r) => r.top < bottom));
   }
 
-  /// The print or pile at a point.
+  /// The print at a point.
   String? at(Offset point) {
     final (first, end) = between(point.dy, point.dy + .001);
     for (var i = first; i < end; i++) {
       if (prints[i].contains(point)) return photos[i].key;
     }
-    for (final (i, place) in pilePlaces.indexed) {
-      if (place.contains(point)) return piles[i].key;
-    }
     return null;
   }
 
   Rect? placeOf(String key) {
-    if (_index[key] case final i?) return prints[i];
-    final i = piles.indexWhere((p) => p.key == key);
-    return i < 0 ? null : pilePlaces[i];
+    final i = _index[key];
+    return i == null ? null : prints[i];
   }
 
-  /// The print or pile nearest a point.
+  /// The print nearest a point.
   String? nearest(Offset point) {
     double away(Rect r) =>
         (Offset(point.dx.clamp(r.left, r.right), point.dy.clamp(r.top, r.bottom)) - point)
@@ -335,30 +250,20 @@ class DeskLayout {
         best = photos[i].key;
       }
     }
-    for (final (i, place) in pilePlaces.indexed) {
-      if (away(place) < least) {
-        least = away(place);
-        best = piles[i].key;
-      }
-    }
     return best;
   }
 
   /// Where an arrow key goes from `key`: along the order, or to what lies nearest above or below.
   /// `page` steps a view's height at a time.
   String? stepped(String? key, {int along = 0, int down = 0, double page = 0}) {
-    final keys = [for (final p in piles) p.key, for (final p in photos) p.key];
-    if (keys.isEmpty) return null;
+    if (photos.isEmpty) return null;
     final from = key == null ? null : placeOf(key);
-    if (from == null) return photos.isEmpty ? keys.first : photos.first.key;
-    if (along != 0) {
-      return keys[(keys.indexOf(key!) + along).clamp(0, keys.length - 1)];
-    }
-    final places = [...pilePlaces, ...prints];
+    if (from == null) return photos.first.key;
+    if (along != 0) return photos[(_index[key]! + along).clamp(0, photos.length - 1)].key;
     // The row nearest the one wanted, then what is nearest across it.
     final wanted = page > 0 ? from.center.dy + down * page : null;
     double? row;
-    for (final place in places) {
+    for (final place in prints) {
       if (down > 0 ? place.top <= from.top : place.top >= from.top) continue;
       final better = row == null ||
           (wanted != null
@@ -369,12 +274,12 @@ class DeskLayout {
     if (row == null) return key;
     String? best;
     var least = double.infinity;
-    for (final (i, place) in places.indexed) {
+    for (final (i, place) in prints.indexed) {
       if ((place.center.dy - row).abs() > .5) continue;
       final away = (place.center.dx - from.center.dx).abs();
       if (away < least) {
         least = away;
-        best = keys[i];
+        best = photos[i].key;
       }
     }
     return best;

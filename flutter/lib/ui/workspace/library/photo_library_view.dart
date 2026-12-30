@@ -1,10 +1,13 @@
 // The photo library over the editor's panels: a desk with the photographs laid out on it as prints
-// (desk_view.dart), in rows by month, under the library's folders as piles. The bar along its top
-// switches between the photos, the scanned negatives and the folders; a pile opened shows what is
-// in it, its own subfolders as piles and the others it lay among at the side. The desk's place,
-// filters, size, selection and keyboard focus are kept here; the folders, photos and ratings are
-// the model's (PhotoLibrary).
+// (desk_view.dart), in rows by month. At its left the photos, the scanned negatives and the
+// library's folders are chosen between; at its right is what the photo clicked says of itself. The
+// desk's place, filters, size, selection and keyboard focus are kept here; the folders, photos and
+// ratings are the model's (PhotoLibrary).
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -20,6 +23,8 @@ import '../export_dialog.dart';
 import 'desk_view.dart';
 import 'library_bar.dart';
 import 'library_dialogs.dart';
+import 'library_folders.dart';
+import 'photo_info_panel.dart';
 
 class PhotoLibraryView extends StatefulWidget {
   const PhotoLibraryView({super.key, required this.editor});
@@ -27,17 +32,6 @@ class PhotoLibraryView extends StatefulWidget {
 
   @override
   State<PhotoLibraryView> createState() => _PhotoLibraryViewState();
-}
-
-/// An open pile: a folder of the library, or a subfolder in it.
-typedef _Pile = ({String folderId, String path});
-
-/// What is known of a folder's photos, until they change.
-class _Tree {
-  _Tree(this.photos) : nodes = folderTree(photos), newest = newestPhotos(photos);
-  final List<LibraryPhoto> photos;
-  final Map<String, FolderNode> nodes;
-  final Map<String, LibraryPhoto> newest;
 }
 
 /// What lies on the desk, and what it was gathered from.
@@ -49,23 +43,32 @@ class _Shown {
 
 class _PhotoLibraryViewState extends State<PhotoLibraryView> {
   /// The height a row of prints aims for (DeskSize).
-  static const _tileSizeKey = 'library.tileSize';
+  static const _tileSizeKey = 'library.tileSize', _sidebarKey = 'library.sidebar';
 
   PhotoLibrary get library => widget.editor.library;
 
-  LibrarySide _side = LibrarySide.photos;
-
-  /// The pile that is open; null on the desk itself.
-  _Pile? _open;
+  /// What is on the desk: the photos, the negatives, or a folder.
+  LibraryScope _scope = _photos;
+  static const LibraryScope _photos = (folderId: allFolders, path: ''),
+      _negatives = (folderId: allNegatives, path: '');
+  bool get _inFolder => _scope.folderId != allFolders && _scope.folderId != allNegatives;
   LibraryFilters _filters = noFilters;
 
   /// The desk's prints lie by date, and a folder's in the order they were taken in.
   String _deskSort = 'newest', _folderSort = 'name';
-  String get _sort => _open == null ? _deskSort : _folderSort;
+  String get _sort => _inFolder ? _folderSort : _deskSort;
 
   late DeskSize _size =
       DeskSize.nearest(widget.editor.settings.get<num>(_tileSizeKey) ?? DeskSize.medium.points);
-  bool _allPiles = false;
+
+  /// Whether the folders show at the side, where the window has room for them beside the desk, and
+  /// where it does not and they lie over it.
+  late bool _sidebar = widget.editor.settings.get<bool>(_sidebarKey) ?? true;
+  bool _drawer = false;
+
+  /// Whether the picked photos' information shows.
+  bool _informs = false;
+  Timer? _informing;
   LibrarySelection _selection = const LibrarySelection();
   String? _focusKey;
   final _keys = FocusNode(debugLabel: 'library desk');
@@ -74,11 +77,7 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
   /// Mounted once first shown, then kept so its place and selection last.
   bool _mounted = false;
 
-  final Map<String, _Tree> _trees = {};
   _Shown? _shown;
-
-  /// The piles last shown, kept while they are the same so the desk is not laid out again.
-  final Map<String, List<DeskPile>> _piles = {};
 
   @override
   void initState() {
@@ -89,6 +88,7 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
   @override
   void dispose() {
     library.removeListener(_changed);
+    _informing?.cancel();
     _keys.dispose();
     super.dispose();
   }
@@ -106,60 +106,6 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
   }
 
   // ── What is on the desk ───────────────────────────────────────────────────────────────────
-
-  _Tree _treeOf(LibraryFolder folder) {
-    final known = _trees[folder.id];
-    if (known != null && identical(known.photos, folder.photos)) return known;
-    return _trees[folder.id] = _Tree(folder.photos);
-  }
-
-  /// The library's folders on a side of it, as piles.
-  List<DeskPile> _folderPiles(LibrarySide side) => [
-        for (final folder in library.folders)
-          if (side == LibrarySide.folders || folder.negative == (side == LibrarySide.negatives))
-            DeskPile(
-              folderId: folder.id,
-              path: '',
-              name: folder.name,
-              count: folder.photos.length,
-              cover: _treeOf(folder).newest[''],
-              negative: folder.negative,
-              note: switch (folder.status) {
-                'error' => 'Not found',
-                'scanning' when folder.photos.isEmpty => 'Reading…',
-                _ => null,
-              },
-            ),
-      ];
-
-  /// The subfolders right in one.
-  List<DeskPile> _pilesIn(LibraryFolder folder, String path) {
-    final tree = _treeOf(folder);
-    return [
-      for (final node in tree.nodes[path]?.children ?? const <FolderNode>[])
-        DeskPile(
-          folderId: folder.id,
-          path: node.path,
-          name: node.name,
-          count: node.count,
-          cover: tree.newest[node.path],
-          negative: folder.negative,
-        ),
-    ];
-  }
-
-  List<DeskPile> _kept(String name, List<DeskPile> piles) {
-    final known = _piles[name];
-    bool same(DeskPile a, DeskPile b) =>
-        a.key == b.key && a.name == b.name && a.count == b.count &&
-        identical(a.cover, b.cover) && a.note == b.note;
-    if (known != null &&
-        known.length == piles.length &&
-        [for (var i = 0; i < piles.length; i++) same(known[i], piles[i])].every((s) => s)) {
-      return known;
-    }
-    return _piles[name] = piles;
-  }
 
   /// The photos of `folders` below `path`, sorted and filtered.
   List<LibraryPhoto> _photosOf(List<LibraryFolder> folders, String path) {
@@ -193,51 +139,61 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
     }
     if (path == null || !mounted) return;
     final id = library.addFolder(path, negative: negative);
-    if (id == null) return;
-    _go(
-        side: _side == LibrarySide.folders
-            ? null
-            : (library.folderById(id)!.negative ? LibrarySide.negatives : LibrarySide.photos),
-        open: (folderId: id, path: ''));
+    if (id != null) _go((folderId: id, path: ''));
   }
 
-  /// Shows a side of the library, or a pile of it.
-  void _go({LibrarySide? side, _Pile? open}) => setState(() {
-        _side = side ?? _side;
-        _open = open;
-        _allPiles = false;
-        _selection = const LibrarySelection();
-        _focusKey = null;
-      });
+  /// Lays a place's or a folder's photos on the desk.
+  void _go(LibraryScope scope) {
+    setState(() {
+      _drawer = false;
+      if (scope == _scope) return;
+      _scope = scope;
+      _informs = false;
+      _selection = const LibrarySelection();
+      _focusKey = null;
+    });
+    _keys.requestFocus();
+  }
 
-  /// Out of the open pile: to the folder it is in, or back to the desk.
-  void _back() {
-    final open = _open;
-    if (open == null) return;
-    final slash = open.path.lastIndexOf('/');
-    _go(
-        open: open.path.isEmpty
-            ? null
-            : (folderId: open.folderId, path: slash < 0 ? '' : open.path.substring(0, slash)));
-    // The keyboard is where it came from.
-    _focusKey = pileKey(open.folderId, open.path);
+  /// Out of a folder: to the one it is in, or to all that is of its kind.
+  void _up() {
+    final (:folderId, :path) = _scope;
+    if (path.isEmpty) return _go(library.folderById(folderId)?.negative == true ? _negatives : _photos);
+    _go((folderId: folderId, path: path.substring(0, math.max(0, path.lastIndexOf('/')))));
+  }
+
+  /// Shows a clicked photo's information. The desk makes room for it, so that waits until the
+  /// click is known not to open the photo.
+  void _inform() {
+    if (_informs) return;
+    _informing?.cancel();
+    _informing = Timer(kDoubleTapTimeout, () {
+      if (mounted && library.open && _selection.selected.isNotEmpty) setState(() => _informs = true);
+    });
   }
 
   void _press(List<LibraryPhoto> photos, String key, {required bool range, required bool toggle}) =>
       setState(() {
         // A click on one of several picked photos keeps them, so they can be opened.
         if (!(!range && !toggle && _selection.selected.contains(key) && _selection.selected.length > 1)) {
-          _selection = nextSelection(photos, _selection, key, range: range, toggle: toggle);
+          _pick(nextSelection(photos, _selection, key, range: range, toggle: toggle));
         }
         _focusKey = key;
+        if (!range && !toggle) _inform();
       });
 
+  void _pick(LibrarySelection selection) {
+    _selection = selection;
+    if (selection.selected.isEmpty) _informs = false;
+  }
+
   void _clear() {
-    if (_selection.selected.isNotEmpty) setState(() => _selection = const LibrarySelection());
+    if (_selection.selected.isNotEmpty) setState(() => _pick(const LibrarySelection()));
   }
 
   Future<void> _openPhotos(List<LibraryPhoto> list) async {
     if (list.isEmpty) return;
+    _informing?.cancel();
     // A roll is stepped through in its folder's order, whichever way the desk lies.
     await library.openPhotos(list,
         sort: _folderSort, handoff: _desk.currentState?.handoff(list.first.key));
@@ -306,9 +262,9 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
       onConfirm: () async {
         final removed = await library.trashPhotos(list);
         if (!mounted || removed.isEmpty) return;
-        setState(() => _selection = LibrarySelection(
+        setState(() => _pick(LibrarySelection(
             {for (final k in _selection.selected) if (!removed.contains(k)) k},
-            removed.contains(_selection.anchor) ? null : _selection.anchor));
+            removed.contains(_selection.anchor) ? null : _selection.anchor)));
       },
     );
   }
@@ -329,41 +285,6 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
       name: name,
       onConfirm: () => library.resetDirectoryEdits(folder.id, path: path),
     );
-  }
-
-  /// What can be done to a folder; its subfolders are read, marked and removed with it.
-  List<MenuItem> _folderMenu(LibraryFolder folder, String path) => [
-        if (path.isEmpty) ...[
-          MenuItem(label: 'Rescan', onSelected: () => library.scan(folder)),
-          MenuItem(
-            label: folder.negative ? 'Open as Photos' : 'Open as Negatives',
-            onSelected: () {
-              library.markNegative(folder.id, !folder.negative);
-              // The switch follows an open folder to its new side.
-              if (_open?.folderId == folder.id && _side != LibrarySide.folders) {
-                setState(() =>
-                    _side = folder.negative ? LibrarySide.negatives : LibrarySide.photos);
-              }
-            },
-          ),
-          const MenuItem.divider(),
-        ],
-        MenuItem(label: 'Reset All Edits…', onSelected: () => _confirmResetEdits(folder, path)),
-        if (path.isEmpty) ...[
-          const MenuItem.divider(),
-          MenuItem(label: 'Remove from Library…', onSelected: () => _confirmRemove(folder)),
-        ],
-      ];
-
-  void _pileMenu(DeskPile pile, Offset position) {
-    final folder = library.folderById(pile.folderId);
-    if (folder == null) return;
-    showMenuAt(context, position, width: 200, [
-      MenuItem(
-          label: 'Open', onSelected: () => _go(open: (folderId: pile.folderId, path: pile.path))),
-      const MenuItem.divider(),
-      ..._folderMenu(folder, pile.path),
-    ]);
   }
 
   void _menu(List<LibraryPhoto> photos, String key, Offset position) {
@@ -391,7 +312,7 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
       MenuItem(
         label: _selection.selected.contains(key) ? 'Deselect' : 'Select',
         onSelected: () =>
-            setState(() => _selection = nextSelection(photos, _selection, key, toggle: true)),
+            setState(() => _pick(nextSelection(photos, _selection, key, toggle: true))),
       ),
       if (HostWindow.showsFiles) ...[
         const MenuItem.divider(),
@@ -407,15 +328,15 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
 
   // ── Keyboard ──────────────────────────────────────────────────────────────────────────────
 
-  KeyEventResult _key(List<LibraryPhoto> photos, List<DeskPile> piles, KeyEvent event) {
+  KeyEventResult _key(List<LibraryPhoto> photos, KeyEvent event) {
     final desk = _desk.currentState;
     if (event is KeyUpEvent || desk == null) return KeyEventResult.ignored;
     final keys = HardwareKeyboard.instance;
     final command = keys.isMetaPressed || keys.isControlPressed;
     final key = event.logicalKey;
     final selected = [for (final p in photos) if (_selection.selected.contains(p.key)) p];
-    if (command && key == LogicalKeyboardKey.arrowUp && _open != null) {
-      _back();
+    if (command && key == LogicalKeyboardKey.arrowUp && _inFolder) {
+      _up();
       return KeyEventResult.handled;
     }
     final next = switch (key) {
@@ -425,8 +346,8 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
       LogicalKeyboardKey.arrowDown => () => desk.stepped(down: 1),
       LogicalKeyboardKey.pageUp => () => desk.stepped(down: -1, page: true),
       LogicalKeyboardKey.pageDown => () => desk.stepped(down: 1, page: true),
-      LogicalKeyboardKey.home => () => photos.firstOrNull?.key ?? piles.firstOrNull?.key,
-      LogicalKeyboardKey.end => () => photos.lastOrNull?.key ?? piles.lastOrNull?.key,
+      LogicalKeyboardKey.home => () => photos.firstOrNull?.key,
+      LogicalKeyboardKey.end => () => photos.lastOrNull?.key,
       _ => null,
     };
     if (next != null) {
@@ -434,10 +355,7 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
       if (to != null) {
         setState(() {
           _focusKey = to;
-          // A pile is reached by the keys, but only photos are picked.
-          _selection = to.startsWith('pile:')
-              ? const LibrarySelection()
-              : nextSelection(photos, _selection, to, range: keys.isShiftPressed);
+          _selection = nextSelection(photos, _selection, to, range: keys.isShiftPressed);
         });
       }
       return KeyEventResult.handled;
@@ -447,12 +365,7 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
-      final pile = piles.where((p) => p.key == _focusKey).firstOrNull;
-      if (pile != null) {
-        _go(open: (folderId: pile.folderId, path: pile.path));
-      } else {
-        _openPhotos(selected);
-      }
+      _openPhotos(selected);
       return KeyEventResult.handled;
     }
     if (command && key == LogicalKeyboardKey.backspace && HostWindow.showsFiles) {
@@ -481,8 +394,8 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
     if (key == LogicalKeyboardKey.escape) {
       if (_selection.selected.isNotEmpty) {
         _clear();
-      } else if (_open != null) {
-        _back();
+      } else if (_drawer) {
+        setState(() => _drawer = false);
       } else {
         library.setOpen(false);
       }
@@ -517,158 +430,195 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
     );
   }
 
-  /// The room at the side for the piles beside the open one, and how wide each is.
-  static const _asideWidth = 178.0, _asidePile = 118.0;
+  /// How wide the folders are, the narrowest window they lie beside the desk in, and the least
+  /// desk a photo's information leaves beside it.
+  static const _sidebarWidth = 250.0, _besideFrom = 740.0, _leastDesk = 440.0;
 
   Widget _content(BuildContext context) {
     final colors = DeskColors.of(context);
     // A folder or subfolder that disappears, removed or emptied on a rescan, leaves its parent
     // on show.
-    var folder = _open == null ? null : library.folderById(_open!.folderId);
-    if (_open != null && folder == null) {
-      _open = null;
-    } else if (folder != null && !_treeOf(folder).nodes.containsKey(_open!.path)) {
-      _open = (folderId: folder.id, path: '');
+    final folder = _inFolder ? library.folderById(_scope.folderId) : null;
+    if (_inFolder && folder == null) {
+      _scope = _photos;
+    } else if (folder != null && !LibraryTree.of(folder.photos).nodes.containsKey(_scope.path)) {
+      _scope = (folderId: folder.id, path: '');
     }
-    final open = _open, path = open?.path ?? '';
+    final path = _scope.path, negatives = folder?.negative ?? _scope == _negatives;
     final filtered = _filters.search.isNotEmpty || _filters.minRating > 0 || _filters.editedOnly;
-    // The folders' own page lays out nothing but piles, unless something is looked for in them.
-    final onlyPiles = open == null && _side == LibrarySide.folders && !filtered;
     final folders = folder != null
         ? [folder]
-        : [
-            for (final f in library.folders)
-              if (_side == LibrarySide.folders || f.negative == (_side == LibrarySide.negatives)) f,
-          ];
-    final photos = onlyPiles ? const <LibraryPhoto>[] : _photosOf(folders, path);
-    // What is looked for is a photo: the piles make room for what was found.
-    final piles = filtered
-        ? const <DeskPile>[]
-        : _kept('desk', folder != null ? _pilesIn(folder, path) : _folderPiles(_side));
-    final key = open == null ? null : pileKey(open.folderId, open.path);
-    final parent = path.contains('/') ? path.substring(0, path.lastIndexOf('/')) : '';
-    final aside = folder == null
-        ? const <DeskPile>[]
-        : _kept('aside', [
-            for (final p in path.isEmpty ? _folderPiles(_side) : _pilesIn(folder, parent))
-              if (p.key != key) p,
-          ]);
+        : [for (final f in library.folders) if (f.negative == negatives) f];
+    final photos = _photosOf(folders, path);
     final selected = [for (final p in photos) if (_selection.selected.contains(p.key)) p];
     final scanning = folders.any((f) => f.status == 'scanning');
     final total = folders.fold<int>(0, (sum, f) => sum + f.photos.length);
 
-    void openPile(DeskPile pile) => _go(open: (folderId: pile.folderId, path: pile.path));
-
     return ColoredBox(
       color: colors.surface,
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        LibraryBar(
-          side: _side,
-          onSide: (side) => _go(side: side),
-          onBack: open == null ? null : _back,
-          filters: _filters,
-          onFilters: (f) => setState(() => _filters = f),
-          sort: _sort,
-          onSort: (sort) =>
-              setState(() => open == null ? _deskSort = sort : _folderSort = sort),
-          size: _size,
-          onStep: photos.isEmpty
-              ? null
-              : ({required larger}) => _desk.currentState?.step(larger: larger),
-          pile: folder == null ? null : _folderMenu(folder, path),
-          onAdd: _addFolder,
-        ),
-        if (library.error != null) _Notice(text: library.error!, onDismiss: library.dismissError),
-        Expanded(
-          child: LayoutBuilder(builder: (context, constraints) {
-            final beside = aside.isNotEmpty && constraints.maxWidth >= 900;
-            return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              Expanded(
-                child: Stack(children: [
-                  Positioned.fill(
-                    child: DeskView(
-                      key: _desk,
-                      library: library,
-                      place: key ?? _side.name,
-                      title: folder == null ? null : (path.isEmpty ? folder.name : path.split('/').last),
-                      detail: folder == null || photos.isEmpty
-                          ? null
-                          : '${photoCount(photos.length)} · ${deskDates(photos)}',
-                      piles: piles,
-                      allPiles: onlyPiles || _allPiles,
-                      onAllPiles: () => setState(() => _allPiles = !_allPiles),
-                      pileWidth: onlyPiles ? DeskSize.medium.pile : null,
-                      photos: photos,
-                      sort: _sort,
-                      size: _size,
-                      onSize: (size) {
-                        setState(() => _size = size);
-                        widget.editor.settings.set(_tileSizeKey, size.points);
-                      },
-                      selected: _selection.selected,
-                      focusKey: _focusKey,
-                      focusNode: _keys,
-                      onPress: (key, {required range, required toggle}) =>
-                          _press(photos, key, range: range, toggle: toggle),
-                      onOpen: (key) => _openPhotos([for (final p in photos) if (p.key == key) p]),
-                      onClear: _clear,
-                      onMenu: (key, position) => _menu(photos, key, position),
-                      onPile: openPile,
-                      onPileMenu: _pileMenu,
-                      onKey: (event) => _key(photos, piles, event),
-                      // Clear of the bar at its foot.
-                      bottom: 84,
-                      empty: photos.isNotEmpty || piles.isNotEmpty || scanning
-                          ? null
-                          : _Empty(
-                              problem: folder?.error,
-                              side: _side,
-                              folders: folders.isNotEmpty,
-                              filtered: filtered && total > 0,
-                              onAdd: () => _addFolder(negative: _side == LibrarySide.negatives),
-                              onClear: () => setState(() => _filters = noFilters),
-                            ),
-                    ),
-                  ),
-                  Positioned(
-                    left: 12,
-                    right: 12,
-                    bottom: 16,
-                    child: SpringPresence(
-                      arriving: Springs.smooth,
-                      builder: (context, shown, child) => FadeTransition(
-                        opacity: shown.drive(springUnit),
-                        child: AnimatedBuilder(
-                          animation: shown,
-                          builder: (context, child) => Transform.translate(
-                              offset: Offset(0, 24 * (1 - shown.value)), child: child),
-                          child: child,
-                        ),
-                      ),
-                      child: selected.isEmpty ? null : _pickedBar(selected),
-                    ),
-                  ),
-                ]),
-              ),
-              if (beside)
-                Container(
-                  width: _asideWidth,
-                  decoration: BoxDecoration(
-                      border: Border(left: BorderSide(color: colors.line))),
+      child: LayoutBuilder(builder: (context, constraints) {
+        final width = constraints.maxWidth, roomy = width >= _besideFrom;
+        final sidebar = roomy ? _sidebar : _drawer;
+        final left = roomy && _sidebar ? _sidebarWidth : 0.0;
+        final informs = _informs && selected.isNotEmpty;
+        final right =
+            informs && width - left - PhotoInfoPanel.width >= _leastDesk ? PhotoInfoPanel.width : 0.0;
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          LibraryBar(
+            sidebar: sidebar,
+            onSidebar: () => setState(() {
+              if (!roomy) {
+                _drawer = !_drawer;
+              } else {
+                widget.editor.settings.set(_sidebarKey, _sidebar = !_sidebar);
+              }
+            }),
+            filters: _filters,
+            onFilters: (f) => setState(() => _filters = f),
+            sort: _sort,
+            onSort: (sort) => setState(() => _inFolder ? _folderSort = sort : _deskSort = sort),
+            size: _size,
+            onStep: photos.isEmpty
+                ? null
+                : ({required larger}) => _desk.currentState?.step(larger: larger),
+          ),
+          if (library.error != null) _Notice(text: library.error!, onDismiss: library.dismissError),
+          Expanded(
+            child: ClipRect(
+              child: Stack(children: [
+                Positioned(
+                  left: left,
+                  right: right,
+                  top: 0,
+                  bottom: 0,
                   child: DeskView(
+                    key: _desk,
                     library: library,
-                    place: 'aside',
-                    piles: aside,
-                    allPiles: true,
-                    pileWidth: _asidePile,
-                    onPile: openPile,
-                    onPileMenu: _pileMenu,
+                    place: '${_scope.folderId}/$path',
+                    sides: (left, right),
+                    title: folder == null ? null : (path.isEmpty ? folder.name : path.split('/').last),
+                    detail: folder == null || photos.isEmpty
+                        ? null
+                        : '${photoCount(photos.length)} · ${deskDates(photos)}',
+                    photos: photos,
+                    sort: _sort,
+                    size: _size,
+                    onSize: (size) {
+                      setState(() => _size = size);
+                      widget.editor.settings.set(_tileSizeKey, size.points);
+                    },
+                    selected: _selection.selected,
+                    focusKey: _focusKey,
+                    focusNode: _keys,
+                    onPress: (key, {required range, required toggle}) =>
+                        _press(photos, key, range: range, toggle: toggle),
+                    onOpen: (key) => _openPhotos([for (final p in photos) if (p.key == key) p]),
+                    onClear: _clear,
+                    onMenu: (key, position) => _menu(photos, key, position),
+                    onKey: (event) => _key(photos, event),
+                    // Clear of the bar at its foot.
+                    bottom: 84,
+                    empty: photos.isNotEmpty || scanning
+                        ? null
+                        : _Empty(
+                            problem: folder?.error,
+                            negatives: negatives,
+                            folders: folders.isNotEmpty,
+                            filtered: filtered && total > 0,
+                            onAdd: () => _addFolder(negative: negatives),
+                            onClear: () => setState(() => _filters = noFilters),
+                          ),
                   ),
                 ),
-            ]);
-          }),
+                // The picked photos' bar keeps to the middle of the desk that is left.
+                SpringBuilder(
+                  value: left - right,
+                  spring: Springs.smooth,
+                  builder: (context, over, child) => Positioned(
+                    left: 12 + math.max(0, over),
+                    right: 12 + math.max(0, -over),
+                    bottom: 16,
+                    child: child!,
+                  ),
+                  child: SpringPresence(
+                    arriving: Springs.smooth,
+                    builder: (context, shown, child) => FadeTransition(
+                      opacity: shown.drive(springUnit),
+                      child: AnimatedBuilder(
+                        animation: shown,
+                        builder: (context, child) => Transform.translate(
+                            offset: Offset(0, 24 * (1 - shown.value)), child: child),
+                        child: child,
+                      ),
+                    ),
+                    child: selected.isEmpty ? null : _pickedBar(selected),
+                  ),
+                ),
+                if (!roomy && _drawer)
+                  Positioned.fill(
+                    child: GestureDetector(
+                        behavior: HitTestBehavior.opaque, onTap: () => setState(() => _drawer = false)),
+                  ),
+                _side(left: true, width: _sidebarWidth, child: sidebar ? _folders() : null),
+                _side(
+                  left: false,
+                  width: PhotoInfoPanel.width,
+                  // Over the desk, it leaves the bar at its foot clear.
+                  bottom: right > 0 ? 0 : 86,
+                  child: !informs
+                      ? null
+                      : PhotoInfoPanel(
+                          library: library,
+                          photos: selected,
+                          onClose: () => setState(() => _informs = false),
+                        ),
+                ),
+              ]),
+            ),
+          ),
+        ]);
+      }),
+    );
+  }
+
+  /// Something at a side of the desk, which slides in from beyond it.
+  Widget _side(
+          {required bool left, required double width, double bottom = 0, required Widget? child}) =>
+      Positioned(
+        left: left ? 0 : null,
+        right: left ? null : 0,
+        top: 0,
+        bottom: bottom,
+        width: width,
+        child: SpringPresence(
+          arriving: Springs.smooth,
+          builder: (context, shown, child) => AnimatedBuilder(
+            animation: shown,
+            builder: (context, child) => Transform.translate(
+                offset: Offset((left ? -width : width) * (1 - shown.value), 0), child: child),
+            child: child,
+          ),
+          child: child,
         ),
-      ]),
+      );
+
+  Widget _folders() {
+    int count(bool negative) =>
+        library.folders.fold(0, (sum, f) => f.negative == negative ? sum + f.photos.length : sum);
+    return LibraryFolders(
+      desk: library,
+      folders: library.folders,
+      scope: _scope,
+      places: [
+        (id: allFolders, icon: 'library', name: 'Photos', count: count(false)),
+        (id: allNegatives, icon: 'negatives', name: 'Negatives', count: count(true)),
+      ],
+      onSelect: _go,
+      onAdd: _addFolder,
+      onRescan: library.scan,
+      onRemove: _confirmRemove,
+      onMarkNegative: (folder, negative) => library.markNegative(folder.id, negative),
+      onResetEdits: _confirmResetEdits,
     );
   }
 
@@ -706,7 +656,7 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
 class _Empty extends StatelessWidget {
   const _Empty({
     required this.problem,
-    required this.side,
+    required this.negatives,
     required this.folders,
     required this.filtered,
     required this.onAdd,
@@ -715,15 +665,13 @@ class _Empty extends StatelessWidget {
 
   /// Why the open folder could not be read.
   final String? problem;
-  final LibrarySide side;
-  final bool folders, filtered;
+  final bool negatives, folders, filtered;
   final VoidCallback onAdd, onClear;
 
   @override
   Widget build(BuildContext context) {
     final colors = DeskColors.of(context);
     final text = editorText(context, size: TextSizes.section, color: colors.faint);
-    final negatives = side == LibrarySide.negatives;
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24),

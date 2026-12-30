@@ -58,9 +58,17 @@ class DeskPictures extends ChangeNotifier {
   @override
   void dispose() {
     _frames.changes.removeListener(_developed);
+    _count(0);
     // A picture still on its way finds nothing to come to.
     _held.clear();
     super.dispose();
+  }
+
+  /// How many negatives this shows larger than its small copies, among all that are shown.
+  int _counted = 0;
+  void _count(int shown) {
+    _frames.shownPictures += shown - _counted;
+    _counted = shown;
   }
 
   DeskPicture? operator [](String key) => _held[key];
@@ -77,8 +85,7 @@ class DeskPictures extends ChangeNotifier {
           ifAbsent: () => (photo, edge));
     }
     _held.removeWhere((key, _) => !_wanted.containsKey(key));
-    _frames.shownPictures =
-        _wanted.values.where((p) => p.$1.negative && p.$2 > _smallEdge).length;
+    _count(_wanted.values.where((p) => p.$1.negative && p.$2 > _smallEdge).length);
     // The newest request is drawn first.
     for (final (photo, edge) in _wanted.values.toList().reversed) {
       _ask(photo, edge);
@@ -86,6 +93,8 @@ class DeskPictures extends ChangeNotifier {
         _request(photo, edges.first);
       }
     }
+    // Those drawn before are there at once.
+    notifyListeners();
   }
 
   bool _develops(LibraryPhoto photo) =>

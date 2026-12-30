@@ -1,11 +1,10 @@
-// The library's desk: photographs lie on it as prints in straight rows, under the folders among
-// them as piles. Everything on it is drawn at once (desk_brush.dart), only what is in view, so
+// The library's desk: photographs lie on it as prints in straight rows. Everything on it is drawn at once (desk_brush.dart), only what is in view, so
 // hundreds of prints cost no more to move than a few.
 //
 // Zooming goes from one of a few sizes to the next (DeskSize). Between two of them the one desk
 // shrinks or grows into the other about the print under the pointer, which lies at the same place
 // and size in both, while the prints around it change from the rows of the one into the rows of
-// the other. Opening a pile lays its prints out from it, and leaving puts them back.
+// the other. What else changes on it, another folder's photos or the room at its sides, fades over.
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -32,10 +31,6 @@ class DeskView extends StatefulWidget {
     required this.place,
     this.title,
     this.detail,
-    this.piles = const [],
-    this.allPiles = false,
-    this.onAllPiles,
-    this.pileWidth,
     this.photos = const [],
     this.sort = 'name',
     this.size = DeskSize.medium,
@@ -47,29 +42,22 @@ class DeskView extends StatefulWidget {
     this.onOpen,
     this.onClear,
     this.onMenu,
-    required this.onPile,
-    this.onPileMenu,
     this.onKey,
+    this.sides = (0, 0),
     this.bottom = 24,
     this.empty,
   });
 
   final PhotoLibrary library;
 
-  /// What is on the desk: an open pile's key (pileKey), or a name for one that is no pile's. Each
-  /// is found again as far down as it was left.
+  /// Which photos are on the desk; each place is found again as far down as it was left.
   final String place;
 
-  /// The open pile's name, and what is said under it.
+  /// The room taken from the desk at its left and right.
+  final (double, double) sides;
+
+  /// The folder's name, and what is said under it.
   final String? title, detail;
-  final List<DeskPile> piles;
-
-  /// Whether every pile shows, rather than one row of them.
-  final bool allPiles;
-  final VoidCallback? onAllPiles;
-
-  /// How wide the piles are, where that does not follow the prints' size.
-  final double? pileWidth;
   final List<LibraryPhoto> photos;
   final String sort;
   final DeskSize size;
@@ -85,8 +73,6 @@ class DeskView extends StatefulWidget {
   /// A click on the desk itself.
   final VoidCallback? onClear;
   final void Function(String key, Offset position)? onMenu;
-  final ValueChanged<DeskPile> onPile;
-  final void Function(DeskPile pile, Offset position)? onPileMenu;
   final KeyEventResult Function(KeyEvent event)? onKey;
 
   /// The desk left free under the last print.
@@ -107,13 +93,11 @@ class _Passage {
   final double growth, nominal;
 }
 
-/// On the way from what was on the desk to what is: the pile that opens or closes, if one does.
+/// On the way from what was on the desk to what is: how it lay, and how far over from here.
 class _Turn {
-  _Turn(this.from, this.offset, this.pile, {required this.opens});
+  _Turn(this.from, this.offset, this.over);
   final DeskLayout from;
-  final double offset;
-  final String? pile;
-  final bool opens;
+  final double offset, over;
 }
 
 class _Repaint extends ChangeNotifier {
@@ -141,14 +125,17 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
   final Map<String, double> _left = {};
   double? _goTo;
 
+  /// Whether the print the keyboard is at keeps its place in the view as the desk is laid out again
+  /// for another width.
+  bool _holds = false;
+
   DeskLayout get layout => _layout!;
 
   /// The desk at `size`, laid out again when anything on it changed.
   DeskLayout _lay(DeskSize size) {
     final w = widget;
     final from = (
-      _viewport.width, size, w.photos, w.sort, w.piles, w.allPiles, w.title, w.detail, w.pileWidth,
-      w.bottom, _shapes, //
+      _viewport.width, size, w.photos, w.sort, w.title, w.detail, w.bottom, _shapes, //
     );
     if (_layout != null && from == _laidFrom) return _layout!;
     _laidFrom = from;
@@ -157,9 +144,6 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
       size: size,
       title: w.title,
       detail: w.detail,
-      piles: w.piles,
-      allPiles: w.allPiles,
-      pileWidth: w.pileWidth,
       stretches: deskStretches(w.photos, w.sort, byYear: size.byYear),
       shapeOf: (photo) => library.shapes.of(photo.key),
       bottom: w.bottom,
@@ -182,15 +166,21 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
     if (_goTo case final to?) {
       _goTo = null;
       _jump(to, layout);
-    } else if (before != null && !identical(before, layout) && _passage == null && _offset > 0) {
+    } else if (before != null && !identical(before, layout) && _passage == null) {
       final (first, end) = before.between(_offset, _offset + viewport.height);
-      for (var i = first; i < end; i++) {
+      final at = _holds && widget.focusKey != null ? before.indexOf(widget.focusKey!) : null;
+      for (final i in [
+        if (at != null && at >= first && at < end) at,
+        // The first in view, unless nothing is above it.
+        if (_offset > 0) for (var i = first; i < end; i++) i,
+      ]) {
         final now = layout.indexOf(before.photos[i].key);
         if (now == null) continue;
         _jump(_offset + layout.prints[now].top - before.prints[i].top, layout);
         break;
       }
     }
+    _holds = false;
     if (!identical(before, layout)) _askSoon();
     return layout;
   }
@@ -220,23 +210,24 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
   void didUpdateWidget(DeskView oldWidget) {
     super.didUpdateWidget(oldWidget);
     final old = oldWidget;
-    if (old.place != widget.place) {
+    if (old.place != widget.place || old.sides != widget.sides) {
       _landAtOnce();
-      _left[old.place] = _offset;
-      final from = _layout;
-      final opens = from?.placeOf(widget.place) != null;
-      _goTo = opens ? 0 : _left[widget.place] ?? 0;
-      _hover(null);
-      if (from != null && !MediaQuery.disableAnimationsOf(context)) {
-        final closes = widget.piles.any((p) => p.key == old.place);
-        _turn = _Turn(from, _offset, opens ? widget.place : closes ? old.place : null, opens: opens);
+      _holds = old.place == widget.place;
+      if (_layout case final from? when !MediaQuery.disableAnimationsOf(context)) {
+        final turn = _turn = _Turn(from, _offset, old.sides.$1 - widget.sides.$1);
         _turning.value = 0;
-        _turning.springTo(1, spring: _turnSpring).whenComplete(() {
+        _turning.springTo(1, spring: Springs.smooth).whenComplete(() {
+          if (_turn != turn) return;
           _turn = null;
           _askSoon();
           _repaint.tell();
         });
       }
+    }
+    if (old.place != widget.place) {
+      _left[old.place] = _offset;
+      _goTo = _left[widget.place] ?? 0;
+      _hover(null);
     }
     if (old.focusKey != widget.focusKey && _keyboard) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _reveal());
@@ -247,6 +238,7 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
   @override
   void dispose() {
     _wheelEnd?.cancel();
+    _clickEnd?.cancel();
     library.shapes.removeListener(_reshaped);
     _pictures.dispose();
     _scroll.dispose();
@@ -281,10 +273,6 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
     final wanted = <(LibraryPhoto, int)>[];
     void over(DeskLayout layout, double top, double bottom) {
       final edge = DeskPictures.edgeFor(layout.size.points * 1.5 * pixels);
-      for (final (i, place) in layout.pilePlaces.indexed) {
-        final cover = layout.piles[i].cover;
-        if (cover != null && place.bottom > top && place.top < bottom) wanted.add((cover, 480));
-      }
       final (first, end) = layout.between(top, bottom);
       for (var i = first; i < end; i++) {
         wanted.add((layout.photos[i], edge));
@@ -302,7 +290,6 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
     over(layout, bottom, bottom + _viewport.height * .7);
     over(layout, top - _viewport.height * .4, top);
     _pictures.want(wanted);
-    _pictured();
   }
 
   /// How many of the prints in view have a picture, or are known to have none, and how many there
@@ -333,7 +320,7 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
 
   // ── Settling ────────────────────────────────────────────────────────────────────────────
 
-  /// How far each print is lifted off the desk, and each pile under the pointer.
+  /// How far each print is lifted off the desk.
   final Map<String, double> _lifts = {};
   late final Ticker _settling = createTicker(_tick);
   Duration _last = Duration.zero;
@@ -389,8 +376,8 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
 
   /// Where the pointer is in the view, and what is under it.
   Offset? _pointer;
-  String? _hovered, _pressed;
-  bool _checkHovered = false, _moreHovered = false;
+  String? _hovered;
+  bool _checkHovered = false;
   final _cursor = ValueNotifier<MouseCursor>(MouseCursor.defer);
 
   void _hover(Offset? pointer) {
@@ -398,15 +385,11 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
     final layout = _layout;
     final at = pointer == null ? null : pointer + Offset(0, _offset);
     final key = at == null ? null : layout?.at(at);
-    final more = at != null && (layout?.more?.contains(at) ?? false);
     final check = key != null && at != null && _onCheck(key, at);
-    if (key == _hovered && more == _moreHovered && check == _checkHovered) return;
+    if (key == _hovered && check == _checkHovered) return;
     _hovered = key;
-    _moreHovered = more;
     _checkHovered = check;
-    _cursor.value = more || check || (key?.startsWith('pile:') ?? false)
-        ? SystemMouseCursors.click
-        : MouseCursor.defer;
+    _cursor.value = check ? SystemMouseCursors.click : MouseCursor.defer;
     _settle();
   }
 
@@ -417,59 +400,59 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
         (at - DeskBrush.checkCentre(layout.prints[i], layout.size)).distance <= DeskBrush.checkReach;
   }
 
-  DeskPile? _pileAt(String? key) =>
-      key == null ? null : _layout!.piles.where((p) => p.key == key).firstOrNull;
-
   void _down(PointerDownEvent event) {
     widget.focusNode?.requestFocus();
-    if (_passage != null || _turn != null) return;
+    if (_passage != null) return;
     final layout = _layout!, at = event.localPosition, key = layout.at(at);
     final keys = HardwareKeyboard.instance;
-    final pile = _pileAt(key);
     if (event.buttons == kSecondaryButton ||
         (event.buttons == kPrimaryButton && keys.isControlPressed && !keys.isMetaPressed)) {
-      if (pile != null) return widget.onPileMenu?.call(pile, event.position);
       if (key != null) widget.onMenu?.call(key, event.position);
       return;
     }
     if (event.buttons != kPrimaryButton) return;
-    if (pile != null || (layout.more?.contains(at) ?? false)) {
-      _pressed = pile?.key ?? '';
-      _repaint.tell();
-    } else if (key == null) {
+    final plain = !keys.isShiftPressed && !keys.isMetaPressed && !keys.isControlPressed;
+    if (_clicked case (final first, final there)
+        when plain &&
+            (event.position - there).distance < (event.kind == PointerDeviceKind.touch ? 30 : 8)) {
+      _clicked = null;
+      _opening = first;
+      return;
+    }
+    if (key == null) {
       widget.onClear?.call();
     } else {
+      if (plain && !_onCheck(key, at)) _click(key, event.position);
       widget.onPress?.call(key,
           range: keys.isShiftPressed,
           toggle: keys.isMetaPressed || keys.isControlPressed || _onCheck(key, at));
     }
   }
 
+  /// The print clicked last and where, for as long as a second click there opens it. That is the
+  /// print the first was on, even where the desk was laid out again between the two.
+  (String, Offset)? _clicked;
+  Timer? _clickEnd;
+  static const _doubleClick = Duration(milliseconds: 500);
+
+  /// The print a second click is on, until it is let go.
+  String? _opening;
+
+  void _click(String key, Offset at) {
+    _clicked = (key, at);
+    _clickEnd?.cancel();
+    _clickEnd = Timer(_doubleClick, () => _clicked = null);
+  }
+
   void _up(PointerUpEvent event) {
-    final pressed = _pressed;
-    if (pressed == null) return;
-    _pressed = null;
-    _repaint.tell();
-    final layout = _layout!;
-    if (pressed.isEmpty) {
-      if (layout.more?.contains(event.localPosition) ?? false) widget.onAllPiles?.call();
-    } else if (layout.at(event.localPosition) == pressed) {
-      if (_pileAt(pressed) case final pile?) widget.onPile(pile);
-    }
+    final key = _opening;
+    _opening = null;
+    if (key != null) widget.onOpen?.call(key);
   }
 
-  void _cancel(PointerCancelEvent event) {
-    _pressed = null;
-    _repaint.tell();
-  }
-
-  Offset _tapped = Offset.zero;
-
-  void _doubleTap() {
-    final layout = _layout!, key = layout.at(_tapped);
-    if (key != null && layout.indexOf(key) != null && !_onCheck(key, _tapped)) {
-      widget.onOpen?.call(key);
-    }
+  void _moved(PointerMoveEvent event) {
+    // A touch that scrolls the desk opens nothing.
+    if (event.localDelta.distance > 3) _opening = null;
   }
 
   // ── The keyboard ────────────────────────────────────────────────────────────────────────
@@ -477,7 +460,7 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
   /// Whether the keyboard moved last, which shows its ring.
   bool _keyboard = false;
 
-  /// Where an arrow key goes from the print or pile the keyboard is at.
+  /// Where an arrow key goes from the print the keyboard is at.
   String? stepped({int along = 0, int down = 0, bool page = false}) => _layout?.stepped(
       widget.focusKey, along: along, down: down, page: page ? _viewport.height * .8 : 0);
 
@@ -515,7 +498,7 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
   }
 
   void _zoom(double scale, Offset point) {
-    if (_turn != null || _layout == null) return;
+    if (_layout == null) return;
     final local = math.max(.01, scale / _reached);
     final passage = _passage;
     if (passage == null) {
@@ -591,6 +574,7 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
       if (own / growth < 1.6 && growth / own < 1.6 && (own > 1) == (growth > 1)) growth = own;
     }
     _jump(to, layout);
+    _turn = null;
     _passage = _Passage(from, offset, start, end, growth, next.points / from.size.points);
     widget.onSize!(next);
     _askSoon();
@@ -677,9 +661,8 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
     });
   }
 
-  // ── Opening and leaving a pile ──────────────────────────────────────────────────────────
+  // ── Fading over ─────────────────────────────────────────────────────────────────────────
 
-  static final _turnSpring = Spring(period: const Duration(milliseconds: 420));
   _Turn? _turn;
   late final _turning = AnimationController.unbounded(vsync: this, value: 1);
 
@@ -711,28 +694,15 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
     }
     if (_turn case final turn?) {
       final t = _turning.value.clamp(0.0, 1.0);
-      final pile = turn.pile == null
-          ? null
-          : (turn.opens ? turn.from : layout).placeOf(turn.pile!);
-      if (pile == null) {
-        _faded(canvas, view, 1 - t, () => _sheet(canvas, view, turn.from, turn.offset));
-        _faded(canvas, view, t, () => _sheet(canvas, view, layout, _offset));
-        return;
-      }
-      final stands =
-          DeskBrush.topOf(pile).shift(Offset(0, -(turn.opens ? turn.offset : _offset)));
-      Rect out(Rect place, double t) => Rect.lerp(stands, place, t)!;
-      if (turn.opens) {
-        _faded(canvas, view, 1 - 1.8 * t, () => _sheet(canvas, view, turn.from, turn.offset));
-        _faded(canvas, view, 2 * t - 1, () => _sheet(canvas, view, layout, _offset, prints: false));
-        _sheet(canvas, view, layout, _offset, rest: false, moved: (r) => out(r, t));
-      } else {
-        _faded(canvas, view, 1.8 * t, () => _sheet(canvas, view, layout, _offset));
-        _faded(canvas, view, 1 - 2 * t,
-            () => _sheet(canvas, view, turn.from, turn.offset, prints: false));
-        _faded(canvas, view, 4 * (1 - t),
-            () => _sheet(canvas, view, turn.from, turn.offset, rest: false, moved: (r) => out(r, 1 - t)));
-      }
+      _sheet(canvas, view, layout, _offset);
+      _faded(canvas, view, 1 - t, () {
+        canvas
+          ..save()
+          ..drawRect(view, Paint()..color = _brush.colors.surface)
+          ..translate(turn.over, 0);
+        _sheet(canvas, view.translate(-turn.over, 0), turn.from, turn.offset);
+        canvas.restore();
+      });
       return;
     }
     if (_giving.value != 1) {
@@ -778,49 +748,28 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
     canvas.restore();
   }
 
-  /// What `view` shows of a desk scrolled to `offset`: with `prints` its prints, and with `rest`
-  /// everything else. `moved` puts a print elsewhere than where it lies.
-  void _sheet(Canvas canvas, Rect view, DeskLayout layout, double offset,
-      {bool prints = true, bool rest = true, Rect Function(Rect place)? moved}) {
+  /// What `view` shows of a desk scrolled to `offset`.
+  void _sheet(Canvas canvas, Rect view, DeskLayout layout, double offset) {
     // Shadows and lifted prints reach a little past their places.
     final seen = view.inflate(30).shift(Offset(0, offset));
-    if (rest) {
-      canvas
-        ..save()
-        ..translate(0, -offset);
-      for (final (i, place) in layout.pilePlaces.indexed) {
-        if (!place.overlaps(seen)) continue;
-        final pile = layout.piles[i];
-        _brush.pile(canvas, place, pile, pile.cover == null ? null : _pictures[pile.cover!.key],
-            hover: ((_lifts[pile.key] ?? 0) / .3).clamp(0, 1),
-            pressed: _pressed == pile.key,
-            focused: _focused(pile.key));
-      }
-      if (layout.more case final place? when place.overlaps(seen)) {
-        _brush.more(canvas, place, layout.hidden, hover: _moreHovered ? 1 : 0);
-      }
-      if (layout.rule case final rule?) {
-        canvas.drawRect(rule, Paint()..color = _brush.colors.line);
-      }
-      for (final heading in layout.headings) {
-        if (heading.place.overlaps(seen)) _brush.heading(canvas, heading, far: layout.size.far);
-      }
-      canvas.restore();
+    canvas
+      ..save()
+      ..translate(0, -offset);
+    for (final heading in layout.headings) {
+      if (heading.place.overlaps(seen)) _brush.heading(canvas, heading, far: layout.size.far);
     }
-    if (!prints) return;
+    canvas.restore();
     final (first, end) = layout.between(seen.top, seen.bottom);
     final records = library.records, frames = library.editor.strip.frames;
     final lifted = <VoidCallback>[];
-    // One coming out of a pile lies over those after it.
-    for (var n = first; n < end; n++) {
-      final i = moved == null ? n : end - 1 - (n - first);
+    for (var i = first; i < end; i++) {
       final photo = layout.photos[i], key = photo.key;
       final lies = layout.prints[i].shift(Offset(0, -offset));
       final record = records[key], selected = widget.selected.contains(key);
       final lift = _lifts[key] ?? 0;
       void draw() => _brush.print(
             canvas,
-            moved == null ? lies : moved(lies),
+            lies,
             layout.size,
             _pictures[key],
             (
@@ -837,7 +786,7 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
             ),
             name: photo.name,
           );
-      lift > 0 && moved == null ? lifted.add(draw) : draw();
+      lift > 0 ? lifted.add(draw) : draw();
     }
     for (final draw in lifted) {
       draw();
@@ -865,10 +814,6 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
         );
     final (first, end) = layout.between(_offset, _offset + size.height);
     return [
-      for (final (i, pile) in layout.piles.indexed)
-        if (layout.pilePlaces[i].bottom > _offset && layout.pilePlaces[i].top < _offset + size.height)
-          node(pile.key, layout.pilePlaces[i], '${pile.name}, ${pile.note ?? photoCount(pile.count)}',
-              () => widget.onPile(pile)),
       for (var i = first; i < end; i++)
         node(layout.photos[i].key, layout.prints[i], layout.photos[i].name,
             () => widget.onPress?.call(layout.photos[i].key, range: false, toggle: true),
@@ -923,19 +868,13 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
                 key: _content,
                 behavior: HitTestBehavior.opaque,
                 onPointerDown: _down,
+                onPointerMove: _moved,
                 onPointerUp: _up,
-                onPointerCancel: _cancel,
+                onPointerCancel: (_) => _opening = null,
                 onPointerSignal: _signal,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  excludeFromSemantics: true,
-                  supportedDevices: pressDevices,
-                  onDoubleTapDown: (details) => _tapped = details.localPosition,
-                  onDoubleTap: widget.onOpen == null ? null : _doubleTap,
-                  child: SizedBox(
-                      width: double.infinity,
-                      height: math.max(layout.height, constraints.maxHeight)),
-                ),
+                child: SizedBox(
+                    width: double.infinity,
+                    height: math.max(layout.height, constraints.maxHeight)),
               ),
             ),
           ),

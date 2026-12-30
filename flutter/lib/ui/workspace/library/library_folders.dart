@@ -1,6 +1,7 @@
-// The library's folders: All Photos, each folder with its count or its state, and its subfolders
-// under a disclosure; a folder of scanned negatives has a strip of film for its icon. A folder's
-// menu rescans it, opens it as negatives or photos, resets all edits in it, or removes it from
+// The library's folders at the left: its places (All Photos, or on the desk the photos and the
+// negatives), each folder with its count or its state, and its subfolders under a disclosure. A
+// folder is told by an icon, a strip of film for one of scanned negatives, or on the desk by its
+// newest print. A folder's menu rescans it, opens it as negatives or photos, resets all edits in it, or removes it from
 // the library.
 import 'dart:math' as math;
 
@@ -13,23 +14,46 @@ import '../../../model/editor.dart';
 import '../../../model/library_model.dart';
 import '../../kit/kit.dart';
 import '../../theme/theme.dart';
+import 'desk_pictures.dart';
+import 'desk_print.dart';
 import 'library_dialogs.dart' show showMenuAt;
 
-/// What the library shows: all photos, a folder, or one of its subfolders.
+/// What the library shows: one of its places, a folder, or one of its subfolders.
 typedef LibraryScope = ({String folderId, String path});
 
-const allFolders = 'all';
+/// The places' ids: every photo, and every scanned negative.
+const allFolders = 'all', allNegatives = 'negatives';
 
-/// The hover tint over the folders' rows.
-Color _hover(Palette palette) =>
-    palette.dark ? const Color(0x0AFFFFFF) : const Color(0x0A000000);
+/// A row above the folders.
+typedef LibraryPlace = ({String id, String icon, String name, int count});
+
+/// What the rows are drawn with, in the editor's panel or on the desk.
+class _RowStyle {
+  _RowStyle.panel(Palette palette)
+      : onDesk = false,
+        height = 34,
+        ink = palette.text,
+        faint = palette.muted,
+        chosen = palette.selected,
+        hover = palette.dark ? const Color(0x0AFFFFFF) : const Color(0x0A000000);
+  _RowStyle.desk(DeskColors colors)
+      : onDesk = true,
+        height = 38,
+        ink = colors.ink,
+        faint = colors.faint,
+        chosen = colors.chosen,
+        hover = colors.hover;
+  final bool onDesk;
+  final double height;
+  final Color ink, faint, chosen, hover;
+}
 
 class LibraryFolders extends StatefulWidget {
   const LibraryFolders({
     super.key,
     required this.folders,
     required this.scope,
-    required this.total,
+    required this.places,
     required this.onSelect,
     required this.onAdd,
     required this.onRescan,
@@ -37,17 +61,21 @@ class LibraryFolders extends StatefulWidget {
     required this.onMarkNegative,
     required this.onResetEdits,
     this.headerTrailing,
+    this.desk,
   });
 
   final List<LibraryFolder> folders;
   final LibraryScope scope;
-  final int total;
+  final List<LibraryPlace> places;
   final ValueChanged<LibraryScope> onSelect;
   final void Function({required bool negative}) onAdd;
   final ValueChanged<LibraryFolder> onRescan, onRemove;
   final void Function(LibraryFolder folder, bool negative) onMarkNegative;
   final void Function(LibraryFolder folder, String path) onResetEdits;
   final Widget? headerTrailing;
+
+  /// The library whose desk this is beside; without it, it is one of the editor's panels.
+  final PhotoLibrary? desk;
 
   @override
   State<LibraryFolders> createState() => _LibraryFoldersState();
@@ -57,10 +85,13 @@ class _LibraryFoldersState extends State<LibraryFolders> {
   final _expanded = <String>{};
   final _scroll = ScrollController();
 
+  /// The folders' newest prints.
+  late final _covers = widget.desk == null ? null : DeskPictures(widget.desk!);
+
   static String _node(String folderId, String path) => '$folderId/$path';
 
   void _expandScope(LibraryScope scope) {
-    if (scope.folderId.isEmpty || scope.folderId == allFolders) return;
+    if (widget.places.any((p) => p.id == scope.folderId) || scope.folderId.isEmpty) return;
     _expanded.add(_node(scope.folderId, ''));
     if (scope.path.isEmpty) return;
     final parts = scope.path.split('/');
@@ -81,11 +112,12 @@ class _LibraryFoldersState extends State<LibraryFolders> {
   void didUpdateWidget(LibraryFolders old) {
     super.didUpdateWidget(old);
     // The chosen folder opens to show what is inside it.
-    _expandScope(widget.scope);
+    if (old.scope != widget.scope) _expandScope(widget.scope);
   }
 
   @override
   void dispose() {
+    _covers?.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -94,29 +126,53 @@ class _LibraryFoldersState extends State<LibraryFolders> {
 
   @override
   Widget build(BuildContext context) {
-    final palette = Palette.of(context);
-    final trees = [for (final f in widget.folders) folderTree(f.photos)];
-    final nested = trees.any((t) => t['']!.children.isNotEmpty);
+    final palette = Palette.of(context), onDesk = widget.desk != null;
+    final style = onDesk ? _RowStyle.desk(DeskColors.of(context)) : _RowStyle.panel(palette);
+    final nested = widget.folders.any((f) => LibraryTree.of(f.photos).nodes['']!.children.isNotEmpty);
     final scope = widget.scope;
+    final covers = <LibraryPhoto>[];
     final rows = <Widget>[
-      _FolderRow(
-        icon: 'library',
-        name: 'All Photos',
-        trailing: _Count(widget.total),
-        current: scope.folderId == allFolders,
-        nested: nested,
-        onTap: () => widget.onSelect((folderId: allFolders, path: '')),
-      ),
+      for (final place in widget.places)
+        _FolderRow(
+          style: style,
+          icon: place.icon,
+          name: place.name,
+          trailing: _Count(place.count, style),
+          current: scope.folderId == place.id,
+          nested: nested,
+          onTap: () => widget.onSelect((folderId: place.id, path: '')),
+        ),
+      if (onDesk)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 14, 0, 2),
+          child: Row(children: [
+            Expanded(
+              child: Text('Folders',
+                  style: editorText(context, weight: FontWeight.w700, color: style.faint)),
+            ),
+            _addButton(style.faint),
+          ]),
+        ),
     ];
-    for (final (index, folder) in widget.folders.indexed) {
-      final root = trees[index][''];
+    Widget? cover(LibraryFolder folder, String path) {
+      final photo = onDesk ? LibraryTree.of(folder.photos).newest[path] : null;
+      if (photo == null) return null;
+      covers.add(photo);
+      return DeskPrint(photo, _covers!, within: const Size(34, 28), border: 2);
+    }
+
+    for (final folder in widget.folders) {
+      final root = LibraryTree.of(folder.photos).nodes[''];
       final id = _node(folder.id, '');
       final open = _expanded.contains(id);
       rows.add(_FolderRow(
+        style: style,
         icon: folder.negative ? 'negatives' : 'folder',
+        cover: cover(folder, ''),
+        marked: onDesk && folder.negative,
         name: folder.name,
         tooltip: [stripPath(folder.path), if (folder.negative) 'scanned negatives'].join(' · '),
-        trailing: _FolderStatus(folder),
+        trailing: _FolderStatus(folder, style),
         current: scope.folderId == folder.id && scope.path.isEmpty,
         nested: nested,
         expanded: root!.children.isEmpty ? null : open,
@@ -137,12 +193,13 @@ class _LibraryFoldersState extends State<LibraryFolders> {
           MenuItem(label: 'Remove from Library…', onSelected: () => widget.onRemove(folder)),
         ],
       ));
-      if (open) _subfolders(rows, folder, root, 1, nested);
+      if (open) _subfolders(rows, folder, root, 1, nested, style, cover);
     }
+    _want(covers);
     return ColoredBox(
-      color: palette.panel,
+      color: onDesk ? DeskColors.of(context).side : palette.panel,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Container(
+        if (!onDesk) Container(
           height: 39,
           padding: const EdgeInsets.fromLTRB(16, 0, 8, 0),
           child: Row(children: [
@@ -150,19 +207,7 @@ class _LibraryFoldersState extends State<LibraryFolders> {
               child: Text('Library',
                   style: editorText(context, size: TextSizes.body, weight: FontWeight.w700)),
             ),
-            // A folder of scanned negatives is added as one.
-            Builder(
-              builder: (anchor) => QuietButton(
-                icon: 'addFolder',
-                tooltip: 'Add Folder',
-                opensMenu: true,
-                onPressed: () => showMenu(anchor, alignEnd: true, width: 210, [
-                  MenuItem(label: 'Add Folder…', onSelected: () => widget.onAdd(negative: false)),
-                  MenuItem(
-                      label: 'Add Negatives Folder…', onSelected: () => widget.onAdd(negative: true)),
-                ]),
-              ),
-            ),
+            _addButton(null),
             if (widget.headerTrailing != null) widget.headerTrailing!,
           ]),
         ),
@@ -171,7 +216,7 @@ class _LibraryFoldersState extends State<LibraryFolders> {
             controller: _scroll,
             child: ListView(
               controller: _scroll,
-              padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
+              padding: EdgeInsets.fromLTRB(8, onDesk ? 8 : 0, 8, 12),
               children: rows,
             ),
           ),
@@ -180,16 +225,41 @@ class _LibraryFoldersState extends State<LibraryFolders> {
     );
   }
 
+  /// A folder of scanned negatives is added as one.
+  Widget _addButton(Color? color) => Builder(
+        builder: (anchor) => QuietButton(
+          icon: widget.desk == null ? 'addFolder' : 'plus',
+          color: color,
+          tooltip: 'Add Folder',
+          opensMenu: true,
+          onPressed: () => showMenu(anchor, alignEnd: widget.desk == null, width: 210, [
+            MenuItem(label: 'Add Folder…', onSelected: () => widget.onAdd(negative: false)),
+            MenuItem(label: 'Add Negatives Folder…', onSelected: () => widget.onAdd(negative: true)),
+          ]),
+        ),
+      );
+
+  /// Asks for the covers once the rows are laid out.
+  void _want(List<LibraryPhoto> photos) {
+    if (_covers == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _covers.want([for (final photo in photos) (photo, DeskPictures.edges.first)]);
+    });
+  }
+
   /// A folder's open subfolders, depth first, as flat rows.
-  void _subfolders(List<Widget> rows, LibraryFolder folder, FolderNode node, int depth, bool nested) {
+  void _subfolders(List<Widget> rows, LibraryFolder folder, FolderNode node, int depth, bool nested,
+      _RowStyle style, Widget? Function(LibraryFolder folder, String path) cover) {
     for (final child in node.children) {
       final id = _node(folder.id, child.path);
       final open = _expanded.contains(id);
       rows.add(_FolderRow(
+        style: style,
         icon: folder.negative ? 'negatives' : 'folder',
+        cover: cover(folder, child.path),
         name: child.name,
         tooltip: '${folder.name}/${child.path}',
-        trailing: _Count(child.count),
+        trailing: _Count(child.count, style),
         current: widget.scope.folderId == folder.id && widget.scope.path == child.path,
         nested: nested,
         depth: depth,
@@ -203,13 +273,14 @@ class _LibraryFoldersState extends State<LibraryFolders> {
           ),
         ],
       ));
-      if (open) _subfolders(rows, folder, child, depth + 1, nested);
+      if (open) _subfolders(rows, folder, child, depth + 1, nested, style, cover);
     }
   }
 }
 
 class _FolderRow extends StatefulWidget {
   const _FolderRow({
+    required this.style,
     required this.icon,
     required this.name,
     required this.trailing,
@@ -221,8 +292,17 @@ class _FolderRow extends StatefulWidget {
     this.expanded,
     this.onToggle,
     this.menu,
+    this.cover,
+    this.marked = false,
   });
 
+  final _RowStyle style;
+
+  /// Its newest print, in place of the icon.
+  final Widget? cover;
+
+  /// Whether a small icon still says what kind of folder it is.
+  final bool marked;
   final String icon, name;
   final String? tooltip;
   final Widget trailing;
@@ -254,10 +334,10 @@ class _FolderRowState extends State<_FolderRow> {
 
   @override
   Widget build(BuildContext context) {
-    final palette = Palette.of(context);
+    final style = widget.style, onDesk = style.onDesk;
     final indent = widget.depth * 14.0;
     // With subfolders, every row leaves room for the disclosure so the icons line up.
-    final left = widget.nested ? 30 + indent : 10.0;
+    final left = widget.nested ? (onDesk ? 26 : 30) + indent : 10.0;
     final row = KeyTarget(
       onActivate: widget.onTap,
       label: widget.name,
@@ -275,23 +355,34 @@ class _FolderRowState extends State<_FolderRow> {
           },
           child: SpringColor(
         color: widget.current
-            ? palette.selected
+            ? style.chosen
             : _hovered
-                ? _hover(palette)
+                ? style.hover
                 : const Color(0x00000000),
         builder: (context, color, child) => Container(
-          height: 34,
+          height: style.height,
           padding: EdgeInsets.only(left: left, right: 10),
           decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(6)),
           child: child,
         ),
         child: Row(children: [
-          AppIcon(widget.icon, size: 18, color: palette.muted),
+          SizedBox(
+            width: onDesk ? 34 : 18,
+            child: Center(child: widget.cover ?? AppIcon(widget.icon, size: 18, color: style.faint)),
+          ),
           const SizedBox(width: 10),
           Expanded(
             child: Text(widget.name,
-                maxLines: 1, overflow: TextOverflow.ellipsis, style: editorText(context)),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: editorText(context,
+                    size: onDesk ? TextSizes.section : TextSizes.body, color: style.ink)),
           ),
+          if (widget.marked && widget.cover != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 6, right: 6),
+              child: AppIcon(widget.icon, size: 14, color: style.faint),
+            ),
           // The count gives way to the folder's menu on hover.
           SpringOpacity(
             opacity: _hovered && widget.menu != null ? 0 : 1,
@@ -309,8 +400,8 @@ class _FolderRowState extends State<_FolderRow> {
         widget.tooltip == null ? row : HoverTip(message: widget.tooltip, child: row),
         if (widget.expanded != null)
           Positioned(
-            left: 6 + indent,
-            top: 7,
+            left: (onDesk ? 3 : 6) + indent,
+            top: (style.height - 20) / 2,
             child: KeyTarget(
               onActivate: widget.onToggle,
               label: widget.expanded! ? 'Hide subfolders' : 'Show subfolders',
@@ -324,7 +415,7 @@ class _FolderRowState extends State<_FolderRow> {
                 child: SizedBox(
                   width: 20,
                   height: 20,
-                  child: Center(child: AppIcon('chevronRight', size: 16, color: palette.muted)),
+                  child: Center(child: AppIcon('chevronRight', size: 16, color: style.faint)),
                 ),
               ),
             ),
@@ -333,12 +424,13 @@ class _FolderRowState extends State<_FolderRow> {
         if (widget.menu != null && _hovered)
           Positioned(
             right: 4,
-            top: 7,
+            top: (style.height - 20) / 2,
             child: Builder(
               builder: (anchor) => QuietButton(
                 icon: 'more',
                 size: 20,
                 iconSize: 16,
+                color: style.faint,
                 tooltip: '${widget.name} options',
                 opensMenu: true,
                 onPressed: () => showMenu(anchor, alignEnd: true, width: 200, widget.menu!),
@@ -351,22 +443,23 @@ class _FolderRowState extends State<_FolderRow> {
 }
 
 class _Count extends StatelessWidget {
-  const _Count(this.count);
+  const _Count(this.count, this.style);
   final int count;
+  final _RowStyle style;
 
   @override
   Widget build(BuildContext context) => Text(formatCount(count),
-      style: editorText(context, size: TextSizes.label, color: Palette.of(context).muted));
+      style: editorText(context, size: TextSizes.label, color: style.faint));
 }
 
 /// A folder's count, with a spinner while it is read, or a warning when it cannot be.
 class _FolderStatus extends StatelessWidget {
-  const _FolderStatus(this.folder);
+  const _FolderStatus(this.folder, this.style);
   final LibraryFolder folder;
+  final _RowStyle style;
 
   @override
   Widget build(BuildContext context) {
-    final palette = Palette.of(context);
     if (folder.status == 'error') {
       return HoverTip(
         message: folder.error,
@@ -375,10 +468,10 @@ class _FolderStatus extends StatelessWidget {
     }
     return Row(mainAxisSize: MainAxisSize.min, children: [
       if (folder.status == 'scanning') ...[
-        Spinner(color: palette.muted),
+        Spinner(color: style.faint),
         const SizedBox(width: 6),
       ],
-      _Count(folder.photos.length),
+      _Count(folder.photos.length, style),
     ]);
   }
 }
