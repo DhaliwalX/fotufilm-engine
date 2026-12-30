@@ -12,12 +12,14 @@
 #include "FotufilmTrichromatic.h"
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cmath>
 #include <complex>
 #include <cstring>
-#include <thread>
 #include <vector>
+#if !defined(__wasi__) && !(defined(__wasm__) && !defined(__EMSCRIPTEN_PTHREADS__))
+#include <atomic>
+#include <thread>
+#endif
 
 namespace fotufilm::trichromatic {
 
@@ -66,10 +68,10 @@ constexpr double kPi = 3.14159265358979323846;
 using Complex = std::complex<float>;
 
 // Runs `body(i)` for i in [0, count) across the cores; in order on one thread where there are no
-// threads (the browser's module).
+// threads (single-threaded WebAssembly / WASI).
 template<typename Body>
 inline void parallel_for(int count, const Body &body) {
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+#if defined(__wasi__) || (defined(__wasm__) && !defined(__EMSCRIPTEN_PTHREADS__))
     for (int i = 0; i < count; ++i) body(i);
 #else
     const int workers = std::min(count, int(std::max(1u, std::thread::hardware_concurrency())));
