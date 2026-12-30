@@ -76,6 +76,11 @@ enum FilmRender {
         let negative: NegativeViewing?
         let report: Reporter?
         let shouldContinue: (() -> Bool)?
+        /// Asks for a large print's linear master as `Rendered.linearHDRFile`, in place of the array. A backend
+        /// may still answer with the array.
+        var prefersLinearHDRFile = false
+        /// False where only the linear master of an HDR print is read. A backend may still make the HLG picture.
+        var makesHLG = true
     }
 
     /// Only the apron-free image is publishable. Its viewport retains the virtual-frame origin
@@ -867,7 +872,8 @@ enum FilmRender {
     }
 
     /// Develops `source` under `state`, resampled so its long edge is
-    /// `longEdge` (nil keeps the source's own resolution).
+    /// `longEdge` (nil keeps the source's own resolution). `makesHLG` is false for an HDR export that is written
+    /// from the linear master (`Rendered.writeHDR(to:mimeType:)`), which has no use for the HLG picture.
     static func render(
         source: PhotoSource,
         state: EditState,
@@ -880,7 +886,9 @@ enum FilmRender {
         isFinal: Bool = true,
         negative: NegativeViewing? = nil,
         frame: PrintFrameConfiguration? = nil,
-        report: Reporter? = nil
+        makesHLG: Bool = true,
+        report: Reporter? = nil,
+        shouldContinue: (() -> Bool)? = nil
     ) -> Rendered? {
         // The develop reads the frame top-down in strips and the rasterise lays it down top-down
         // in bands, so the two need not take turns: the scene comes back as soon as its geometry
@@ -908,13 +916,19 @@ enum FilmRender {
                                                                       configuration: $0) != nil } == true)
         let print = developsPiece ? nil : develop(
             scene, state: state, hdr: hdr, dynamicRange: dynamicRange,
-            exact: exact, negative: negative, report: report
+            exact: exact, negative: negative,
+            // Only the writers read an unframed print's linear master, and they read a file as well. A frame is
+            // drawn on the array.
+            prefersLinearHDRFile: frame == nil, makesHLG: makesHLG || frame != nil,
+            report: report, shouldContinue: shouldContinue
         )?.image
+        guard shouldContinue?() != false else { return nil }
         var rendered: Rendered
         if let frame {
             guard let framed = framed(print, in: frame, scene: scanned ? nil : scene, state: state, hdr: hdr,
                                       dynamicRange: dynamicRange, exact: exact,
-                                      negative: negative) else { return nil }
+                                      negative: negative,
+                                      shouldContinue: shouldContinue) else { return nil }
             rendered = framed.rendered
             rendered.photoRect = framed.layout.imageRect
         } else {
@@ -938,6 +952,8 @@ enum FilmRender {
         stock stockOverride: FilmStock? = nil,
         negative: NegativeViewing? = nil,
         bypassBackend: Bool = false,
+        prefersLinearHDRFile: Bool = false,
+        makesHLG: Bool = true,
         report: Reporter? = nil,
         shouldContinue: (() -> Bool)? = nil
     ) -> DevelopmentOutput? {
@@ -955,7 +971,8 @@ enum FilmRender {
                 detailMeasurements: printsScan(scene, state: state) ? nil : detailMeasurements,
                 collectHistogram: collectHistogram,
                 hdr: hdr, dynamicRange: dynamicRange, exact: exact, stock: stockOverride,
-                negative: negative, report: report, shouldContinue: shouldContinue)
+                negative: negative, report: report, shouldContinue: shouldContinue,
+                prefersLinearHDRFile: prefersLinearHDRFile, makesHLG: makesHLG)
             do {
                 let output = try backend.develop(request)
                 return shouldContinue?() == false ? nil : output
@@ -2180,7 +2197,7 @@ struct Rendered {
     /// 16-bit PNG cICP PQ/HLG, AVIF, 16f/32f OpenEXR, 32-bit Float TIFF) and 384-bin HDR histogram.
     var linearHDR: [Float]? = nil
 
-    /// The same master in a file, in place of the array: see `moveLinearHDRToFile`.
+    /// The same master in a file, in place of the array: see `prefersLinearHDRFile` and `moveLinearHDRToFile`.
     var linearHDRFile: MappedBuffer? = nil
 
     /// The negative's own record — camera, lens, exposure, place — carried
@@ -2261,14 +2278,20 @@ struct Rendered {
 
     /// Lets go of the HLG picture where the linear master is there to write from: 8 bytes a pixel for nothing.
     mutating func keepOnlyLinearHDR() {
-        if linearHDR != nil { hdrImage = nil }
+        if linearHDR != nil || linearHDRFile != nil { hdrImage = nil }
+    }
+
+    /// An empty file for the linear master of `pixels` pixels; nil for one small enough to stay in memory, and
+    /// where no file can be had.
+    static func linearFile(pixels: Int) -> MappedBuffer? {
+        guard pixels * 16 >= 128 << 20 else { return nil }
+        return MappedBuffer(byteCount: pixels * 16, storage: .boundedMemory(upTo: 0))
     }
 
     /// Moves a large linear master out of memory for the time a file takes to write. It is 16 bytes a pixel, held
     /// beside all that Core Image needs for the encode. Without the disk space for it, it stays where it is.
     mutating func moveLinearHDRToFile() {
-        guard let linear = linearHDR, linear.count * 4 >= 128 << 20,
-              let file = MappedBuffer(byteCount: linear.count * 4, storage: .boundedMemory(upTo: 0)) else { return }
+        guard let linear = linearHDR, let file = Self.linearFile(pixels: linear.count / 4) else { return }
         let stored = linear.withUnsafeBytes { source -> Bool in
             // A piece at a time, each let go of as it is written.
             let piece = 32 << 20
