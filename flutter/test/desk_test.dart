@@ -1,5 +1,7 @@
 // The library's desk: the rows, months and piles its prints lie in, how it is zoomed and opened,
 // and settings pasted onto its photos.
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -9,6 +11,7 @@ import 'package:fotufilm_flutter/model/catalogue.dart';
 import 'package:fotufilm_flutter/model/desk.dart';
 import 'package:fotufilm_flutter/model/edit.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
+import 'package:fotufilm_flutter/model/host_thumbnails.dart';
 import 'package:fotufilm_flutter/model/library_model.dart';
 import 'package:fotufilm_flutter/model/photo_shapes.dart';
 import 'package:fotufilm_flutter/ui/kit/icons.dart';
@@ -42,6 +45,25 @@ class _Engine implements EngineConnection {
   bool get opensPaths => true;
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// An engine whose thumbnails come when they are let go.
+class _Thumbnails extends _Engine {
+  final drawing = <(String, int, Completer<EngineReply>)>[];
+
+  @override
+  Future<EngineReply> callAside(String method, Map<String, dynamic> params) {
+    final done = Completer<EngineReply>();
+    drawing.add((params['path'] as String, params['maxEdge'] as int, done));
+    return done.future;
+  }
+
+  List<(String, int)> get now => [for (final (path, edge, _) in drawing) (path, edge)];
+
+  void finish(int i) => drawing.removeAt(i).$3.complete(EngineReply(<String, dynamic>{
+        'width': 3, 'height': 2, //
+        'payloads': {'thumbnail': [0, 24]},
+      }, Uint8List(24)));
 }
 
 int _on(int year, int month, int day) => DateTime(year, month, day, 12).millisecondsSinceEpoch;
@@ -191,6 +213,37 @@ void main() {
     shapes.forgetFolder('g');
     expect(PhotoShapes(settings).of('g/b.jpg'), isNull);
     expect(PhotoShapes(settings).of('f/a.jpg'), isNotNull);
+  });
+
+  testWidgets('the cameras’ own small pictures are drawn first, and scans and movies hold none up',
+      (tester) async {
+    await tester.runAsync(() async {
+      final engine = _Thumbnails(), thumbnails = HostThumbnails(() => engine);
+      Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 20));
+      void ask(String path, int edge) => thumbnails.request(path, maxEdge: edge);
+      for (var i = 0; i < 8; i++) {
+        ask('/f/$i.tif', 128);
+      }
+      await settle();
+      expect(engine.now, [for (var i = 7; i > 3; i--) ('/f/$i.tif', 128)]);
+      ask('/f/a.nef', 640);
+      ask('/f/a.nef', 128);
+      ask('/f/b.jpg', 128);
+      ask('/f/c.nef', 128);
+      await settle();
+      expect(engine.now.skip(4), [('/f/c.nef', 128), ('/f/b.jpg', 128)]);
+      // Asked for again, one waiting goes first; one being drawn is not drawn twice.
+      thumbnails.hurry('/f/0.tif', 128);
+      ask('/f/c.nef', 128);
+      engine.finish(5);
+      await settle();
+      expect(engine.now.last, ('/f/a.nef', 128));
+      expect(engine.now.where((d) => d.$1 == '/f/c.nef'), hasLength(1));
+      engine.finish(0);
+      await settle();
+      expect(engine.now, contains(('/f/0.tif', 128)));
+      expect(engine.now, isNot(contains(('/f/a.nef', 640))));
+    });
   });
 
   group('the library', () {

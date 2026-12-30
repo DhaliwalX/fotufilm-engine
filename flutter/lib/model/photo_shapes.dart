@@ -1,5 +1,7 @@
 // The shapes of the library's photos, width over height, learnt from their pictures and kept on
 // this device, so the desk lays its prints out before their files are read again.
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import 'settings.dart';
@@ -15,6 +17,7 @@ class PhotoShapes extends ChangeNotifier {
       if (key is String && value is num) key: value.toInt(),
   };
   bool _unkept = false;
+  Timer? _keeping;
 
   double? of(String key) {
     final shape = _shapes[key];
@@ -29,6 +32,9 @@ class PhotoShapes extends ChangeNotifier {
     if (known != null && (shape - known).abs() <= known * .012) return;
     _shapes[key] = shape;
     _unkept = true;
+    // Kept once no more come, so that they are there next time however the app is left.
+    _keeping?.cancel();
+    _keeping = Timer(const Duration(seconds: 3), keep);
     notifyListeners();
   }
 
@@ -40,6 +46,7 @@ class PhotoShapes extends ChangeNotifier {
 
   /// Writes what was learnt since the last time.
   void keep() {
+    _keeping?.cancel();
     if (!_unkept) return;
     _unkept = false;
     _settings.set(_key, _shapes);

@@ -10,6 +10,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import '../engine/engine.dart';
+import 'library_model.dart' show libraryMediaKind;
 
 class HostThumbnails {
   HostThumbnails(this._engine);
@@ -29,12 +30,30 @@ class HostThumbnails {
     if (image != null) _bytes -= _bytesOf(image);
   }
   final Set<String> _none = {};
-  final List<_Job> _queue = [];
+
+  /// The jobs waiting, the last asked for at the end, those that take a moment apart from the rest.
+  /// One asked for again is put there once more, and its earlier place, whose turn has gone by, is
+  /// passed over.
+  final List<(_Job, int)> _quick = [], _slow = [];
   final Map<String, _Job> _waiting = {};
 
-  /// Thumbnails drawn at once: enough to keep every thumbnail isolate busy.
-  static const parallel = 6;
-  int _running = 0;
+  /// The jobs being drawn now.
+  final Map<String, _Job> _drawing = {};
+
+  /// Thumbnails drawn at once: enough to keep every thumbnail isolate busy, with some always left
+  /// for the quick ones, so that a scan or a movie holds none of them up.
+  static const parallel = 6, _slowAtOnce = 4;
+  int _running = 0, _slowRunning = 0;
+
+  /// The longest edge of the small picture a camera leaves in a RAW or a JPEG, which is read in a
+  /// moment.
+  static const smallEdge = 160;
+
+  /// Whether `path` has one.
+  static bool hasSmall(String path) {
+    final kind = libraryMediaKind(path);
+    return kind == 'raw' || (kind != null && RegExp(r'\.jpe?g$', caseSensitive: false).hasMatch(path));
+  }
 
   /// What a file's picture is kept under: its path, size and date, so a replaced file is drawn
   /// again.
@@ -65,15 +84,20 @@ class HostThumbnails {
     if (job != null) {
       job.wanted.add(wanted ?? () => true);
       // Asked again: it is on screen now, so it goes first.
-      _queue
-        ..remove(job)
-        ..add(job);
+      _enqueue(job);
       return job.done.future;
     }
+    if (_drawing[key] case final job?) return job.done.future;
     final next = _waiting[key] = _Job(key, path, maxEdge, time, wanted ?? () => true);
-    _queue.add(next);
-    _pump();
+    _enqueue(next);
+    _pumpSoon();
     return next.done.future;
+  }
+
+  /// A picture asked for before is on screen now, so it goes first.
+  void hurry(String path, int maxEdge, [Object? stamp]) {
+    final job = _waiting[keyOf(path, maxEdge, stamp)];
+    if (job != null) _enqueue(job);
   }
 
   /// Forgets a file's pictures (renamed or trashed).
@@ -83,16 +107,42 @@ class HostThumbnails {
     _none.removeWhere((key) => key.startsWith(prefix));
   }
 
+  void _enqueue(_Job job) {
+    final queue = job.quick ? _quick : _slow;
+    queue.add((job, ++job.turn));
+    if (queue.length > 256 && queue.length > _waiting.length * 4) {
+      queue.removeWhere((entry) => entry.$2 != entry.$1.turn);
+    }
+  }
+
+  bool _pumping = false;
+
+  /// Starts what there is room for, once everything asked for together is waiting.
+  void _pumpSoon() {
+    if (_pumping) return;
+    _pumping = true;
+    scheduleMicrotask(() {
+      _pumping = false;
+      _pump();
+    });
+  }
+
   void _pump() {
-    while (_running < parallel && _queue.isNotEmpty) {
-      final job = _queue.removeLast();
+    while (_running < parallel) {
+      final queue = _quick.isNotEmpty ? _quick : _slow;
+      if (queue.isEmpty || (identical(queue, _slow) && _slowRunning >= _slowAtOnce)) return;
+      final (job, turn) = queue.removeLast();
+      if (turn != job.turn) continue;
       _waiting.remove(job.key);
       if (!job.wanted.any((wanted) => wanted())) {
         job.done.complete(null);
         continue;
       }
       _running++;
+      if (!job.quick) _slowRunning++;
+      _drawing[job.key] = job;
       _draw(job).then((image) {
+        _drawing.remove(job.key);
         if (image == null) {
           _none.add(job.key);
         } else {
@@ -106,6 +156,7 @@ class HostThumbnails {
         job.done.complete(image);
       }).whenComplete(() {
         _running--;
+        if (!job.quick) _slowRunning--;
         _pump();
       });
     }
@@ -151,5 +202,7 @@ class _Job {
   final int maxEdge;
   final double? time;
   final List<bool Function()> wanted;
+  int turn = 0;
+  late final bool quick = maxEdge <= HostThumbnails.smallEdge && HostThumbnails.hasSmall(path);
   final done = Completer<ui.Image?>();
 }

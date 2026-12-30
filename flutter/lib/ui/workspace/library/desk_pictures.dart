@@ -1,12 +1,15 @@
 // The pictures of the prints on show: the engine's picture of each file, as large as the prints
 // lie, and a negative as it prints once its scan was read small (strip_frames.dart). A few sizes
-// are asked for, so that zooming the desk by one step finds most of them drawn.
+// are asked for, so that zooming the desk by one step finds most of them drawn. The least is the
+// small picture a camera leaves in its files, read in a moment, which stands in for a larger one
+// until that is drawn.
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 
 import '../../../model/editor.dart';
+import '../../../model/host_thumbnails.dart';
 import '../../../model/library_model.dart';
 import '../../../model/strip_frames.dart';
 
@@ -37,13 +40,16 @@ class DeskPictures extends ChangeNotifier {
   final _held = <String, DeskPicture>{};
   Map<String, (LibraryPhoto, int)> _wanted = {};
 
+  /// What was asked for and has not come yet, by photo and edge.
+  final _asked = <(String, int)>{};
+
   /// Small copies of negatives as they print, and the edit each was printed from, for the sizes
   /// that show hundreds at once.
   final _small = <String, (ui.Image, Json)>{};
-  static const _smallKept = 3000;
+  static const _smallKept = 3000, _smallEdge = 192;
 
-  /// The picture edges asked for.
-  static const edges = [192, 480, PhotoLibrary.thumbnailEdge, 1024];
+  /// The picture edges asked for: the first is within a camera's own small picture.
+  static const edges = [128, 192, 480, PhotoLibrary.thumbnailEdge, 1024];
 
   /// The least of them for a print `pixels` long.
   static int edgeFor(double pixels) =>
@@ -72,10 +78,13 @@ class DeskPictures extends ChangeNotifier {
     }
     _held.removeWhere((key, _) => !_wanted.containsKey(key));
     _frames.shownPictures =
-        _wanted.values.where((p) => p.$1.negative && p.$2 > edges.first).length;
+        _wanted.values.where((p) => p.$1.negative && p.$2 > _smallEdge).length;
     // The newest request is drawn first.
     for (final (photo, edge) in _wanted.values.toList().reversed) {
       _ask(photo, edge);
+      if (edge > edges.first && _held[photo.key]?.image == null && HostThumbnails.hasSmall(photo.name)) {
+        _request(photo, edges.first);
+      }
     }
   }
 
@@ -104,17 +113,28 @@ class DeskPictures extends ChangeNotifier {
       }
       if (held.image != null && held.edge >= edge) return;
     }
-    held.none = thumbnails.failed(photo.file, edge, stamp);
-    if (held.none) return;
-    thumbnails
-        .request(photo.file, maxEdge: edge, stamp: stamp, wanted: () => library.open && _wanted[photo.key]?.$2 == edge)
-        .then((image) {
-      final now = _held[photo.key];
-      if (now == null || _wanted[photo.key]?.$1.file != photo.file) return;
-      if (image == null) {
-        now.none = now.image == null && thumbnails.failed(photo.file, edge, stamp);
-      } else if (!now.positive && (now.image == null || now.edge < edge)) {
+    held.none = held.image == null && thumbnails.failed(photo.file, edge, stamp);
+    if (!thumbnails.failed(photo.file, edge, stamp)) _request(photo, edge);
+  }
+
+  /// Draws the file at `edge`, which is what is wanted of it or less, to stand in meanwhile.
+  void _request(LibraryPhoto photo, int edge) {
+    final stamp = _stamp(photo), thumbnails = library.thumbnails;
+    if (!_asked.add((photo.key, edge))) return thumbnails.hurry(photo.file, edge, stamp);
+    bool wanted() {
+      final now = _wanted[photo.key]?.$2;
+      return library.open && now != null && (now == edge || (edge < now && _held[photo.key]?.image == null));
+    }
+
+    thumbnails.request(photo.file, maxEdge: edge, stamp: stamp, wanted: wanted).then((image) {
+      _asked.remove((photo.key, edge));
+      final now = _held[photo.key], asked = _wanted[photo.key];
+      if (now == null || asked?.$1.file != photo.file) return;
+      if (image != null) {
+        if (now.positive || (now.image != null && now.edge >= edge)) return;
         _take(photo, now, image, edge, fresh: now.image == null);
+      } else if (now.image == null && asked!.$2 == edge) {
+        now.none = thumbnails.failed(photo.file, edge, stamp);
       }
       notifyListeners();
     });
@@ -138,7 +158,7 @@ class DeskPictures extends ChangeNotifier {
   /// it opens with. Answers whether that is the picture held.
   bool _print(LibraryPhoto photo, DeskPicture held, int edge) {
     final file = photo.file, edit = _frames.editOf(file);
-    if (edge <= edges.first && edit != null) {
+    if (edge <= _smallEdge && edit != null) {
       if (_small[file] case (final image, final from) when identical(from, edit)) {
         if (!identical(held.image, image)) {
           _take(photo, held, image, edge, fresh: false, positive: true);
@@ -156,7 +176,7 @@ class DeskPictures extends ChangeNotifier {
   }
 
   void _keepSmall(String file, ui.Image image, Json edit) {
-    final scale = math.min(1.0, edges.first / math.max(image.width, image.height));
+    final scale = math.min(1.0, _smallEdge / math.max(image.width, image.height));
     final width = math.max(1, (image.width * scale).round()),
         height = math.max(1, (image.height * scale).round());
     final recorder = ui.PictureRecorder();

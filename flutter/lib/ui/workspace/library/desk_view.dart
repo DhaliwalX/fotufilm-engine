@@ -305,6 +305,18 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
     _pictured();
   }
 
+  /// How many of the prints in view have a picture, or are known to have none, and how many there
+  /// are.
+  (int, int) get filled {
+    final (first, end) = layout.between(_offset, _offset + _viewport.height);
+    var there = 0;
+    for (var i = first; i < end; i++) {
+      final picture = _pictures[layout.photos[i].key];
+      if (picture != null && (picture.image != null || picture.none)) there++;
+    }
+    return (there, end - first);
+  }
+
   void _pictured() {
     _repaint.tell();
     if (_pictures.arriving.isNotEmpty) _settle();

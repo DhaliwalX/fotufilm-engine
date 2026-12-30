@@ -16,6 +16,8 @@
 //   {"pinch": [x, y, 0.2], "ms": 900}  a trackpad's pinch at a point of the window, to a fifth
 //   {"shots": ["name", 6, 60]}        the window's pixels six times, 60 ms apart, to name-0.png and
 //                                     on, the next commands running meanwhile
+//   {"deskFilled": 30}                waits up to 30 s until every print in view on the library's desk
+//                                     has its picture, and logs how many had after each while
 //   {"timings": true}                 notes every frame until {"timings": false}, which logs them
 //
 // Logs the refreshes between frames (how many were missed), the time Flutter took to build and
@@ -33,6 +35,7 @@ import 'package:flutter/widgets.dart';
 
 import '../model/editor.dart';
 import '../model/panel_controls.dart';
+import '../ui/workspace/library/desk_view.dart' show DeskViewState;
 import '../ui/workspace/picture.dart' show EnginePicture, PresentedLayer;
 import '../ui/workspace/viewer.dart' show PhotoCanvas;
 
@@ -67,8 +70,36 @@ Future<void> runFramesCommand(
   if (c['shots'] case [final String name, final int count, final int every]) {
     unawaited(_shots(name, count, every, boundary));
   }
+  if (c['deskFilled'] case final num seconds) await _deskFilled(seconds, boundary, log);
   if (c['timings'] case final bool on) _time(on, log);
   if (c['framesAll'] case final num ms) await _framesAll(ms.toInt(), editor, log);
+}
+
+Future<void> _deskFilled(num seconds, GlobalKey boundary, void Function(String) log) async {
+  DeskViewState? desk;
+  void visit(Element e) {
+    if (desk != null) return;
+    if (e case StatefulElement(state: final DeskViewState state)) {
+      desk = state;
+    } else {
+      e.visitChildren(visit);
+    }
+  }
+
+  boundary.currentContext!.visitChildElements(visit);
+  if (desk == null) return log('no desk');
+  final clock = Stopwatch()..start(), seen = <String>[];
+  var next = 0;
+  while (clock.elapsedMilliseconds < seconds * 1000) {
+    final (there, all) = desk!.filled;
+    if (there == all || clock.elapsedMilliseconds >= next) {
+      seen.add('$there/$all at ${clock.elapsedMilliseconds}ms');
+      next = next == 0 ? 250 : next * 2;
+    }
+    if (all > 0 && there == all) break;
+    await Future<void>.delayed(const Duration(milliseconds: 16));
+  }
+  log('desk ${seen.join(', ')}');
 }
 
 Future<void> _pinch(Offset at, double scale, int ms) async {
