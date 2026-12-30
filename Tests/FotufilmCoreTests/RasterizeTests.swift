@@ -2,6 +2,7 @@
 import XCTest
 import CoreImage
 import CoreGraphics
+@testable import FotufilmCore
 @testable import FotufilmImaging
 
 final class RasterizeTests: XCTestCase {
@@ -28,6 +29,33 @@ final class RasterizeTests: XCTestCase {
             bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         return CIImage(cgImage: context.makeImage()!)
+    }
+
+    /// A decoder's own half floats reach the film as Core Image would bring them.
+    func testHalfFloatsMatchCoreImage() throws {
+        let width = 97, height = 133
+        var generator = SplitMix64(seed: 5)
+        let halves = (0..<width * height * 4).map { index in
+            index % 4 == 3 ? Float16(1) : Float16.random(in: -0.1...40, using: &generator)
+        }
+        let data = halves.withUnsafeBytes { Data($0) }
+        let gain: Float = 1.7
+        let image = CIImage(bitmapData: data, bytesPerRow: width * 8,
+                            size: CGSize(width: width, height: height), format: .RGBAh, colorSpace: space)
+            .applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: log2(gain)])
+        for part in [(x: 0, y: 0, width: width, height: height), (x: 13, y: 40, width: 50, height: 61)] {
+            let cropped = image.cropped(to: CGRect(x: part.x, y: height - part.y - part.height,
+                                                   width: part.width, height: part.height))
+            let expected = try XCTUnwrap(ImageResampling.rasterizeLinearFloat(
+                cropped, width: part.width, height: part.height, context: context, colorSpace: space))
+            var made = [Float](repeating: 0, count: expected.count)
+            ImageResampling.rasterizeHalfFloat(
+                data, rowLength: width, part: part, gain: gain, pixelsPerBand: 3500
+            ) { band, offset, count in
+                made.withUnsafeMutableBytes { $0.baseAddress!.advanced(by: offset).copyMemory(from: band, byteCount: count) }
+            }
+            for (a, b) in zip(made, expected) { XCTAssertEqual(a, b, accuracy: 1e-3 * max(1, abs(b))) }
+        }
     }
 
     func testBandedMatchesSingleCall() throws {

@@ -537,6 +537,7 @@ enum FilmRender {
         // A scanned negative's scan stands in for the decode: cleaned and evened as its edit asks,
         // then framed like any photograph.
         let document = source.scanDocument
+        var plainPixels: PhotoSource.PlainPixels?
         guard var decoded = time(.decode, source.detail, { () -> CIImage? in
             if let document {
                 guard let scan = document.source(state) else { return nil }
@@ -546,7 +547,7 @@ enum FilmRender {
             // A file shot darker than most is raised by more than most, whatever the edit does.
             let isRaisedFar = state.cleansBrightened && state.raisesToCameraBrightness
                 && Double(measuredEV - RawDecode.typicalCameraBrightnessEV) >= EditState.brightNoiseStops
-            return source.decoded(longEdge: decodeLongEdge, neutralKelvin: fixedCaptureIlluminant,
+            let picture = source.picture(longEdge: decodeLongEdge, neutralKelvin: fixedCaptureIlluminant,
                                   upright: upright,
                                   decodeMode: .expandedHDR,
                                   correctingLens: lens.supersedesDecoder || !state.rawCorrections
@@ -556,6 +557,8 @@ enum FilmRender {
                                   isBrightened: state.brightensNoise || isRaisedFar,
                                   isFinal: isFinal || longEdge == nil || requestedViewport != nil,
                                   rawExposureEV: state.raisesToCameraBrightness ? measuredEV : 0)
+            plainPixels = picture?.pixels
+            return picture?.image
         }) else { return nil }
         // What the scan's framing reads as, measured on the whole framing so a viewport, a strip
         // tile and the export all print alike; and in Normal, the plain positive laid down.
@@ -657,6 +660,13 @@ enum FilmRender {
         let extent = placed.extent.integral
         let width = Int(extent.width), height = Int(extent.height)
         guard width > 0, height > 0 else { return nil }
+        // The decoder's own pixels will do where nothing but a crop comes between them and the film.
+        let direct = plainPixels.flatMap { pixels -> (PhotoSource.PlainPixels, CGRect)? in
+            guard longEdge == nil, requestedViewport == nil, lens.stack.isIdentity,
+                  let part = plainCrop(of: decoded.extent.size, state: state),
+                  Int(part.width) == width, Int(part.height) == height else { return nil }
+            return (pixels, part)
+        }
 
         // Core Image develops a RAW with a matrix it already fits to the shot's light, so the
         // samples stand as decoded. A measured camera states that matrix beside its sensitivities,
@@ -706,6 +716,16 @@ enum FilmRender {
         let pixels = buffer
         func rasterize(_ finished: ((_ rows: Int) -> Void)? = nil) {
             func draw() {
+                if let (plain, part) = direct {
+                    ImageResampling.rasterizeHalfFloat(
+                        plain.data, rowLength: Int(decoded.extent.width),
+                        part: (Int(part.minX), Int(part.minY), width, height), gain: plain.gain,
+                        sink: { band, byteOffset, byteCount in
+                            rasterizeBand(band, byteOffset: byteOffset, byteCount: byteCount)
+                            finished?((byteOffset + byteCount) / rowBytes)
+                        })
+                    return
+                }
                 ImageResampling.rasterizeLinearFloat(
                     placed, into: pixels.baseAddress,
                     width: width, height: height,
@@ -1704,19 +1724,33 @@ enum FilmRender {
             working = corners.applying(to: working)
         }
 
-        if let crop = state.crop {
-            let extent = working.extent
-            let rect = CGRect(
-                x: extent.minX + crop.minX * extent.width,
-                y: extent.minY + crop.minY * extent.height,
-                width: crop.width * extent.width,
-                height: crop.height * extent.height
-            ).integral.intersection(extent)
-            if rect.width >= 8, rect.height >= 8 {
-                working = atOrigin(working.cropped(to: rect))
-            }
+        if let rect = cropped(working.extent, state: state) {
+            working = atOrigin(working.cropped(to: rect))
         }
         return working
+    }
+
+    /// The part of `extent` that the edit's crop keeps; nil for all of it.
+    private static func cropped(_ extent: CGRect, state: EditState) -> CGRect? {
+        guard let crop = state.crop else { return nil }
+        let rect = CGRect(
+            x: extent.minX + crop.minX * extent.width,
+            y: extent.minY + crop.minY * extent.height,
+            width: crop.width * extent.width,
+            height: crop.height * extent.height
+        ).integral.intersection(extent)
+        return rect.width >= 8 && rect.height >= 8 ? rect : nil
+    }
+
+    /// The pixels that an edit keeps of a picture of `size`, from the top left, where its geometry
+    /// is no more than a crop; nil for any other.
+    private static func plainCrop(of size: CGSize, state: EditState) -> CGRect? {
+        guard state.rotation % 4 == 0, !state.flipH, abs(state.straighten) <= 0.001,
+              abs(state.perspectiveV) <= 0.001, abs(state.perspectiveH) <= 0.001,
+              state.cornerCrop == nil else { return nil }
+        let whole = CGRect(origin: .zero, size: size)
+        guard let kept = cropped(whole, state: state) else { return whole }
+        return CGRect(x: kept.minX, y: size.height - kept.maxY, width: kept.width, height: kept.height)
     }
 
     private static func resample(_ image: CIImage, longEdge: Int?) -> CIImage {
@@ -1901,7 +1935,7 @@ struct PhotoSource: @unchecked Sendable {
     private final class Developed: @unchecked Sendable {
         private let lock = NSLock()
         private var developments: [(correctsLens: Bool?, value: RawDecode.Development?)] = []
-        private var pictures: [(development: RawDecode.Development, image: CIImage?, isClean: Bool)] = []
+        private var pictures: [(development: RawDecode.Development, made: RawDecode.Picture?)] = []
         private var matrix: [Float]?
         private var rebuiltHighlights = true
         private let noteLock = NSLock()
@@ -1923,7 +1957,7 @@ struct PhotoSource: @unchecked Sendable {
         /// `rebuildsHighlights` is nil either will do, and it is as in the last picture.
         func image(_ data: Data, hint: String?, longEdge: Int?, correctsLens: Bool?,
                    rebuildsHighlights: Bool?, noiseRemoval: Float, isBrightened: Bool,
-                   isFinal: Bool) -> CIImage? {
+                   isFinal: Bool) -> RawDecode.Picture? {
             guard let developer = RawDecode.developer else { return nil }
             lock.lock()
             defer { lock.unlock() }
@@ -1952,19 +1986,19 @@ struct PhotoSource: @unchecked Sendable {
             // Nobody sees less than half a percent, and one picture is made sooner than two.
             guard steps.share > 0.005, steps.share < 0.995 else {
                 takeOut(steps.share < 0.5 ? steps.from : steps.to)
-                return picture(data, wanted, developer, beside: nil).image
+                return picture(data, wanted, developer, beside: nil).made
             }
             // The one with more taken out costs the most, so what is kept of it is used, at its size.
             takeOut(steps.to)
             let more = picture(data, wanted, developer, beside: steps.from)
             wanted = more.development
             takeOut(steps.from)
-            guard let target = more.image,
-                  let less = picture(data, wanted, developer, beside: steps.to, exactly: true).image
+            guard let target = more.made?.image,
+                  let less = picture(data, wanted, developer, beside: steps.to, exactly: true).made?.image
             else { return nil }
-            return less.applyingFilter("CIDissolveTransition", parameters: [
+            return .init(image: less.applyingFilter("CIDissolveTransition", parameters: [
                 kCIInputTargetImageKey: target, kCIInputTimeKey: steps.share,
-            ])
+            ]), isClean: false)
         }
 
         /// One picture, kept or new, at the size wanted or larger. It will be mixed with one that
@@ -1972,21 +2006,21 @@ struct PhotoSource: @unchecked Sendable {
         private func picture(
             _ data: Data, _ wanted: RawDecode.Development, _ developer: RawDecode.Developer,
             beside other: Float?, exactly: Bool = false
-        ) -> (development: RawDecode.Development, image: CIImage?) {
+        ) -> (development: RawDecode.Development, made: RawDecode.Picture?) {
             // A picture refused, perhaps for want of memory, says nothing about a smaller one.
             let kept = pictures.filter {
                 var wanted = wanted
                 // One that lost its noise anyway is no different where the picture is brightened.
-                if $0.isClean, !$0.development.isBrightened { wanted.isBrightened = false }
+                if $0.made?.isClean == true, !$0.development.isBrightened { wanted.isBrightened = false }
                 return exactly ? $0.development == wanted
-                    : $0.development.serves(wanted) && ($0.image != nil || $0.development == wanted)
+                    : $0.development.serves(wanted) && ($0.made != nil || $0.development == wanted)
             }
             if let best = kept.first(where: { $0.development.isFinal == wanted.isFinal })
                 ?? kept.first {
-                return (best.development, best.image)
+                return best
             }
-            let made = developer(data, wanted), image = made?.image
-            if image != nil { matrix = wanted.matrix }
+            let made = developer(data, wanted)
+            if made != nil { matrix = wanted.matrix }
             // Previews made another way stay, to go back to. A finished print's picture is large:
             // only the one to be mixed with this one does.
             pictures.removeAll {
@@ -1998,8 +2032,8 @@ struct PhotoSource: @unchecked Sendable {
                 partner.isBrightened = $0.development.isBrightened
                 return !$0.development.isSamePicture(as: partner)
             }
-            pictures.append((wanted, image, made?.isClean ?? false))
-            return (wanted, image)
+            pictures.append((wanted, made))
+            return (wanted, made)
         }
     }
 
@@ -2174,7 +2208,25 @@ struct PhotoSource: @unchecked Sendable {
                  isBrightened: Bool = false,
                  isFinal: Bool = false,
                  rawExposureEV: Float = 0) -> CIImage? {
+        picture(longEdge: longEdge, neutralKelvin: neutralKelvin, upright: upright,
+                decodeMode: decodeMode, correctingLens: correctingLens,
+                rebuildingHighlights: rebuildingHighlights, removingNoise: removingNoise,
+                isBrightened: isBrightened, isFinal: isFinal, rawExposureEV: rawExposureEV)?.image
+    }
+
+    /// Pixels of a decoded picture as `RawDecode.Picture.pixels`, which are that picture times `gain`.
+    struct PlainPixels {
+        var data: Data
+        var gain: Float
+    }
+
+    /// `decoded`, with its pixels where the app's own decoder made it at its full size.
+    func picture(longEdge: Int?, neutralKelvin: Float?, upright: Bool, decodeMode: DecodeMode,
+                 correctingLens: Bool?, rebuildingHighlights: Bool?, removingNoise: Float,
+                 isBrightened: Bool, isFinal: Bool, rawExposureEV: Float
+    ) -> (image: CIImage, pixels: PlainPixels?)? {
         var decoded: CIImage?
+        var pixels: PlainPixels?
         if case .scan(let document) = payload {
             // The scan as scanned: what a picture of the negative itself shows.
             decoded = document.image
@@ -2185,8 +2237,9 @@ struct PhotoSource: @unchecked Sendable {
                                             noiseRemoval: removingNoise,
                                             isBrightened: isBrightened, isFinal: isFinal) {
             developed.note(usedOwnDecoder: true, isFinal: isFinal)
-            decoded = rawExposureEV == 0 ? own
-                : own.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: rawExposureEV])
+            decoded = rawExposureEV == 0 ? own.image
+                : own.image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: rawExposureEV])
+            if longEdge == nil { pixels = own.pixels.map { PlainPixels(data: $0, gain: exp2(rawExposureEV)) } }
         } else if isRaw, let data {
             developed.note(usedOwnDecoder: false, isFinal: isFinal)
             decoded = RawDecode.image(data: data, identifierHint: rawHint,
@@ -2214,8 +2267,8 @@ struct PhotoSource: @unchecked Sendable {
         if let longEdge {
             output = FilmRender.downsample(output, longEdge: longEdge)
         }
-        return output.transformed(by: CGAffineTransform(
-            translationX: -output.extent.minX, y: -output.extent.minY))
+        return (output.transformed(by: CGAffineTransform(
+            translationX: -output.extent.minX, y: -output.extent.minY)), pixels)
     }
 }
 

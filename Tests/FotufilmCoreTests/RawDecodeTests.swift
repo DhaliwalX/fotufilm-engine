@@ -167,6 +167,51 @@ final class RawDecodeCameraMatrixTests: XCTestCase {
         step.replacingOccurrences(of: "( ", with: "(").replacingOccurrences(of: ", ", with: ",")
     }
 
+    /// A camera's colours in a file that only the app's own decoder reads: the shot's white comes out
+    /// neutral, and its temperature is the light's.
+    func testAnotherDecodersReadingGivesItsLightAndMatrix() throws {
+        // From XYZ to a camera's channels in a lamp's light and in daylight, by rows.
+        let lamp = [1.18, -0.42, -0.10, -0.33, 1.16, 0.19, -0.05, 0.14, 0.60]
+        let day = [1.02, -0.36, -0.09, -0.31, 1.13, 0.20, -0.05, 0.13, 0.55]
+        for (matrix, white, kelvin) in [
+            (lamp, [1.0985, 1, 0.3558], 2856.0), (day, [0.9505, 1, 1.0888], 6504.0),
+        ] {
+            let camera = (0..<3).map { row in (0..<3).reduce(0.0) { $0 + matrix[row * 3 + $1] * white[$1] } }
+            let reading = RawDecode.Reading(
+                width: 60, height: 40, orientation: .right, camera: nil,
+                balance: camera.map { Float(camera[1] / $0) },
+                colours: [(6504, day), (2856, lamp)], black: 512, white: 16000, baselineExposure: 1,
+                straightens: true, brightensCorners: true)
+            let light = try XCTUnwrap(reading.light)
+            XCTAssertEqual(light.kelvin, kelvin, accuracy: 60)
+            for row in light.matrix { XCTAssertEqual(row.sum(), 1, accuracy: 1e-3) }
+            let development = try XCTUnwrap(RawDecode.Development(reading: reading, recipe: .init(correctsLens: false)))
+            XCTAssertEqual(development.gain, 2)
+            XCTAssertEqual(development.white, 16000)
+            XCTAssertFalse(development.correctsLens)
+            XCTAssertFalse(development.brightensCorners)
+            XCTAssertTrue(try XCTUnwrap(RawDecode.Development(reading: reading, recipe: .init())).correctsLens)
+        }
+    }
+
+    func testAnotherDecoderIsAskedForWhatCoreImageDoesNotOpen() throws {
+        let data = Data(repeating: 7, count: 4096), hint = "com.adobe.raw-image"
+        XCTAssertNil(RawDecode.metadata(data: data, identifierHint: hint))
+        XCTAssertNil(RawDecode.development(data: data, identifierHint: hint, recipe: .init()))
+        defer { RawDecode.reader = nil }
+        RawDecode.reader = { _ in
+            RawDecode.Reading(
+                width: 60, height: 40, orientation: .right, camera: CameraIdentity(make: "A", model: "B"),
+                balance: [2, 1, 1.5], colours: [(6504, [1.02, -0.36, -0.09, -0.31, 1.13, 0.20, -0.05, 0.13, 0.55])],
+                black: 512, white: 16000, baselineExposure: 0, straightens: false, brightensCorners: false)
+        }
+        let metadata = try XCTUnwrap(RawDecode.metadata(data: data, identifierHint: hint))
+        XCTAssertEqual(metadata.pixelSize, CGSize(width: 40, height: 60))
+        XCTAssertEqual(metadata.camera, CameraIdentity(make: "A", model: "B"))
+        XCTAssertNotNil(RawDecode.development(data: data, identifierHint: hint, recipe: .init()))
+        XCTAssertNil(RawDecode.development(data: data, identifierHint: hint, recipe: .init(neutralKelvin: 5000)))
+    }
+
     func testReadsTheSameWithoutSpacesAfterCommas() throws {
         XCTAssertTrue(compact(sensor).contains(
             "(src,black=[0.0078126 0.0078126 0.0078126 0.0078126],range=4.12923,phase=[0 1],"))

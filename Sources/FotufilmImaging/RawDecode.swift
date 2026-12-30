@@ -331,9 +331,17 @@ public enum RawDecode {
 
     /// Reads `data` as camera raw, or returns nil if it is not.
     public static func metadata(data: Data, identifierHint: String? = nil) -> Metadata? {
-        guard isRaw(data: data, identifierHint: identifierHint),
-              let filter = filter(data: data, identifierHint: identifierHint)
-        else { return nil }
+        guard isRaw(data: data, identifierHint: identifierHint) else { return nil }
+        guard let filter = filter(data: data, identifierHint: identifierHint) else {
+            guard let reading = reader?(data), let light = reading.light else { return nil }
+            let isTurned = reading.orientation.rawValue >= 5
+            return Metadata(
+                pixelSize: CGSize(width: isTurned ? reading.height : reading.width,
+                                  height: isTurned ? reading.width : reading.height),
+                asShotKelvin: Float(light.kelvin),
+                camera: cameraIdentity(data: data, identifierHint: identifierHint) ?? reading.camera,
+                asShotChromaticity: SIMD2(Float(light.white.x), Float(light.white.y)))
+        }
         var read = metadata(of: filter)
         read.camera = cameraIdentity(data: data, identifierHint: identifierHint)
         return read
@@ -507,6 +515,26 @@ public enum RawDecode {
             isFinal = recipe.targetLongEdge == nil
         }
 
+        /// The same for a file that only the app's own decoder reads.
+        init?(reading: Reading, recipe: Recipe) {
+            guard reading.width > 0, reading.height > 0, reading.white > reading.black,
+                  let light = reading.light else { return nil }
+            width = reading.width
+            height = reading.height
+            orientation = reading.orientation
+            balance = reading.balance
+            matrix = light.matrix.flatMap { [$0.x, $0.y, $0.z] }
+            black = reading.black
+            white = reading.white
+            gain = exp2(reading.baselineExposure)
+            correctsLens = reading.straightens && recipe.correctsLens != false
+            brightensCorners = reading.brightensCorners && recipe.correctsLens != false
+            recoversHighlights = recipe.recoversHighlights
+            noiseRemoval = recipe.noiseRemoval
+            targetLongEdge = recipe.targetLongEdge
+            isFinal = recipe.targetLongEdge == nil
+        }
+
         /// Whether the two differ in nothing but size and `isFinal`.
         public func isSamePicture(as other: Development) -> Bool {
             var same = self
@@ -534,11 +562,98 @@ public enum RawDecode {
         public var image: CIImage
         /// Whether it took noise out.
         public var isClean: Bool
+        /// The image's own pixels, where the decoder has them: half floats for red, green, blue and
+        /// alpha, by rows from the top. They can go into a finished print without Core Image.
+        public var pixels: Data?
 
-        public init(image: CIImage, isClean: Bool) {
+        public init(image: CIImage, isClean: Bool, pixels: Data? = nil) {
             self.image = image
             self.isClean = isClean
+            self.pixels = pixels
         }
+    }
+
+    /// What an app's own decoder reads in a camera RAW, enough to develop one that Core Image doesn't
+    /// open.
+    public struct Reading {
+        /// The picture's size on the sensor, before its turn upright.
+        public var width: Int
+        public var height: Int
+        public var orientation: CGImagePropertyOrientation
+        public var camera: CameraIdentity?
+        /// Gains for the camera's red, green and blue, green's at one, that make the shot's white
+        /// neutral.
+        public var balance: [Float]
+        /// From XYZ to the camera's channels, nine values by rows, each for light of a temperature.
+        public var colours: [(kelvin: Double, cameraFromXYZ: [Double])]
+        /// The samples without light, and at the sensor's white.
+        public var black: Float
+        public var white: Float
+        public var baselineExposure: Float
+        /// Whether the file knows how to straighten lines, and how to brighten the lens's corners.
+        public var straightens: Bool
+        public var brightensCorners: Bool
+
+        public init(width: Int, height: Int, orientation: CGImagePropertyOrientation,
+                    camera: CameraIdentity?, balance: [Float],
+                    colours: [(kelvin: Double, cameraFromXYZ: [Double])], black: Float, white: Float,
+                    baselineExposure: Float, straightens: Bool, brightensCorners: Bool) {
+            self.width = width
+            self.height = height
+            self.orientation = orientation
+            self.camera = camera
+            self.balance = balance
+            self.colours = colours
+            self.black = black
+            self.white = white
+            self.baselineExposure = baselineExposure
+            self.straightens = straightens
+            self.brightensCorners = brightensCorners
+        }
+
+        /// The shot's white as CIE x and y and its temperature, and balanced camera RGB to linear
+        /// Rec. 2020 by rows. Between two temperatures the camera's matrix goes by their reciprocals.
+        var light: (white: SIMD2<Double>, kelvin: Double, matrix: [SIMD3<Float>])? {
+            let colours = colours.filter { $0.cameraFromXYZ.count == 9 && $0.kelvin > 0 }
+                .sorted { $0.kelvin < $1.kelvin }
+            guard let warm = colours.first, let cool = colours.last, balance.count == 3,
+                  balance.allSatisfy({ $0.isFinite && $0 > 0 }) else { return nil }
+            func rows(_ m: [Double]) -> simd_double3x3 {
+                simd_double3x3(rows: (0..<3).map { SIMD3(m[$0 * 3], m[$0 * 3 + 1], m[$0 * 3 + 2]) })
+            }
+            let neutral = SIMD3(1 / Double(balance[0]), 1 / Double(balance[1]), 1 / Double(balance[2]))
+            var kelvin = 5000.0
+            for _ in 0..<30 {
+                let share = warm.kelvin == cool.kelvin ? 0
+                    : min(1, max(0, (1 / kelvin - 1 / cool.kelvin) / (1 / warm.kelvin - 1 / cool.kelvin)))
+                let camera = share * rows(warm.cameraFromXYZ) + (1 - share) * rows(cool.cameraFromXYZ)
+                guard abs(camera.determinant) > 1e-6 else { return nil }
+                let xyz = camera.inverse * neutral, sum = xyz.x + xyz.y + xyz.z
+                let xy = SIMD2(xyz.x / sum, xyz.y / sum)
+                guard xyz.y > 0, xy.x > 0.05, xy.y > 0.05, xy.x + xy.y < 0.95 else { return nil }
+                // McCamy's temperature of a white near daylight's and a lamp's.
+                let n = (xy.x - 0.3320) / (0.1858 - xy.y)
+                let next = min(25000, max(1500, ((449 * n + 3525) * n + 6823.3) * n + 5520.33))
+                if abs(next - kelvin) < 1 {
+                    return RawDecode.balanced(cameraFromXYZ: camera, white: xyz / xyz.y)
+                        .map { (xy, next, $0) }
+                }
+                kelvin = next
+            }
+            return nil
+        }
+    }
+
+    /// Reads a camera RAW that Core Image doesn't open, for `developer`; nil for one that it can't
+    /// develop either.
+    public typealias Reader = @Sendable (_ data: Data) -> Reading?
+
+    nonisolated(unsafe) private static var installedReader: Reader?
+
+    /// The app's own, asked only after Core Image; nil for none.
+    public static var reader: Reader? {
+        get { developerLock.withLock { installedReader } }
+        set { developerLock.withLock { installedReader = newValue } }
     }
 
     private static let developerLock = NSLock()
@@ -554,9 +669,11 @@ public enum RawDecode {
     /// picture that is more than one sensor reading: an Apple camera's, or a chosen neutral.
     public static func development(data: Data, identifierHint: String? = nil,
                                    recipe: Recipe) -> Development? {
-        guard recipe.neutralKelvin == nil, recipe.extendedDynamicRangeAmount == 0,
-              let filter = filter(data: data, identifierHint: identifierHint),
-              !filter.isLocalToneMapSupported else { return nil }
+        guard recipe.neutralKelvin == nil, recipe.extendedDynamicRangeAmount == 0 else { return nil }
+        guard let filter = filter(data: data, identifierHint: identifierHint) else {
+            return reader?(data).flatMap { Development(reading: $0, recipe: recipe) }
+        }
+        guard !filter.isLocalToneMapSupported else { return nil }
         var whole = recipe
         whole.targetLongEdge = nil
         whole.noiseRemoval = usualNoiseRemoval
@@ -812,21 +929,28 @@ public enum RawDecode {
 
     /// The same measurement of a RAW held in memory.
     public static func cameraBrightnessEV(data: Data, identifierHint: String? = nil) -> Float {
-        guard let filter = filter(data: data, identifierHint: identifierHint) else {
-            return typicalCameraBrightnessEV
-        }
         let options = identifierHint.map { [kCGImageSourceTypeIdentifierHint: $0] as CFDictionary }
-        return cameraBrightnessEV(filter: filter,
-                                  source: CGImageSourceCreateWithData(data as CFData, options))
+        let source = CGImageSourceCreateWithData(data as CFData, options)
+        if let filter = filter(data: data, identifierHint: identifierHint) {
+            return cameraBrightnessEV(filter: filter, source: source)
+        }
+        return cameraBrightnessEV(filter: nil, source: source) {
+            development(data: data, identifierHint: identifierHint,
+                        recipe: Recipe(targetLongEdge: brightnessSampleEdge))
+                .flatMap { developer?(data, $0)?.image }
+        }
     }
 
-    private static func cameraBrightnessEV(filter: CIRAWFilter, source: CGImageSource?) -> Float {
+    /// `decoded` is asked for the picture where there is no filter to make it.
+    private static func cameraBrightnessEV(
+        filter: CIRAWFilter?, source: CGImageSource?, decoded: () -> CIImage? = { nil }
+    ) -> Float {
         guard let source,
               let camera = embeddedPreviewLuminances(source: source) else {
             return typicalCameraBrightnessEV
         }
-        configure(filter, recipe: Recipe(targetLongEdge: brightnessSampleEdge))
-        guard let decoded = filter.outputImage,
+        if let filter { configure(filter, recipe: Recipe(targetLongEdge: brightnessSampleEdge)) }
+        guard let decoded = filter.map(\.outputImage) ?? decoded(),
               let linear = luminances(of: decoded, stripBorders: false) else {
             return typicalCameraBrightnessEV
         }
