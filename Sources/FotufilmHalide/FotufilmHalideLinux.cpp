@@ -195,15 +195,37 @@ const char *preferred_vulkan_device_type() {
 
 void release_device();
 
+/// FOTUFILM_GPU_DEVICE, or empty when the engine chooses.
+std::string wanted_device() {
+    const char *setting = std::getenv("FOTUFILM_GPU_DEVICE");
+    return setting ? setting : "";
+}
+
+/// Whether the engine develops on CUDA, asked of the NVIDIA driver alone: no Vulkan driver is
+/// opened to answer. Resolve asks while it scans its plugins, and on an AMD card it refused the
+/// plugin for opening one there (#495).
+bool develops_on_cuda() {
+#if FOTUFILM_HALIDE_HAS_CUDA
+    static const bool cuda = [] {
+        configure_error_handler();
+        const std::string wanted = wanted_device();
+        if (wanted == "cpu" || wanted == "vulkan") return false;
+        fotufilm::LinuxCuda::shared();  // Moves the kernels to its context.
+        return answers(kCuda);
+    }();
+    return cuda;
+#else
+    return false;
+#endif
+}
+
 Device pick_device() {
     configure_error_handler();
-    const char *setting = std::getenv("FOTUFILM_GPU_DEVICE");
-    const std::string wanted = setting ? setting : "";
+    const std::string wanted = wanted_device();
     if (wanted == "cpu") return kNone;
+    if (develops_on_cuda()) return kCuda;
 #if FOTUFILM_HALIDE_HAS_CUDA
-    if (wanted != "vulkan") fotufilm::LinuxCuda::shared();  // Moves the kernels to its context.
-    if (wanted == "cuda") return answers(kCuda) ? kCuda : kNone;
-    if (wanted != "vulkan" && answers(kCuda)) return kCuda;
+    if (wanted == "cuda") return kNone;
 #endif
     if (!std::getenv("HL_VK_DEVICE_TYPE"))
         if (const char *type = preferred_vulkan_device_type())
@@ -764,7 +786,7 @@ extern "C" int32_t fotufilm_gpu_frame_develop(
 }
 
 extern "C" int32_t fotufilm_gpu_takes_host_pictures(void) {
-    return chosen_device() == kCuda && fotufilm::LinuxCuda::shared().ready();
+    return develops_on_cuda() && fotufilm::LinuxCuda::shared().ready();
 }
 extern "C" int32_t fotufilm_gpu_holds(uint64_t address) {
     return fotufilm_gpu_takes_host_pictures()

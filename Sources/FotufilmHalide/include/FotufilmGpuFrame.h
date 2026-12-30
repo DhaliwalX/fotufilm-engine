@@ -56,7 +56,8 @@ int32_t fotufilm_gpu_frame_develop(
     const float *paper_output_lut, int32_t lut_dimension,
     uint64_t spectral_cache_id, int32_t feature_mask, uint32_t seed);
 
-/// Whether the engine can take a host's CUDA pictures at all, and whether `address` is one.
+/// Whether the engine can take a host's CUDA pictures at all, and whether `address` is one. Neither
+/// opens a Vulkan driver, so a host can be answered while it scans its plugins.
 int32_t fotufilm_gpu_takes_host_pictures(void);
 int32_t fotufilm_gpu_holds(uint64_t address);
 
