@@ -33,7 +33,7 @@ class DeskColors {
   static const unprinted = Color(0xFFD6D6D6);
 
   static const _light = DeskColors._(
-    surface: Color(0xFFB2B4B6),
+    surface: Color(0xFFB3B3B3),
     ink: Color(0xFF171717),
     faint: Color(0xFF383838),
     onInk: Color(0xFFFFFFFF),
