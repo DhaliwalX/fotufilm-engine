@@ -120,7 +120,7 @@ List<LibraryPhoto> sortedPhotos(
   return [for (final list in lists) ...list]..sort(by);
 }
 
-/// The filters over the grid (`filteredPhotos`). `path` narrows a folder to one of its
+/// The filters over the library (`filteredPhotos`). `path` narrows a folder to one of its
 /// subfolders and everything below it.
 List<LibraryPhoto> filteredPhotos(
   List<LibraryPhoto> photos,
@@ -199,14 +199,6 @@ LibrarySelection nextSelection(List<LibraryPhoto> photos, LibrarySelection curre
     return LibrarySelection(next, key);
   }
   return LibrarySelection({key}, key);
-}
-
-/// Arrow keys move by one tile or one row of the wrapped grid (`steppedKey`).
-String? steppedKey(List<LibraryPhoto> photos, String? key, int step) {
-  if (photos.isEmpty) return null;
-  final index = photos.indexWhere((p) => p.key == key);
-  if (index < 0) return photos.first.key;
-  return photos[(index + step).clamp(0, photos.length - 1)].key;
 }
 
 /// What a context menu acts on: the selection when the photo is in it, else the photo alone.

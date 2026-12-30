@@ -11,6 +11,8 @@ import 'editor.dart';
 import 'host_thumbnails.dart';
 import 'library_files.dart';
 import 'library_model.dart';
+import 'photo_shapes.dart';
+import 'edit_settings.dart' show pastedEdit;
 import 'saved_edits.dart';
 
 /// A folder in the library and what was read from it.
@@ -65,11 +67,14 @@ class PhotoLibrary extends ChangeNotifier {
   }
   final EditorModel editor;
 
-  /// The tiles' and the strip's pictures of files, drawn by the engine.
+  /// The prints' and the strip's pictures of files, drawn by the engine.
   late final thumbnails = HostThumbnails(() => editor.engine);
 
-  /// The tiles' picture edge: tiles are at most ~280 px, sharp at 2x.
-  static const thumbnailEdge = 480;
+  /// The picture edge of the prints at the library's middle size.
+  static const thumbnailEdge = 640;
+
+  /// The shapes of the photos seen so far, for their prints to lie in before they are read.
+  late final shapes = PhotoShapes(editor.settings);
 
   static const _foldersKey = 'library.folders', _recordsKey = 'library.records';
 
@@ -91,7 +96,7 @@ class PhotoLibrary extends ChangeNotifier {
   void setOpen(bool value) {
     if (value == open || (value && editor.exporting)) return;
     open = value;
-    if (open) _start();
+    open ? _start() : shapes.keep();
     notifyListeners();
     // The film rows come back into view.
     if (!open) editor.renderer?.developShown();
@@ -140,7 +145,7 @@ class PhotoLibrary extends ChangeNotifier {
 
   List _savedFolders() => editor.settings.get<List>(_foldersKey) ?? const [];
 
-  /// An edit to a library folder's photo marks it edited, for the grid's mark and its Edited
+  /// An edit to a library folder's photo marks it edited, for the print's mark and its Edited
   /// filter, whether or not the library has been shown yet. A negative is edited while its edit
   /// says more than its roll shares (strip_frames.dart): its film and Scan Setup alone do not
   /// mark it, and an edit taken back clears the mark.
@@ -282,6 +287,7 @@ class PhotoLibrary extends ChangeNotifier {
     if (folder != null) forgetFolder(folder.path);
     folders.removeWhere((f) => f.id == id);
     records.removeWhere((key, _) => key.startsWith('$id/'));
+    shapes.forgetFolder(id);
     _saveFolders();
     _saveRecords();
     notifyListeners();
@@ -513,6 +519,31 @@ class PhotoLibrary extends ChangeNotifier {
     await editor.strip.trashed(gone);
     notifyListeners();
     return gone;
+  }
+
+  /// Pastes the copied settings onto photos, open or not: an open one's is a step Undo reverses,
+  /// and one that is not open is kept with its new edit. Movies are left out.
+  Future<void> pasteSettings(List<LibraryPhoto> photos) async {
+    final settings = editor.presets.copied;
+    if (settings == null || editor.exporting) return;
+    final failed = <String>[];
+    for (final photo in photos) {
+      if (photo.kind == 'video') continue;
+      Json pasted(Json edit) => pastedEdit(editor.catalogue, edit, settings, editor.stocks);
+      try {
+        final doc = editor.documents.where((d) => d.path == photo.file).firstOrNull;
+        if (doc != null) {
+          editor.presets.put(doc, pasted(doc.edit));
+        } else if (!await editor.strip.frames
+            .change(StripItem(photo.file, negative: photo.negative), pasted)) {
+          failed.add('${photo.name} could not be read.');
+        }
+      } on EditProblem catch (e) {
+        failed.add('${photo.name}: ${e.message}');
+      }
+    }
+    editor.notify();
+    _set(() => error = failed.isEmpty ? error : 'Settings not pasted. ${failed.join(' ')}');
   }
 
   /// Shows photos in the Finder.

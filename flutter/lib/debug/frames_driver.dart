@@ -13,14 +13,20 @@
 //                                     photograph under it and where, and the flying picture
 //   {"framesAll": 400}                moves every slider on offer for so long, and logs how many
 //                                     develops of each reached the screen, slowest first
+//   {"pinch": [x, y, 0.2], "ms": 900}  a trackpad's pinch at a point of the window, to a fifth
+//   {"shots": ["name", 6, 60]}        the window's pixels six times, 60 ms apart, to name-0.png and
+//                                     on, the next commands running meanwhile
+//   {"timings": true}                 notes every frame until {"timings": false}, which logs them
 //
 // Logs the refreshes between frames (how many were missed), the time Flutter took to build and
 // raster each, how the native photo layer kept up, and how many develops reached the screen meanwhile.
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -54,7 +60,65 @@ Future<void> runFramesCommand(
     }
     log('  let go: sharp after ${clock.elapsedMilliseconds}ms');
   }
+  if (c['pinch'] case [final num x, final num y, final num scale]) {
+    await _pinch(Offset(x.toDouble(), y.toDouble()), scale.toDouble(),
+        (c['ms'] as num?)?.toInt() ?? 900);
+  }
+  if (c['shots'] case [final String name, final int count, final int every]) {
+    unawaited(_shots(name, count, every, boundary));
+  }
+  if (c['timings'] case final bool on) _time(on, log);
   if (c['framesAll'] case final num ms) await _framesAll(ms.toInt(), editor, log);
+}
+
+Future<void> _pinch(Offset at, double scale, int ms) async {
+  final binding = GestureBinding.instance, clock = Stopwatch()..start();
+  const id = 890;
+  binding.handlePointerEvent(PointerPanZoomStartEvent(pointer: id, position: at));
+  while (clock.elapsedMilliseconds < ms) {
+    await SchedulerBinding.instance.endOfFrame;
+    binding.handlePointerEvent(PointerPanZoomUpdateEvent(
+        pointer: id,
+        position: at,
+        timeStamp: clock.elapsed,
+        scale: math.pow(scale, math.min(1, clock.elapsedMilliseconds / ms)).toDouble()));
+    SchedulerBinding.instance.scheduleFrame();
+  }
+  binding.handlePointerEvent(
+      PointerPanZoomEndEvent(pointer: id, position: at, timeStamp: clock.elapsed));
+}
+
+Future<void> _shots(String name, int count, int every, GlobalKey boundary) async {
+  final render = boundary.currentContext!.findRenderObject() as RenderRepaintBoundary;
+  final taken = <Future<ui.Image>>[];
+  for (var i = 0; i < count; i++) {
+    taken.add(render.toImage(pixelRatio: 1));
+    await Future<void>.delayed(Duration(milliseconds: every));
+  }
+  for (final (i, image) in (await Future.wait(taken)).indexed) {
+    final png = await image.toByteData(format: ui.ImageByteFormat.png);
+    File('${Platform.environment['FOTUFILM_DRIVER_DIR']}/$name-$i.png')
+        .writeAsBytesSync(png!.buffer.asUint8List());
+  }
+}
+
+final _timings = <ui.FrameTiming>[];
+
+void _time(bool on, void Function(String) log) {
+  if (on) {
+    _timings.clear();
+    return SchedulerBinding.instance.addTimingsCallback(_timings.addAll);
+  }
+  SchedulerBinding.instance.removeTimingsCallback(_timings.addAll);
+  String spread(Duration Function(ui.FrameTiming) of) {
+    final ms = [for (final t in _timings) of(t).inMicroseconds / 1000]..sort();
+    if (ms.isEmpty) return 'none';
+    return 'middle ${ms[ms.length ~/ 2].toStringAsFixed(1)} '
+        '95% ${ms[ms.length * 95 ~/ 100].toStringAsFixed(1)} most ${ms.last.toStringAsFixed(1)} ms';
+  }
+
+  log('frames ${_timings.length} build ${spread((t) => t.buildDuration)} '
+      'raster ${spread((t) => t.rasterDuration)}');
 }
 
 /// Every slider in turn, moved each refresh over a third of its track around its value.

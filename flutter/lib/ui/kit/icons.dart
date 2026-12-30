@@ -54,6 +54,12 @@ class IconLibrary {
         '<path d="M12 7.5L13.15 10.85L16.5 12L13.15 13.15L12 16.5L10.85 13.15L7.5 12L10.85 10.85Z" '
         'fill="currentColor"/>'
         '</svg>',
+    // Sort and filter: three lines, each shorter than the one above.
+    'filter':
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'
+        '<path d="M4.5 7.5H19.5M7.5 12H16.5M10.25 16.5H13.75" fill="none" '
+        'stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>'
+        '</svg>',
     // Rotate 90° counter-clockwise (left): rounded photo frame + sweeping CCW arrow.
     'rotateLeft':
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'

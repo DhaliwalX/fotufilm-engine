@@ -76,7 +76,7 @@
 //   {"libraryTrash": ["/dir/a.png"]}  moves library photos to the Trash
 //   {"libraryOpen": "/dir/a.png"}   opens a library photo with its roll, as a double-click does
 //   {"libraryRemove": "/dir"}       removes a folder from the library
-//   {"libraryTiles": "/dir"}        logs a library folder's photos as its tiles show them ('+'
+//   {"libraryTiles": "/dir"}        logs a library folder's photos as its prints show them ('+'
 //                                   as it prints, '!' edited), once those on show are developed
 //   {"libraryExport": ["/dir/a.png"], "to": "/out"}  exports library photos without opening them,
 //                                   as Export… on the chosen ones does
@@ -483,7 +483,7 @@ class Driver {
           .map((p) => '${p.name}${frames.picture(p.file, edge: PhotoLibrary.thumbnailEdge) != null ? '+' : ''}'
               '${editor.library.records[p.key]?['edit'] == true ? '!' : ''}')
           .join(', ');
-      // The grid's tiles ask for their pictures; the log waits until no more come.
+      // The desk's prints ask for their pictures; the log waits until no more come.
       var shown = tiles();
       for (var quiet = 0, waited = 0; quiet < 12 && waited < 600; waited++) {
         await Future<void>.delayed(const Duration(milliseconds: 250));

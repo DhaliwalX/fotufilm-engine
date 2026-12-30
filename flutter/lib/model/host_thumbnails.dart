@@ -1,6 +1,6 @@
 // Small pictures of files that are not open, drawn by the engine's `thumbnail` call from the file
 // in place (Sources/FotufilmHost/HostService+Thumbnails.swift): a still's embedded or reduced
-// preview, a movie's first frame or the one about a time. The library's tiles, the strip's waiting
+// preview, a movie's first frame or the one about a time. The library's prints, the strip's waiting
 // photos and a movie's timeline show them.
 // A few are drawn at once beside the editor's develops (`callAside`), the newest request first,
 // and only while someone still wants them. They arrive as pixels, so nothing is encoded or
@@ -16,9 +16,18 @@ class HostThumbnails {
 
   final EngineConnection? Function() _engine;
 
-  /// Pictures kept for tiles that scrolled away, the least recently shown dropped first.
-  static const retained = 160;
+  /// How many bytes of pictures are kept for prints that scrolled away, the least recently shown
+  /// dropped first: some 170 at the library's middle size, thousands at its smallest.
+  static const retained = 160 << 20;
   final _cache = <String, ui.Image>{};
+  int _bytes = 0;
+
+  static int _bytesOf(ui.Image image) => image.width * image.height * 4;
+
+  void _drop(String key) {
+    final image = _cache.remove(key);
+    if (image != null) _bytes -= _bytesOf(image);
+  }
   final Set<String> _none = {};
   final List<_Job> _queue = [];
   final Map<String, _Job> _waiting = {};
@@ -70,7 +79,7 @@ class HostThumbnails {
   /// Forgets a file's pictures (renamed or trashed).
   void forget(String path) {
     final prefix = '$path|';
-    _cache.removeWhere((key, _) => key.startsWith(prefix));
+    [for (final key in _cache.keys) if (key.startsWith(prefix)) key].forEach(_drop);
     _none.removeWhere((key) => key.startsWith(prefix));
   }
 
@@ -87,9 +96,11 @@ class HostThumbnails {
         if (image == null) {
           _none.add(job.key);
         } else {
+          _drop(job.key);
           _cache[job.key] = image;
-          while (_cache.length > retained) {
-            _cache.remove(_cache.keys.first);
+          _bytes += _bytesOf(image);
+          while (_bytes > retained && _cache.length > 1) {
+            _drop(_cache.keys.first);
           }
         }
         job.done.complete(image);

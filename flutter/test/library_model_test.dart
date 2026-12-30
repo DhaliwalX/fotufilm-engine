@@ -50,9 +50,6 @@ void main() {
     expect(s.anchor, 'f/b.jpg');
     s = nextSelection(photos, s, 'f/c.jpg', toggle: true);
     expect(s.selected, {'f/b.jpg', 'f/d.jpg'});
-    expect(steppedKey(photos, 'f/b.jpg', 2), 'f/d.jpg');
-    expect(steppedKey(photos, 'f/b.jpg', -10), 'f/a.jpg');
-    expect(steppedKey(photos, null, 1), 'f/a.jpg');
     expect(names(menuTargets(photos, s.selected, 'f/d.jpg')), ['b.jpg', 'd.jpg']);
     expect(names(menuTargets(photos, s.selected, 'f/a.jpg')), ['a.jpg']);
   });

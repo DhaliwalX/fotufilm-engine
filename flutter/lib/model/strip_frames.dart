@@ -78,12 +78,16 @@ class StripFrames {
   static const looseCopiesLimit = 16;
   static const _loosePictures = 120;
 
+  /// The pictures the library has on show at once, which are all kept: with fewer, each one
+  /// developed would put out another.
+  int shownPictures = 0;
+
   EngineConnection? get _engine => editor.engine;
 
   /// Whether the engine reads frames that are not open: one that opens files by their paths.
   bool get available => _engine?.opensPaths == true;
 
-  /// Tells when a frame was read or a picture came: the library's tiles listen.
+  /// Tells when a frame was read or a picture came: the library's prints listen.
   Listenable get changes => _changes;
   final _changes = _Changes();
 
@@ -108,6 +112,10 @@ class StripFrames {
 
   /// The frame at `path` that is not open, once read.
   WaitingFrame? peek(String path) => _frames[path];
+
+  /// The edit the negative at `path` prints with: the open photograph's, or the one its frame was
+  /// read with; null until then.
+  Json? editOf(String path) => _open(path)?.edit ?? _frames[path]?.edit;
 
   /// The frames read so far on `roll`.
   List<WaitingFrame> onRoll(String roll) =>
@@ -216,6 +224,35 @@ class StripFrames {
     _changes.tell();
   }
 
+  /// Changes the edit a photo that is not open will open with, and keeps it. False where the
+  /// photo could not be read.
+  Future<bool> change(StripItem item, Json Function(Json edit) next) async {
+    if (!available) return false;
+    if (item.negative) {
+      final frame = await read(item.path, copy: false);
+      if (frame == null) return false;
+      setEdit(frame, next(frame.edit));
+      editor.library.noteEdited(item.path, edited: _edited(frame.edit, frame.scan));
+      return true;
+    }
+    final String? identity;
+    try {
+      identity = await _identity(item.path);
+    } catch (_) {
+      return false;
+    }
+    if (identity == null) return false;
+    final edit = next(editor.keptEdits
+        .startingEdit(identity, editor.edit['stock'] as String?, quiet: true)
+        .edit);
+    editor.keptEdits.keepEdit(identity, edit);
+    final edited = _edited(edit, null);
+    if (editor.strip.holds(item.path)) _keptEdited[item.path] = edited;
+    editor.library.noteEdited(item.path, edited: edited);
+    _changed(item.path);
+    return true;
+  }
+
   /// A file was renamed, replaced or moved to the Trash: what was read of it is forgotten.
   void forget(String path) {
     final frame = _frames.remove(path);
@@ -272,7 +309,7 @@ class StripFrames {
     }
     loose = 0;
     for (final path in _pictures.keys.toList().reversed) {
-      if (editor.strip.holds(path) || ++loose <= _loosePictures) continue;
+      if (editor.strip.holds(path) || ++loose <= _loosePictures + shownPictures) continue;
       _pictures.remove(path);
     }
     _identities.removeWhere((path, _) => !editor.strip.holds(path));
@@ -326,6 +363,9 @@ class StripFrames {
     }
     return kept?.image;
   }
+
+  /// The edit the picture held at `path` was developed from.
+  Json? printedFrom(String path) => _pictures[path]?.edit;
 
   Future<void> _pumpPictures() async {
     if (_developing) return;

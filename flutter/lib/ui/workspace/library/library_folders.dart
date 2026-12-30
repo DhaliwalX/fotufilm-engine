@@ -8,17 +8,21 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../../model/desk.dart' show formatCount;
 import '../../../model/editor.dart';
 import '../../../model/library_model.dart';
 import '../../kit/kit.dart';
 import '../../theme/theme.dart';
 import 'library_dialogs.dart' show showMenuAt;
-import 'photo_grid.dart' show libraryHover;
 
-/// What the grid shows: all photos, a folder, or one of its subfolders.
+/// What the library shows: all photos, a folder, or one of its subfolders.
 typedef LibraryScope = ({String folderId, String path});
 
 const allFolders = 'all';
+
+/// The hover tint over the folders' rows.
+Color _hover(Palette palette) =>
+    palette.dark ? const Color(0x0AFFFFFF) : const Color(0x0A000000);
 
 class LibraryFolders extends StatefulWidget {
   const LibraryFolders({
@@ -273,7 +277,7 @@ class _FolderRowState extends State<_FolderRow> {
         color: widget.current
             ? palette.selected
             : _hovered
-                ? libraryHover(palette)
+                ? _hover(palette)
                 : const Color(0x00000000),
         builder: (context, color, child) => Container(
           height: 34,
@@ -378,10 +382,6 @@ class _FolderStatus extends StatelessWidget {
     ]);
   }
 }
-
-/// 1,234: counts with a thousands separator, as Intl.NumberFormat writes them.
-String formatCount(int count) =>
-    count.toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');
 
 /// Spectrum's small indeterminate progress circle.
 class Spinner extends StatelessWidget {
