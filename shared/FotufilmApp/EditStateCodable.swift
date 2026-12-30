@@ -31,6 +31,7 @@ extension EditState: Codable {
         "filmLightKelvin", "sourceLightIndex", "halationReturnRatio", "grainMottleShare", "grainModel", "lensSoftness", "couplerGapReach", "paper", "paperFollowsStock",
         "seed", "shutterSeconds", "printLightKelvin", "printSurface", "printFrame", "printFrameNumber", "printFrameFraming", "printFrameCount", "printFrameCamera", "negativeViewing", "digitalReference", "enlarger", "printerProfile", "rotation", "crop", "cornerCrop", "framingZoom",
         "grade", "lensProfileID", "lensAdjustment", "lensFilterIDs", "lensFilterMetering", "selective", "negative", "meterRegion", "estimatesCameraColour",
+        "cleansBrightened",
     ]
 
     init(from decoder: Decoder) throws {
@@ -152,6 +153,8 @@ extension EditState: Codable {
         // And one saved before a camera's colour could be estimated.
         estimatesCameraColour = try c.decodeIfPresent(
             Bool.self, forKey: EditKey("estimatesCameraColour")) ?? false
+        // And one saved before noise went from brightened photographs.
+        cleansBrightened = try c.decodeIfPresent(Bool.self, forKey: EditKey("cleansBrightened")) ?? false
     }
 
     func encode(to encoder: Encoder) throws {
@@ -176,6 +179,7 @@ extension EditState: Codable {
         }
         try c.encode(stockID, forKey: EditKey("stockID"))
         try c.encode(estimatesCameraColour, forKey: EditKey("estimatesCameraColour"))
+        try c.encode(cleansBrightened, forKey: EditKey("cleansBrightened"))
         try c.encodeIfPresent(chosenFormatID, forKey: EditKey("chosenFormatID"))
         try c.encodeIfPresent(captureIlluminantKelvin, forKey: EditKey("captureIlluminantKelvin"))
         try c.encodeIfPresent(filmLightKelvin, forKey: EditKey("filmLightKelvin"))

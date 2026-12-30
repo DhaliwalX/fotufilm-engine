@@ -476,6 +476,9 @@ public enum RawDecode {
         public var rebuildsHighlights = false
         /// As in `Recipe`.
         public var noiseRemoval: Float
+        /// Whether the picture will be brightened so much that noise shows which otherwise wouldn't,
+        /// and a decoder that leaves a little alone should take it out as well.
+        public var isBrightened = false
         /// The size the picture is wanted at, as in `Recipe`: a larger one is reduced by the caller.
         public var targetLongEdge: Int?
         /// Whether the picture goes into a finished print, at whatever size, and is worth the
@@ -524,7 +527,19 @@ public enum RawDecode {
     /// Develops a camera RAW in Core Image's place, before `Recipe.exposureEV`: extended linear
     /// Rec. 2020, upright, with its corner at the origin, at `targetLongEdge` or larger. Nil leaves
     /// the file to Core Image.
-    public typealias Developer = @Sendable (_ data: Data, _ development: Development) -> CIImage?
+    public typealias Developer = @Sendable (_ data: Data, _ development: Development) -> Picture?
+
+    /// What such a decoder made.
+    public struct Picture {
+        public var image: CIImage
+        /// Whether it took noise out.
+        public var isClean: Bool
+
+        public init(image: CIImage, isClean: Bool) {
+            self.image = image
+            self.isClean = isClean
+        }
+    }
 
     private static let developerLock = NSLock()
     nonisolated(unsafe) private static var installedDeveloper: Developer?

@@ -509,6 +509,17 @@ struct EditState: Equatable {
     /// Digital Denoise: how much of the sensor's noise a camera RAW's decode takes out, from 0 to 1
     /// (`RawDecode.Recipe.noiseRemoval`). The film's grain comes after it and is not its business.
     var digitalDenoise = 0.7
+    /// Whether that also takes out the noise of a photograph with little of it, where the edit
+    /// brightens the picture so far that it would show (`brightensNoise`). No control's; edits
+    /// saved without it decode false.
+    var cleansBrightened = true
+    /// Whether a camera RAW's noise shows more than in the camera's own picture by as much as this,
+    /// in stops, or more. The scene is decoded again where an edit crosses it.
+    static let brightNoiseStops = 1.5
+    /// Whether Exposure and a push brighten the picture that far.
+    var brightensNoise: Bool {
+        cleansBrightened && negative == nil && exposure + max(0, push) >= Self.brightNoiseStops
+    }
     /// Whether a camera RAW's decode is raised: Camera Brightness, on any film or Normal, never
     /// on a scanned negative.
     var raisesToCameraBrightness: Bool { cameraBrightness && negative == nil }

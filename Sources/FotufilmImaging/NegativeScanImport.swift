@@ -151,7 +151,7 @@ public enum NegativeScanImport {
                 baselineExposure: 0, correctsLens: false,
                 recipe: .init(targetLongEdge: target, correctsLens: false,
                               recoversHighlights: false, noiseRemoval: 0)),
-              let image = developer(data, development) else { return nil }
+              let image = developer(data, development)?.image else { return nil }
         guard let target, max(image.extent.width, image.extent.height) > CGFloat(target) + 0.5
         else { return image }
         return atOrigin(ImageResampling.downsample(image, longEdge: target))

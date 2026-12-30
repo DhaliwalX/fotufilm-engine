@@ -171,7 +171,7 @@ final class NegativeScanImportSourceTests: XCTestCase {
         defer { RawDecode.developer = nil }
         RawDecode.developer = { _, development in
             asked.development = development
-            return own
+            return .init(image: own, isClean: false)
         }
         XCTAssertTrue(try NegativeScanImport.decode(data: data, identifierHint: hint) === own)
         let development = try XCTUnwrap(asked.development)
