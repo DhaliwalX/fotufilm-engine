@@ -149,6 +149,33 @@ extern "C" int32_t fotufilm_trichromatic_merge(const float *red, const float *gr
         std::fprintf(stderr, "Trichromatic merge: %s\n", error.what()); return -2;
     }
 }
+#elif defined(__wasi__)
+// The browser runs scan preparation and trichromatic merge in Emscripten (`negative/prepare.wasm`),
+// not in the Swift WASI profile reactor (which builds without C++ exceptions).
+extern "C" {
+FOTUFILM_FALLBACK int32_t fotufilm_trichromatic_measure(
+    const float *, int32_t, int32_t, float *, int32_t *) { return -3; }
+FOTUFILM_FALLBACK int32_t fotufilm_trichromatic_group(const int32_t *, int32_t, int32_t *) {
+    return -3;
+}
+FOTUFILM_FALLBACK int32_t fotufilm_trichromatic_layer(
+    const float *, int32_t, int32_t, const float *, float *) { return -3; }
+FOTUFILM_FALLBACK int32_t fotufilm_trichromatic_register(
+    const float *, const float *, int32_t, int32_t, float *, float *) { return -3; }
+FOTUFILM_FALLBACK int32_t fotufilm_trichromatic_repeats(
+    const float *, const float *, int32_t, int32_t) { return -3; }
+FOTUFILM_FALLBACK int64_t fotufilm_trichromatic_file_size(int32_t, int32_t) { return -3; }
+FOTUFILM_FALLBACK int32_t fotufilm_trichromatic_merge(const float *, const float *,
+    const float *, int32_t, int32_t, const float *, const float *, uint8_t *, int64_t) {
+    return -3;
+}
+FOTUFILM_FALLBACK int32_t fotufilm_negative_scan(
+    const float *, float *, int32_t, int32_t, const float *, int32_t) { return -3; }
+FOTUFILM_FALLBACK int32_t fotufilm_scan_prepare(
+    const float *, float *, int32_t, int32_t, const float *, int32_t, int32_t, const float *) {
+    return -3;
+}
+}
 #elif !defined(FOTUFILM_HALIDE_IOS_AOT)
 // Without Halide a trichromatic scan merges in plain C++, and there is no other kernel here. Both
 // are weak: SwiftPM can build this file beside the app's AOT implementation, which then stands.
