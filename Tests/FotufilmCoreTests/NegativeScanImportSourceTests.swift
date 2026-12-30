@@ -160,6 +160,39 @@ final class NegativeScanImportSourceTests: XCTestCase {
                        .profile("sony-ilce-7cm2"))
     }
 
+    /// An app's own decoder is asked for the picture Core Image makes of a scan, and where it has
+    /// none Core Image's stands.
+    func testAnAppsDecoderStandsInForCoreImageOnAScan() throws {
+        final class Asked: @unchecked Sendable { var development: RawDecode.Development? }
+        let data = try raw(), asked = Asked()
+        let hint = "com.adobe.raw-image"
+        let system = try NegativeScanImport.decode(data: data, identifierHint: hint)
+        let own = CIImage(color: .gray).cropped(to: system.extent)
+        defer { RawDecode.developer = nil }
+        RawDecode.developer = { _, development in
+            asked.development = development
+            return own
+        }
+        XCTAssertTrue(try NegativeScanImport.decode(data: data, identifierHint: hint) === own)
+        let development = try XCTUnwrap(asked.development)
+        XCTAssertEqual(development.gain, 1)
+        XCTAssertEqual(development.noiseRemoval, 0)
+        XCTAssertFalse(development.recoversHighlights)
+        XCTAssertFalse(development.correctsLens)
+        XCTAssertTrue(development.isFinal)
+        let filter = try XCTUnwrap(NegativeScanImport.scanFilter(data: data, identifierHint: hint))
+        XCTAssertEqual(development.matrix,
+                       try XCTUnwrap(filter.outputImage.flatMap(RawDecode.cameraMatrix(of:))))
+        let small = try NegativeScanImport.decode(data: data, identifierHint: hint,
+                                                  targetLongEdge: 100)
+        XCTAssertEqual(asked.development?.targetLongEdge, 100)
+        XCTAssertLessThanOrEqual(max(small.extent.width, small.extent.height), 101)
+
+        RawDecode.developer = { _, _ in nil }
+        XCTAssertEqual(try NegativeScanImport.samples(NegativeScanImport.decode(
+            data: data, identifierHint: hint)).planes, try NegativeScanImport.samples(system).planes)
+    }
+
     func testCoreImageTakesOutAsMuchNoiseAsAsked() throws {
         func amounts(_ removal: Float?) throws -> (brightness: Float, colour: Float) {
             let filter = try XCTUnwrap(RawDecode.filter(data: try raw(),

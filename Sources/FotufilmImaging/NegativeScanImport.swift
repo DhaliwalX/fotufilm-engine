@@ -66,6 +66,9 @@ public enum NegativeScanImport {
             guard let nativeOut = filter.outputImage.map(atOrigin) else { throw Failure.unreadable }
             let naturalWidth = Int(nativeOut.extent.width.rounded())
             let naturalHeight = Int(nativeOut.extent.height.rounded())
+            if let own = developed(data, as: filter, targetLongEdge: targetLongEdge) {
+                return (own, naturalWidth, naturalHeight, capture)
+            }
             var image = nativeOut
             if let targetLongEdge, targetLongEdge > 0,
                max(nativeOut.extent.width, nativeOut.extent.height) > CGFloat(targetLongEdge) + 0.5 {
@@ -134,6 +137,26 @@ public enum NegativeScanImport {
         return filter
     }
 
+    /// What the app's own decoder (`RawDecode.developer`) makes of a scan, with the balance, matrix
+    /// and brightness that `filter` has, so that either picture can stand in for the other. Unlike
+    /// Core Image's, it is made only once, however often it is drawn. Nil without such a decoder, or
+    /// where it leaves the file to Core Image.
+    private static func developed(_ data: Data, as filter: CIRAWFilter,
+                                  targetLongEdge: Int?) -> CIImage? {
+        let target = targetLongEdge.flatMap { $0 > 0 ? $0 : nil }
+        guard let developer = RawDecode.developer, !filter.isLocalToneMapSupported,
+              let description = filter.outputImage?.debugDescription,
+              let development = RawDecode.Development(
+                description: description, size: filter.nativeSize, orientation: filter.orientation,
+                baselineExposure: 0, correctsLens: false,
+                recipe: .init(targetLongEdge: target, correctsLens: false,
+                              recoversHighlights: false, noiseRemoval: 0)),
+              let image = developer(data, development) else { return nil }
+        guard let target, max(image.extent.width, image.extent.height) > CGFloat(target) + 0.5
+        else { return image }
+        return atOrigin(ImageResampling.downsample(image, longEdge: target))
+    }
+
     /// What `data` says of how its scan was made and how `decode` decodes it: the camera the
     /// file names and, of a camera RAW, the white it is decoded on and the matrix its channels
     /// are mixed with. The matrix is looked for only where a reading would take it, of a camera
@@ -164,7 +187,8 @@ public enum NegativeScanImport {
             // A decoder mixes one camera's channels one way on one white, and a roll's frames
             // are mostly scanned on the same: the matrix found for one serves the rest.
             let key = "\(camera.make ?? "")|\(camera.model ?? "")|\(kelvin)|\(white.x)|\(white.y)"
-            source.matrix = DecoderMatrices.shared.matrix(key) {
+            source.matrix = filter.outputImage.flatMap(RawDecode.cameraMatrix(of:))
+                ?? DecoderMatrices.shared.matrix(key) {
                 decoderMatrix(data: data, identifierHint: identifierHint)?
                     .flatMap { [$0.x, $0.y, $0.z] }
             }
@@ -209,10 +233,11 @@ public enum NegativeScanImport {
     static let matrixProbeTint: Float = 80
 
     /// The matrix `decode` mixes a camera RAW's balanced channels into the film space with,
-    /// rows the scan's red, green and blue. The decoder does not say it, so it is found from
-    /// small decodes of the file on its own white and on two others of the same colour
-    /// temperature, one greener and one pinker (`NegativeScanDecoderMatrix`). Nil where they do
-    /// not show one matrix: a DNG's, whose white is adapted after its matrix.
+    /// rows the scan's red, green and blue, where the decoder does not say it
+    /// (`RawDecode.cameraMatrix`). It is found from small decodes of the file on its own white and
+    /// on two others of the same colour temperature, one greener and one pinker
+    /// (`NegativeScanDecoderMatrix`). Nil where they do not show one matrix: a DNG's, whose white
+    /// is adapted after its matrix.
     static func decoderMatrix(data: Data, identifierHint: String? = nil) -> [SIMD3<Float>]? {
         withContext { context in
         func pixels(tint: Float) -> [SIMD3<Float>]? {
