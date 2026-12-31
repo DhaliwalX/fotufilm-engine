@@ -1709,6 +1709,53 @@ def import_transmission_print(pid, display_name, dyes_raw, sens_raw, curve_param
     })
 
 
+def import_silver_print(pid, display_name, sens_raw, curve_params, mid_density, dye_sets, base_supports,
+                        sensitometries, transmission_prints):
+    """A black-and-white release print: one silver record, stated as three equal ones that each carry a
+    third of its flat density. It has no LAD aim, so mid-grey is `mid_density` above clear film."""
+    dmin = curve_params[0]
+    mid_lh = inv_param_curve_tuple(curve_params, dmin + mid_density)
+    points = []
+    for i in range(151):
+        delta = -1.5 + 3.0 * i / 150.0
+        d = eval_param_curve_tuple(curve_params, delta + mid_lh) - dmin
+        points.append({"log_h": round(delta, 6), "density": round(max(0.0, d / 3.0), 6)})
+    sens = [max(0.0, v) for v in continued_tails_81(sens_raw)]
+    dye_sets.append({
+        "id": f"dyes_{pid}",
+        "polarity": "Positive",
+        "unit_dyes": [sampled_curve([1.0] * kSpectralBands)] * 3,
+        "callier_q": [1.0, 1.0, 1.0],
+    })
+    base_supports.append({
+        "id": f"base_{pid}",
+        "base_mask_spectrum": sampled_curve([0.0] * kSpectralBands),
+        "thickness_um": 120.0,
+        "refractive_index": 1.50,
+    })
+    sensitometries.append({
+        "id": f"sens_{pid}",
+        "iso": 12.0,
+        "reference_illuminant_kelvin": 3200.0,
+        "spectral_sensitivities": [sampled_curve(sens)] * 3,
+        "conditions": [{
+            "push_pull_stops": 0.0,
+            "curves": [{"layer": name, "basis": "AnalyticalNet", "points": points} for name in kLayerNames],
+        }],
+    })
+    transmission_prints.append({
+        "id": pid,
+        "display_name": display_name,
+        "is_intermediate": False,
+        "dye_set_id": f"dyes_{pid}",
+        "base_support_id": f"base_{pid}",
+        "optical_stack_id": "opt_vision500t",
+        "sensitometry_id": f"sens_{pid}",
+        "granularity_id": "grain_vision500t",
+        "timing_offset_logh": [0.0, 0.0, 0.0],
+    })
+
+
 def import_measured_color_paper(pid, display_name, dyes_raw, neutral_amounts, sens_raw,
                                 curve_params, base_refl, positive_working,
                                 dye_sets, reflection_papers):
@@ -1943,6 +1990,14 @@ def build_pack_json(stocks_dir: Path | None,
                 pid, dname, dyes, sens, cparams, lad, sens_above_min,
                 mg_trans, t3200_norm, dye_sets, base_supports, sensitometries, transmission_prints,
                 keep_raw_sens=False,
+            )
+        silver_path = core_swift_dir / "Kodak2302PrintSpectra.swift"
+        if silver_path.exists():
+            silver_txt = silver_path.read_text()
+            import_silver_print(
+                "kodak-2302", "Kodak Black-and-White Print Film 2302",
+                extract_swift_1d_array(silver_txt, "sensitivity"), extract_swift_curve(silver_txt, "curve"), 1.0,
+                dye_sets, base_supports, sensitometries, transmission_prints,
             )
 
     # ------------------------------------------------------------------

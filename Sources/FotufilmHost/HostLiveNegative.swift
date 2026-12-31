@@ -1180,6 +1180,7 @@ final class HostLiveNegative {
         case .eternaCP3521XD: return try requirePrint("eterna-cp-3521xd")
         case .exr5386:        return try requirePrint("exr-5386")
         case .agfaCP30:       return try requirePrint("agfa-cp30")
+        case .kodak2302:      return try requirePrint("kodak-2302")
         case .ektacolorEdge:  return stock.isMonochrome ? (FF_MEDIUM_REFLECTION_PAPER_VC, "vc_bw_multigrade") : try requireColorPaper("ektacolor-edge")
         case .enduraPremier:  return stock.isMonochrome ? (FF_MEDIUM_REFLECTION_PAPER_VC, "vc_bw_multigrade") : try requireColorPaper("endura-premier")
         case .crystalArchive: return stock.isMonochrome ? (FF_MEDIUM_REFLECTION_PAPER_VC, "vc_bw_multigrade") : try requireColorPaper("crystal-archive")
