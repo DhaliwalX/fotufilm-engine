@@ -445,8 +445,8 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
         final sidebar = roomy ? _sidebar : _drawer;
         final left = roomy && _sidebar ? _sidebarWidth : 0.0;
         final informs = _informs && selected.isNotEmpty;
-        final right =
-            informs && width - left - PhotoInfoPanel.width >= _leastDesk ? PhotoInfoPanel.width : 0.0;
+        final beside = width - left - PhotoInfoPanel.width >= _leastDesk;
+        final right = informs && beside ? PhotoInfoPanel.width : 0.0;
         return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           LibraryBar(
             sidebar: sidebar,
@@ -472,15 +472,22 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
           Expanded(
             child: ClipRect(
               child: Stack(children: [
-                Positioned(
-                  left: left,
-                  right: right,
-                  top: 0,
-                  bottom: 0,
+                // The desk's edges move with the sidebars'.
+                SpringBuilder(
+                  value: left,
+                  within: .25,
+                  builder: (context, left, desk) => SpringBuilder(
+                    value: right,
+                    within: .25,
+                    builder: (context, right, desk) =>
+                        Positioned(left: left, right: right, top: 0, bottom: 0, child: desk!),
+                    child: desk,
+                  ),
                   child: DeskView(
                     key: _desk,
                     library: library,
                     place: '${_scope.folderId}/$path',
+                    width: width - left - right,
                     sides: (left, right),
                     title: folder == null ? null : (path.isEmpty ? folder.name : path.split('/').last),
                     detail: folder == null || photos.isEmpty
@@ -552,7 +559,7 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
                   left: false,
                   width: PhotoInfoPanel.width,
                   // Over the desk, it leaves the bar at its foot clear.
-                  bottom: right > 0 ? 0 : 86,
+                  bottom: beside ? 0 : 86,
                   child: !informs
                       ? null
                       : PhotoInfoPanel(

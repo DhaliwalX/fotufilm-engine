@@ -117,23 +117,27 @@ class _LibraryBarState extends State<LibraryBar> {
               ),
             ),
           ),
-          if (step != null) ...[
-            const SizedBox(width: 8),
-            group([
-              QuietButton(
-                  icon: 'minus',
-                  tooltip: 'Smaller prints',
-                  onPressed: widget.size.stepped(larger: false) == null
-                      ? null
-                      : () => step(larger: false)),
-              QuietButton(
-                  icon: 'plus',
-                  tooltip: 'Larger prints',
-                  onPressed: widget.size.stepped(larger: true) == null
-                      ? null
-                      : () => step(larger: true)),
-            ]),
-          ],
+          SpringSlot(
+            child: step == null
+                ? null
+                : Padding(
+                    padding: const EdgeInsets.only(left: 8),
+                    child: group([
+                      QuietButton(
+                          icon: 'minus',
+                          tooltip: 'Smaller prints',
+                          onPressed: widget.size.stepped(larger: false) == null
+                              ? null
+                              : () => step(larger: false)),
+                      QuietButton(
+                          icon: 'plus',
+                          tooltip: 'Larger prints',
+                          onPressed: widget.size.stepped(larger: true) == null
+                              ? null
+                              : () => step(larger: true)),
+                    ]),
+                  ),
+          ),
           const SizedBox(width: 8),
           group([
             Builder(

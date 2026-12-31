@@ -326,29 +326,35 @@ class _WorkspaceState extends State<Workspace> {
     if (total <= compactMaxWidth) return _compactPanels(context, constraints);
     final beside = isNegative(editor.edit) && editor.foldersOpen;
     final preferred = layout.preferred;
-    var folders = beside ? preferred.library : 0.0;
-    var inspector = editor.inspectorOpen ? preferred.inspector : Metrics.railWidth;
-    final excess = folders + inspector + Metrics.pictureMin - total;
-    if (excess > 0 && editor.inspectorOpen) {
-      inspector = math.max(Metrics.inspectorMin, inspector - excess);
-    }
-    final still = folders + inspector + Metrics.pictureMin - total;
-    if (still > 0 && beside) folders = math.max(Metrics.foldersMin, folders - still);
+    var folders = preferred.library, inspector = preferred.inspector;
+    final room = total - Metrics.pictureMin - (beside ? folders : 0);
+    if (inspector > room) inspector = math.max(Metrics.inspectorMin, room);
+    final left = total - Metrics.pictureMin - (editor.inspectorOpen ? inspector : Metrics.railWidth);
+    if (folders > left) folders = math.max(Metrics.foldersMin, left);
     // The resizers straddle the panels' edges, over the panels.
     const hit = Metrics.resizerHit;
     return Stack(children: [
       Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        if (beside) SizedBox(width: folders, child: NegativeFoldersPanel(editor: editor)),
+        SpringPresence(
+          arriving: Springs.smooth,
+          builder: (context, shown, child) => SpringEdge(
+              shown: shown, side: AxisDirection.left, child: SizedBox(width: folders, child: child)),
+          child: beside ? NegativeFoldersPanel(editor: editor) : null,
+        ),
         Expanded(
           // The picture's own state stays as the folders come and go.
           key: const ValueKey('viewer'),
           child: EditorViewer(editor: editor, onOpen: _open, dropping: _dropping),
         ),
-        SizedBox(
-          width: inspector,
-          child: editor.inspectorOpen
-              ? EditorInspector(editor: editor)
-              : InspectorRail(editor: editor),
+        SpringBuilder(
+          value: editor.inspectorOpen ? 1 : 0,
+          builder: (context, shown, child) => _InspectorSide(
+              shown: shown, width: inspector, rail: InspectorRail(editor: editor), child: child!),
+          child: IgnorePointer(
+            ignoring: !editor.inspectorOpen,
+            child: ExcludeFocus(
+                excluding: !editor.inspectorOpen, child: EditorInspector(editor: editor)),
+          ),
         ),
       ]),
       if (beside)
@@ -428,14 +434,20 @@ class _WorkspaceState extends State<Workspace> {
         Expanded(
           child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Expanded(child: EditorViewer(editor: editor, onOpen: _open, dropping: _dropping)),
-            if (open)
-              SizedBox(
-                width: width,
-                child: ClipRRect(
-                  borderRadius: const BorderRadius.only(topLeft: Radius.circular(18)),
-                  child: ColoredBox(color: palette.panel, child: docked),
-                ),
-              ),
+            SpringPresence(
+              arriving: Springs.smooth,
+              builder: (context, shown, child) =>
+                  SpringEdge(shown: shown, side: AxisDirection.right, child: child),
+              child: !open
+                  ? null
+                  : SizedBox(
+                      width: width,
+                      child: ClipRRect(
+                        borderRadius: const BorderRadius.only(topLeft: Radius.circular(18)),
+                        child: ColoredBox(color: palette.panel, child: docked),
+                      ),
+                    ),
+            ),
           ]),
         ),
         rail,
@@ -476,6 +488,36 @@ class _WorkspaceState extends State<Workspace> {
       rail,
     ]);
   }
+}
+
+/// The inspector by how far out it is, over the rail that is there while it is closed.
+class _InspectorSide extends StatelessWidget {
+  const _InspectorSide(
+      {required this.shown, required this.width, required this.rail, required this.child});
+  final double shown, width;
+  final Widget rail, child;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: math.max(0, Metrics.railWidth + (width - Metrics.railWidth) * shown),
+        child: ClipRect(
+          child: Stack(children: [
+            // It keeps its width on the way, so nothing in it is laid out again.
+            if (shown > 0) Positioned(left: 0, top: 0, bottom: 0, width: width, child: child),
+            if (shown < 1)
+              Positioned(
+                right: 0,
+                top: 0,
+                bottom: 0,
+                width: Metrics.railWidth,
+                child: IgnorePointer(
+                  ignoring: shown > .5,
+                  child: Opacity(opacity: (1 - shown).clamp(0.0, 1.0), child: rail),
+                ),
+              ),
+          ]),
+        ),
+      );
 }
 
 /// The compact dock's grabber: dragged, it sets the dock's height, and pulled down or tapped, it

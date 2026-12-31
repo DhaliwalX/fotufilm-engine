@@ -8,6 +8,7 @@ import 'focus.dart';
 import 'icons.dart';
 import 'pointers.dart';
 import 'progress_ring.dart';
+import 'spring.dart';
 import 'tooltip.dart';
 
 /// Tracks hover and press for a control that tints itself. A control that opens a menu or a
@@ -157,25 +158,33 @@ class _QuietButtonState extends State<QuietButton> with PointerTint {
         selected: widget.selected ? true : null,
         expanded: widget.expanded,
         radius: radius,
-        child: Container(
-          height: widget.size,
-          constraints: BoxConstraints(minWidth: widget.size),
-          padding: widget.label == null ? null : const EdgeInsets.symmetric(horizontal: 8),
-          decoration: fill == null
-              ? BoxDecoration(color: bg, borderRadius: BorderRadius.circular(radius))
-              : ShapeDecoration(
-                  color: bg,
-                  shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(radius))),
-          // Centred in its own width, so a text button under a stretching column stays its size.
-          child: Center(
-            widthFactor: 1,
-            child: widget.label != null
-              ? Text(widget.label!, style: editorText(context, color: fg))
-              : widget.busy
-              ? ProgressRing(size: widget.iconSize * .8)
-              : RotatedBox(
-                  quarterTurns: widget.upsideDown ? 2 : 0,
-                  child: AppIcon(widget.icon!, size: widget.iconSize, color: fg)),
+        // Chosen, pointed to or no longer offered, it changes over rather than at once.
+        child: SpringColor(
+          color: bg ?? palette.hover.withValues(alpha: 0),
+          child: SpringColor(
+            color: fg,
+            // Centred in its own width, so a text button under a stretching column stays its size.
+            builder: (context, fg, _) => Center(
+              widthFactor: 1,
+              child: widget.label != null
+                  ? Text(widget.label!, style: editorText(context, color: fg))
+                  : widget.busy
+                      ? ProgressRing(size: widget.iconSize * .8)
+                      : RotatedBox(
+                          quarterTurns: widget.upsideDown ? 2 : 0,
+                          child: AppIcon(widget.icon!, size: widget.iconSize, color: fg)),
+            ),
+          ),
+          builder: (context, bg, child) => Container(
+            height: widget.size,
+            constraints: BoxConstraints(minWidth: widget.size),
+            padding: widget.label == null ? null : const EdgeInsets.symmetric(horizontal: 8),
+            decoration: fill == null
+                ? BoxDecoration(color: bg, borderRadius: BorderRadius.circular(radius))
+                : ShapeDecoration(
+                    color: bg,
+                    shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(radius))),
+            child: child,
           ),
         ),
       ),

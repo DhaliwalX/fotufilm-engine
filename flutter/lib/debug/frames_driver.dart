@@ -21,7 +21,7 @@
 //                                     has its picture, and logs how many had after each while
 //   {"timings": true}                 notes every frame until {"timings": false}, which logs them
 //
-// Logs the refreshes between frames (how many were missed), the time Flutter took to build and
+// Logs the refreshes between frames (how many were missed, and when), the time Flutter took to build and
 // raster each, how the native photo layer kept up, and how many develops reached the screen meanwhile.
 import 'dart:async';
 import 'dart:io';
@@ -168,6 +168,13 @@ void _time(bool on, void Function(String) log) {
   final gaps = [for (var i = 1; i < starts.length; i++) (starts[i] - starts[i - 1]) / 1000]..sort();
   final late = gaps.where((g) => g > 25).length;
   if (gaps.isNotEmpty) log('  $late of ${gaps.length} came late, the most ${gaps.last.toStringAsFixed(0)} ms');
+  if (late > 0) {
+    log('  late: ${[
+      for (var i = 1; i < starts.length; i++)
+        if (starts[i] - starts[i - 1] > 25000)
+          '${((starts[i] - starts[i - 1]) / 1000).round()} ms after ${((starts[i - 1] - starts.first) / 1000).round()}',
+    ].join(', ')}');
+  }
   log('frames ${_timings.length} build ${spread((t) => t.buildDuration)} '
       'raster ${spread((t) => t.rasterDuration)}');
 }

@@ -4,7 +4,8 @@
 // Zooming goes from one of a few sizes to the next (DeskSize). Between two of them the one desk
 // shrinks or grows into the other about the print under the pointer, which lies at the same place
 // and size in both, while the prints around it change from the rows of the one into the rows of
-// the other. What else changes on it, another folder's photos or the room at its sides, fades over.
+// the other. What else changes on it, another folder's photos or the room at its sides, fades over;
+// as a sidebar comes or goes, the rows as they were and as they will be fill what is left meanwhile.
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -43,6 +44,7 @@ class DeskView extends StatefulWidget {
     this.onClear,
     this.onMenu,
     this.onKey,
+    this.width,
     this.sides = (0, 0),
     this.bottom = 24,
     this.empty,
@@ -52,6 +54,10 @@ class DeskView extends StatefulWidget {
 
   /// Which photos are on the desk; each place is found again as far down as it was left.
   final String place;
+
+  /// How wide the desk is once its sides are at rest, which it is laid out for on the way; as wide
+  /// as there is room for unless given.
+  final double? width;
 
   /// The room taken from the desk at its left and right.
   final (double, double) sides;
@@ -93,11 +99,12 @@ class _Passage {
   final double growth, nominal;
 }
 
-/// On the way from what was on the desk to what is: how it lay, and how far over from here.
+/// On the way from what was on the desk to what is: how it lay, and how far down the view the two
+/// agree where their widths differ.
 class _Turn {
-  _Turn(this.from, this.offset, this.over);
+  _Turn(this.from, this.offset, this.level);
   final DeskLayout from;
-  final double offset, over;
+  final double offset, level;
 }
 
 class _Repaint extends ChangeNotifier {
@@ -118,6 +125,9 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
 
   DeskLayout? _layout;
   Object? _laidFrom;
+
+  /// The one before it, which closing a sidebar again goes back to.
+  (Object, DeskLayout)? _laidBefore;
   Size _viewport = Size.zero;
   int _shapes = 0;
 
@@ -138,7 +148,10 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
       _viewport.width, size, w.photos, w.sort, w.title, w.detail, w.bottom, _shapes, //
     );
     if (_layout != null && from == _laidFrom) return _layout!;
+    final before = _laidBefore;
+    if (_layout case final layout?) _laidBefore = (_laidFrom!, layout);
     _laidFrom = from;
+    if (before != null && before.$1 == from) return _layout = before.$2;
     return _layout = DeskLayout(
       width: _viewport.width,
       size: size,
@@ -214,8 +227,13 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
       _landAtOnce();
       _holds = old.place == widget.place;
       if (_layout case final from? when !MediaQuery.disableAnimationsOf(context)) {
-        final turn = _turn = _Turn(from, _offset, old.sides.$1 - widget.sides.$1);
-        _turning.value = 0;
+        // Turned back on the way, it goes on from there.
+        final back = _turn != null && old.place == widget.place && _turn!.from == _laidBefore?.$2;
+        final over = back ? 1 - _turning.value.clamp(0.0, 1.0) : 0.0;
+        final held = _holds && widget.focusKey != null ? from.placeOf(widget.focusKey!) : null;
+        final level = held == null ? 0.0 : held.center.dy - _offset;
+        final turn = _turn = _Turn(from, _offset, level > 0 && level < _viewport.height ? level : 0);
+        _turning.value = over;
         _turning.springTo(1, spring: Springs.smooth).whenComplete(() {
           if (_turn != turn) return;
           _turn = null;
@@ -670,12 +688,20 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
   // ── Drawing ─────────────────────────────────────────────────────────────────────────────
 
   void _paint(Canvas canvas, Size size) {
-    final view = Offset.zero & size, layout = _layout;
+    final layout = _layout;
     // The whole view is painted, so the colour conversion over it covers exactly that.
     canvas
-      ..clipRect(view)
-      ..drawRect(view, Paint()..color = _brush.colors.surface);
-    if (layout == null) return;
+      ..clipRect(Offset.zero & size)
+      ..drawRect(Offset.zero & size, Paint()..color = _brush.colors.surface);
+    if (layout == null || _viewport.isEmpty) return;
+    // While a sidebar is on its way the desk is not yet as wide as it is laid out for.
+    final fit = size.width / _viewport.width;
+    final level = _turn?.level ?? 0;
+    canvas
+      ..translate(0, level * (1 - fit))
+      ..scale(fit);
+    final view = Rect.fromLTRB(
+        0, level * (1 - 1 / fit), _viewport.width, level + (size.height - level) / fit);
     if (_passage case final passage?) {
       // Each half of the way has one of the two solid, so the desk never shows through the print.
       final way = _way.value.clamp(0.0, 1.0), scale = math.pow(passage.growth, way).toDouble();
@@ -697,12 +723,10 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
       final t = _turning.value.clamp(0.0, 1.0);
       _sheet(canvas, view, layout, _offset);
       _faded(canvas, view, 1 - t, () {
-        canvas
-          ..save()
-          ..drawRect(view, Paint()..color = _brush.colors.surface)
-          ..translate(turn.over, 0);
-        _sheet(canvas, view.translate(-turn.over, 0), turn.from, turn.offset);
-        canvas.restore();
+        canvas.drawRect(view, Paint()..color = _brush.colors.surface);
+        final lies = Offset(0, level);
+        _scaled(canvas, view, turn.from, turn.offset,
+            from: lies, to: lies, scale: _viewport.width / turn.from.width);
       });
       return;
     }
@@ -846,7 +870,7 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final desk = LayoutBuilder(builder: (context, constraints) {
-      final layout = _layOut(constraints.biggest);
+      final layout = _layOut(Size(widget.width ?? constraints.maxWidth, constraints.maxHeight));
       return Stack(children: [
         Positioned.fill(
           child: ClipRect(

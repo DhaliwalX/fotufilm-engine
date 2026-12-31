@@ -176,7 +176,7 @@ class _PresenceState extends State<_Presence> with SingleTickerProviderStateMixi
   late final Animation<double> _shown = _controller.drive(springUnit);
 
   bool get _still =>
-      WidgetsBinding.instance.platformDispatcher.accessibilityFeatures.disableAnimations;
+      context.getInheritedWidgetOfExactType<MediaQuery>()?.data.disableAnimations ?? false;
 
   @override
   void initState() {

@@ -439,6 +439,17 @@ void main() {
       final editor = await show(tester);
       expect(room(tester), 1400 - 250);
       await tester.tap(find.byWidgetPredicate((w) => w is QuietButton && w.icon == 'sidebar'));
+      await tester.pump();
+      final after = layout(tester);
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      // The desk's edge keeps to the sidebar's, and the rows are laid out once for the whole way.
+      expect(room(tester), inExclusiveRange(1150, 1400));
+      expect(tester.getTopRight(find.byType(LibraryFolders)).dx,
+          closeTo(tester.getTopLeft(desk()).dx, .5));
+      expect(after.width, 1400);
+      expect(layout(tester), same(after));
       await tester.pumpAndSettle();
       expect(room(tester), 1400);
       expect(find.text('Japan'), findsNothing);
