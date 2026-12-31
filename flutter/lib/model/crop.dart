@@ -138,14 +138,7 @@ class CropTool {
     moveSequence++;
     lastMove = direction;
     lastMoveHandle = doc.handle;
-    final changes = <String, dynamic>{
-      'rotation': next['rotation'],
-      'flip': next['flip'],
-      'ratio': next['ratio'],
-      'crop': next['crop'],
-      if (next.containsKey('negative')) 'negative': next['negative'],
-    };
-    editor.change(changes, renderDelay: orientationRenderDelay);
+    editor.change(next, renderDelay: orientationRenderDelay);
   }
 
   /// A quarter turn left (90° counter-clockwise as shown on screen).
@@ -166,19 +159,13 @@ class CropTool {
   /// Maps raw-image `(straighten, perspectiveV, perspectiveH)` into the oriented frame of `edit`.
   static (double, double, double) _orientScenePerspective(
       double straighten, double v, double h, Json edit) {
-    final rot = (((edit['rotation'] as num?) ?? 0).toInt() % 4 + 4) % 4;
-    var (rv, rh) = switch (rot) {
-      1 => (-h, v),
-      2 => (-v, -h),
-      3 => (h, -v),
-      _ => (v, h),
-    };
-    var rs = straighten;
-    if (edit['flip'] == true) {
-      rs = -rs;
-      rh = -rh;
+    var turned = <String, dynamic>{'straighten': straighten, 'perspectiveV': v, 'perspectiveH': h};
+    for (var i = ((edit['rotation'] as num?) ?? 0).toInt() % 4; i > 0; i--) {
+      turned = movedEdit(turned, FrameMove.left);
     }
-    return (rs, rv, rh);
+    if (edit['flip'] == true) turned = movedEdit(turned, FrameMove.mirror);
+    double of(String key) => (turned[key] as num).toDouble();
+    return (of('straighten'), of('perspectiveV'), of('perspectiveH'));
   }
 
   /// Detects film-holder / rebate boundaries (for scanned negatives) or uniform scan / matte /
@@ -337,64 +324,88 @@ Json? areaThrough(Json edit, List<Offset> Function(List<Offset> area) move) {
   return {...negative, 'area': cropJson(move(cropPoints(area)))};
 }
 
-/// What a quarter turn of `edit`'s stored `rotation` changes: a turn left of a frame that is not
-/// flipped, and right of one that is, since the frame is turned before it is flipped.
-Json turnedLeft(Json edit) {
-  final mirrored = edit['flip'] == true;
-  return {
-    'rotation': (((edit['rotation'] as num?) ?? 0).toInt() + 1) % 4,
-    'ratio': 'free',
-    'crop': (edit['cropShape'] as String? ?? 'rectangle') == 'corners'
-        ? cropJson(rotatedCrop(cropPoints(edit['crop']), mirrored: mirrored))
-        : fullCrop(),
-    'negative': ?areaThrough(edit, (area) => rotatedCrop(area, mirrored: mirrored)),
-  };
-}
-
-/// What a horizontal flip changes of `edit`: the picture as shown, left for right.
-Json flipped(Json edit) {
-  final pts = cropPoints(edit['crop']);
-  return {
-    'flip': edit['flip'] != true,
-    if (!isFullCrop(pts)) 'crop': cropJson(flippedCrop(pts)),
-    'negative': ?areaThrough(edit, flippedCrop),
-  };
-}
-
-/// What a vertical flip changes of `edit`: the picture as shown, top for bottom.
-Json flippedVertical(Json edit) {
-  final pts = cropPoints(edit['crop']);
-  return {
-    'rotation': (((edit['rotation'] as num?) ?? 0).toInt() + 2) % 4,
-    'flip': edit['flip'] != true,
-    if (!isFullCrop(pts)) 'crop': cropJson(flippedVerticalCrop(pts)),
-    'negative': ?areaThrough(edit, flippedVerticalCrop),
-  };
-}
-
 /// A move of the picture as it is shown, whichever way its edit has it turned and flipped.
-enum FrameMove { left, right, mirror, upsideDown }
+enum FrameMove {
+  left,
+  right,
+  mirror,
+  upsideDown;
+
+  /// The corners of a crop or an area moved with the frame they are drawn on. Rounded far below a
+  /// pixel, so that turning all the way round comes back to the same crop.
+  List<Offset> corners(List<Offset> points) {
+    final moved = switch (this) {
+      left => rotatedCrop(points),
+      right => rotatedCrop(points, mirrored: true),
+      mirror => flippedCrop(points),
+      upsideDown => flippedVerticalCrop(points),
+    };
+    return [for (final p in moved) Offset(_settled(p.dx), _settled(p.dy))];
+  }
+
+  /// A point of the frame, from 0 to 1 each way.
+  (T, T) _point<T extends num>(T x, T y, T Function(T v) other) => switch (this) {
+        left => (y, other(x)),
+        right => (other(y), x),
+        mirror => (other(x), y),
+        upsideDown => (x, other(y)),
+      };
+}
 
 /// `edit` with the picture moved as it shows: a quarter turn left or right, left for right
-/// (`mirror`), or top for bottom (`upsideDown`).
+/// (`mirror`), or top for bottom (`upsideDown`). Everything placed on the picture moves with it:
+/// the crop, the straightening and perspective it is drawn on, a negative's picture area, the
+/// metered area, the chosen subject and the part a film border shows.
 Json movedEdit(Json edit, FrameMove move) {
-  var next = Map<String, dynamic>.of(edit);
-  void turn(int times) {
-    for (var i = 0; i < times; i++) {
-      next = {...next, ...turnedLeft(next)};
-    }
-  }
-
-  final mirrored = edit['flip'] == true;
-  switch (move) {
-    case FrameMove.left:
-      turn(mirrored ? 3 : 1);
-    case FrameMove.right:
-      turn(mirrored ? 1 : 3);
-    case FrameMove.mirror:
-      next = {...next, ...flipped(next)};
-    case FrameMove.upsideDown:
-      next = {...next, ...flippedVertical(next)};
-  }
-  return next;
+  final flipped = edit['flip'] == true;
+  final turns = switch (move) {
+    // The frame is turned before it is flipped, so a flipped one turns the other way.
+    FrameMove.left => flipped ? 3 : 1,
+    FrameMove.right => flipped ? 1 : 3,
+    FrameMove.mirror => 0,
+    FrameMove.upsideDown => 2,
+  };
+  final mirrors = move == FrameMove.mirror || move == FrameMove.upsideDown;
+  num of(String key) => (edit[key] as num?) ?? 0;
+  num less(num v) => v == 0 ? 0 : -v;
+  // Tilting the frame up reads as tilting it sideways once it is turned.
+  final (vertical, horizontal) = switch (move) {
+    FrameMove.left => (of('perspectiveH'), less(of('perspectiveV'))),
+    FrameMove.right => (less(of('perspectiveH')), of('perspectiveV')),
+    FrameMove.mirror => (of('perspectiveV'), less(of('perspectiveH'))),
+    FrameMove.upsideDown => (less(of('perspectiveV')), of('perspectiveH')),
+  };
+  final crop = cropPoints(edit['crop']);
+  final metered = edit['meterRegion'], framing = edit['printFrameFraming'];
+  final selective = edit['selective'], at = selective is Map ? selective['point'] : null;
+  return {
+    ...edit,
+    'rotation': (of('rotation').toInt() + turns) % 4,
+    'flip': flipped != mirrors,
+    if (mirrors && edit['straighten'] != null) 'straighten': less(of('straighten')),
+    if (edit['perspectiveV'] != null || edit['perspectiveH'] != null) ...{
+      'perspectiveV': vertical,
+      'perspectiveH': horizontal,
+    },
+    'crop': isFullCrop(crop) ? fullCrop() : cropJson(move.corners(crop)),
+    'negative': ?areaThrough(edit, move.corners),
+    if (metered case [final num x, final num y, final num w, final num h])
+      'meterRegion': _region(move.corners(
+          rectangleCrop(x.toDouble(), y.toDouble(), (x + w).toDouble(), (y + h).toDouble()))),
+    if (at case [final num x, final num y])
+      'selective': {
+        ...(selective as Map).cast<String, dynamic>(),
+        'point': _pair(move._point<num>(x, y, (v) => _settled(1 - v.toDouble()))),
+      },
+    if (framing case [final num x, final num y])
+      'printFrameFraming': _pair(move._point<num>(x, y, less)),
+  };
 }
+
+List<num> _pair((num, num) p) => [p.$1, p.$2];
+
+/// A rectangle's corners as the metered area is kept: left, top, width and height.
+List<num> _region(List<Offset> c) =>
+    [c[0].dx, c[0].dy, _settled(c[2].dx - c[0].dx), _settled(c[2].dy - c[0].dy)];
+
+double _settled(double v) => (v * 1e12).roundToDouble() / 1e12;

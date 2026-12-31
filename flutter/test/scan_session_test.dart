@@ -971,7 +971,7 @@ void main() {
       // A frame turned keeps the area on its picture, and takes a new one as it is turned.
       scan.move(first, FrameMove.left);
       await settle();
-      expect(measured(), cropJson(rotatedCrop(picked)));
+      expect(measured(), cropJson(FrameMove.left.corners(picked)));
       final wider = rectangleCrop(.12, .15, .8, .85);
       scan.setArea(wider);
       await settle();
