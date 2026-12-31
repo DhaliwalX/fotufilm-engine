@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fotufilm_flutter/model/catalogue.dart';
+import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/library_files.dart';
 import 'package:fotufilm_flutter/model/library_model.dart';
 
@@ -10,6 +12,8 @@ LibraryPhoto photo(String path, {int modified = 0, String folder = 'f'}) =>
 List<String> names(List<LibraryPhoto> photos) => [for (final p in photos) p.path];
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test('names sort naturally, a raw beside its JPEG', () {
     final photos = [photo('IMG_10.jpg'), photo('IMG_9.jpg'), photo('IMG_9.arw'), photo('Photo 2.jpg'), photo('Photo.jpg')];
     expect(names(sortedPhotos([photos], const {}, 'name')),
@@ -70,6 +74,34 @@ void main() {
     expect(folderItems('/p/z.png', [('a.png', 1, 0)]), ['/p/z.png']);
     expect(stripPath('/home/someone/Pictures/a.png'), '~/Pictures/a.png');
     expect(stripPath('/folders/k3x9/Roll 1/a.png'), 'Roll 1/a.png');
+  });
+
+  test('a rename keeps the extension, which would otherwise take the photo out of the library',
+      () async {
+    final root = Directory.systemTemp.createTempSync('fotufilm-rename-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final file = File('${root.path}/one.jpg')..createSync();
+    final library = EditorModel(await Catalogue.load()).library..error = 'An earlier fault.';
+    final to = await library.renameAt(file.path, 'Harbour v1.2');
+    expect((to, library.error), ('${root.path}/Harbour v1.2.jpg', null));
+    expect(await library.renameAt(to!, 'three.JPEG'), '${root.path}/three.JPEG');
+  });
+
+  test('a place counts a folder inside another of its kind once', () async {
+    final library = EditorModel(await Catalogue.load()).library;
+    LibraryFolder folder(String path, int photos, {bool negative = false}) =>
+        LibraryFolder(id: path, path: path, name: path, added: 1, negative: negative)
+          ..photos = [
+            for (var i = 0; i < photos; i++)
+              LibraryPhoto(folderId: path, root: path, path: '$i.jpg', size: 1, modified: 1),
+          ];
+    library.folders.addAll([
+      folder('/trips/japan', 2),
+      folder('/trips', 5),
+      folder('/trips 2', 1),
+      folder('/trips/roll', 3, negative: true),
+    ]);
+    expect((library.countOf(allPhotos), library.countOf(allNegatives)), (6, 3));
   });
 
   test('names a folder can hold', () {

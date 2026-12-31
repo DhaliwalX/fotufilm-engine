@@ -9,19 +9,19 @@ const rawExtensions = [
   'raw', 'rwl', 'pef', 'ptx', 'srw', '3fr', 'fff', 'iiq', 'kdc', 'dcr', 'mrw', 'mos', 'erf',
   'mef', 'mdc', 'x3f',
 ];
-const _imageExtensions = [
+const imageExtensions = [
   'jpg', 'jpeg', 'png', 'webp', 'avif', 'gif', 'bmp', 'heic', 'heif', 'tif', 'tiff', 'exr', //
 ];
 const _videoExtensions = ['mp4', 'mov', 'm4v', 'webm', 'mkv'];
 
 /// Every extension a library folder shows, chosen by name alone (`LIBRARY_EXTENSIONS`).
-const libraryExtensions = {...rawExtensions, ..._imageExtensions, ..._videoExtensions};
+const libraryExtensions = {...rawExtensions, ...imageExtensions, ..._videoExtensions};
 
 /// 'raw', 'image', 'video', or null for a file the library leaves out (`libraryMediaKind`).
 String? libraryMediaKind(String name) {
   final extension = name.split('.').last.toLowerCase();
   if (rawExtensions.contains(extension)) return 'raw';
-  if (_imageExtensions.contains(extension)) return 'image';
+  if (imageExtensions.contains(extension)) return 'image';
   if (_videoExtensions.contains(extension)) return 'video';
   return null;
 }

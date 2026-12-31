@@ -86,6 +86,7 @@
 //   {"key": "l", "meta": false}     presses and releases a key (a letter, a digit, Enter,
 //                                   Escape, Tab, Backspace, an arrow, space, =, +, -, \ or ,),
 //                                   with "meta", "shift", "alt" and "ctrl" held
+//   {"type": "text"}                puts text in the field that has the keys, as typing it does
 //   {"focus": true}                 logs the control the keys are at (its KeyTarget's name)
 //   {"focusOn": "Move crop"}        gives the keys to the control of that name
 //   and the menus' and keyboard's commands (commands_driver.dart)
@@ -506,6 +507,13 @@ class Driver {
           '${frames.picture(i.path) != null ? '+' : ''}${frames.edited(i) ? '!' : ''}'
           '${editor.selection.isChosenPath(i.path) ? '^' : ''}').join(', ')}'
           '${editor.library.handoff != null ? ' (handoff)' : ''}');
+    }
+    if (c['type'] case final String text) {
+      final field = FocusManager.instance.primaryFocus?.context?.findAncestorStateOfType<EditableTextState>();
+      field?.userUpdateTextEditingValue(
+          TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length)),
+          SelectionChangedCause.keyboard);
+      if (field == null) _log('no text field has the keys');
     }
     if (c['focus'] == true) {
       final node = FocusManager.instance.primaryFocus;

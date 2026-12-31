@@ -4,7 +4,7 @@
 // Windows it is the titlebar: its empty space drags the window.
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
@@ -15,7 +15,7 @@ import '../../app/touch_scale.dart' show mobilePlatform;
 import '../../model/app_dialogs.dart';
 import '../../model/editor.dart';
 import '../../model/library_files.dart' show libraryFilesAvailable;
-import '../../model/negative_document.dart' show isNegative;
+import '../../model/negative_document.dart' show isNegative, offersPanel;
 import '../../model/presets.dart' show pasteTitle;
 import '../kit/kit.dart';
 import '../theme/theme.dart';
@@ -299,7 +299,12 @@ class _ViewGroup extends StatelessWidget {
           icon: 'selective',
           tooltip: 'Selective',
           selected: editor.panel == Panel.selective && editor.inspectorOpen,
-          onPressed: !photo || editor.exporting || doc.isMovie ? null : () => open(Panel.selective),
+          onPressed: !photo ||
+                  editor.exporting ||
+                  doc.isMovie ||
+                  !offersPanel(editor.edit, Panel.selective.id)
+              ? null
+              : () => open(Panel.selective),
         ),
         const SizedBox(width: Metrics.toolbarGap),
         QuietButton(
@@ -462,7 +467,7 @@ class _EditGroup extends StatelessWidget {
     final histogram = QuietButton(
       icon: 'histogram',
       tooltip: 'Histogram (H)',
-      selected: editor.histogramOpen,
+      selected: doc != null && editor.histogramOpen,
       onPressed: doc != null ? editor.toggleHistogram : null,
     );
     // What Undo and Redo will change, as the Edit menu names it.
@@ -728,7 +733,9 @@ void showMoreOptions(BuildContext anchor, EditorCommands commands) {
       MenuItem(
         label: 'Selective',
         icon: 'selective',
-        onSelected: imageOnlyDisabled ? null : () => open(Panel.selective),
+        onSelected: imageOnlyDisabled || !offersPanel(editor.edit, Panel.selective.id)
+            ? null
+            : () => open(Panel.selective),
       ),
       MenuItem(
         label: 'Crop',
@@ -770,11 +777,12 @@ void showMoreOptions(BuildContext anchor, EditorCommands commands) {
           icon: 'shortcuts',
           onSelected: () => editor.dialogs.request(AppDialog.shortcuts),
         ),
-      MenuItem(
-        label: 'Browser support',
-        icon: 'help',
-        onSelected: () => editor.dialogs.request(AppDialog.support),
-      ),
+      if (kIsWeb)
+        MenuItem(
+          label: 'Browser support',
+          icon: 'help',
+          onSelected: () => editor.dialogs.request(AppDialog.support),
+        ),
     ],
     legalMenuItems(editor.catalogue),
   ];

@@ -122,7 +122,7 @@ class PhotoLibrary extends ChangeNotifier {
   void setOpen(bool value) {
     if (value == open || (value && editor.exporting)) return;
     open = value;
-    open ? _start() : shapes.keep();
+    open ? refresh() : shapes.keep();
     notifyListeners();
     // The film rows come back into view.
     if (!open) editor.renderer?.developShown();
@@ -137,9 +137,14 @@ class PhotoLibrary extends ChangeNotifier {
     open ? notifyListeners() : setOpen(true);
   }
 
+  /// The folders a place gathers. One inside another of its kind is gathered with that one.
+  List<LibraryFolder> foldersOf(LibraryScope place) {
+    final own = [for (final f in folders) if (f.negative == (place == allNegatives)) f];
+    return [for (final f in own) if (!own.any((o) => f.path.startsWith('${o.path}/'))) f];
+  }
+
   /// How many photos a place holds.
-  int countOf(LibraryScope place) => folders.fold(
-      0, (sum, f) => f.negative == (place == allNegatives) ? sum + f.photos.length : sum);
+  int countOf(LibraryScope place) => foldersOf(place).fold(0, (sum, f) => sum + f.photos.length);
 
   /// Loads and scans saved folders if they have not been read yet, without opening the full grid.
   void ensureLoaded() => _start();
@@ -149,6 +154,16 @@ class PhotoLibrary extends ChangeNotifier {
   void _set(VoidCallback change) {
     change();
     notifyListeners();
+  }
+
+  /// Reads the folders again, for files that came or went since: as the library opens, and as
+  /// the window comes back to it.
+  void refresh() {
+    if (!_started) return _start();
+    if (kIsWeb) return;
+    for (final folder in folders) {
+      if (folder.status != 'scanning') scan(folder, quiet: true);
+    }
   }
 
   /// Saved folders show at once and are read again for changes.
@@ -238,12 +253,16 @@ class PhotoLibrary extends ChangeNotifier {
 
   LibraryFolder? folderById(String id) => folders.where((f) => f.id == id).firstOrNull;
 
-  /// Reads a folder's photos again. A refresh keeps the photos that did not change.
-  Future<void> scan(LibraryFolder folder) async {
-    _set(() {
-      folder.status = 'scanning';
-      folder.error = null;
-    });
+  /// Reads a folder's photos again. A refresh keeps the photos that did not change. A `quiet`
+  /// one says nothing until something did.
+  Future<void> scan(LibraryFolder folder, {bool quiet = false}) async {
+    final shown = (folder.status, folder.photos);
+    if (!quiet) {
+      _set(() {
+        folder.status = 'scanning';
+        folder.error = null;
+      });
+    }
     try {
       final rows = await listFolder(folder.path);
       final photos = [
@@ -267,13 +286,16 @@ class PhotoLibrary extends ChangeNotifier {
           else
             photo,
       ];
-      folder.status = 'ready';
+      folder
+        ..status = 'ready'
+        ..error = null;
     } catch (e) {
       folder
         ..status = 'error'
         ..photos = const []
         ..error = folderProblem(folder.path, e);
     }
+    if (quiet && folder.status == shown.$1 && listEquals(folder.photos, shown.$2)) return;
     if (folders.contains(folder)) notifyListeners();
   }
 
@@ -483,6 +505,10 @@ class PhotoLibrary extends ChangeNotifier {
   /// or a waiting one in the strip keeps its place. Answers its new path, or null when the name
   /// was refused (the library's notice, or the editor's outside it, says why).
   Future<String?> renameAt(String file, String name) async {
+    error = null;
+    // Without its extension the library would not know the file for a photo.
+    final dot = file.lastIndexOf('.');
+    if (name.isNotEmpty && libraryMediaKind(name) == null && libraryMediaKind(file) != null) name += file.substring(dot);
     final String path;
     try {
       path = renameFile(file, name);
@@ -607,14 +633,20 @@ class PhotoLibrary extends ChangeNotifier {
       if (photo.key == shown) shownFile = photo.file;
       files.add(PhotoFile(photo.name, path: photo.file, negative: photo.negative));
     }
+    final gone = [for (final name in missing) '$name is no longer in its folder.'].join(' ');
+    error = null;
+    // With none of those chosen left there is nothing to open, and the folder is read again.
+    if (shownFile == null && !files.any((f) => list.any((p) => p.file == f.path))) {
+      open ? error = gone : editor.showError(gone);
+      notifyListeners();
+      if (folder != null) scan(folder);
+      return;
+    }
     this.handoff = shownFile == null ? null : handoff;
     _landed = false;
     setOpen(false);
-    if (files.isNotEmpty) await editor.strip.openRoll(files, shown: shownFile ?? files.first.path!);
-    if (missing.isNotEmpty) {
-      error = [for (final name in missing) '$name is no longer in its folder.'].join(' ');
-      notifyListeners();
-    }
+    await editor.strip.openRoll(files, shown: shownFile ?? files.first.path!);
+    if (missing.isNotEmpty) editor.showError([?editor.error, gone].join(' '));
   }
 
   /// Flies a picture from somewhere else (the gallery's tile) to the viewer.

@@ -75,10 +75,13 @@ struct ImageIOStillEncoder: HostStillEncoder {
             try writeHDR(image, hlg: hlg, still: still, properties: properties, to: url)
             return (image.width, image.height)
         }
-        guard let uti = Self.sdrIdentifiers[type],
-              let destination = CGImageDestinationCreateWithURL(
-                url as CFURL, uti as CFString, 1, nil) else {
+        guard let uti = Self.sdrIdentifiers[type] else {
             throw HostEngine.Failure(description: "This host cannot write \(type).")
+        }
+        // Nil where the folder is gone or cannot be written to.
+        guard let destination = CGImageDestinationCreateWithURL(
+            url as CFURL, uti as CFString, 1, nil) else {
+            throw HostEngine.Failure(description: "The image could not be written to \(url.path).")
         }
         var options = properties
         options[kCGImageDestinationLossyCompressionQuality as String] = quality

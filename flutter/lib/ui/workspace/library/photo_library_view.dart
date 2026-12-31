@@ -421,7 +421,7 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
     final filtered = _filters.search.isNotEmpty || _filters.minRating > 0 || _filters.editedOnly;
     final folders = folder != null
         ? [folder]
-        : [for (final f in library.folders) if (f.negative == negatives) f];
+        : library.foldersOf(_scope);
     final photos = _photosOf(folders, path);
     final selected = [for (final p in photos) if (_selection.selected.contains(p.key)) p];
     final scanning = folders.any((f) => f.status == 'scanning');

@@ -14,6 +14,7 @@ import '../model/editor.dart';
 import '../model/file_paths.dart';
 import '../model/file_types.dart';
 import '../model/film_packs.dart';
+import '../model/library_model.dart' show imageExtensions, libraryMediaKind, rawExtensions;
 import '../model/negative_document.dart' show isNegative;
 import '../model/panel_layout.dart';
 import '../ui/inspector/inspector.dart';
@@ -41,11 +42,6 @@ import 'commands.dart';
 import 'editor_shortcuts.dart';
 import 'host_window.dart';
 import 'native_menu.dart';
-
-const imageExtensions = [
-  'jpg', 'jpeg', 'png', 'tif', 'tiff', 'heic', 'heif', 'avif', 'exr', 'webp', //
-  'dng', 'cr2', 'cr3', 'nef', 'nrw', 'arw', 'raf', 'orf', 'rw2', 'pef', 'srw', '3fr', 'iiq',
-];
 
 class Workspace extends StatefulWidget {
   const Workspace({super.key, required this.editor, this.phone = false});
@@ -91,7 +87,10 @@ class _WorkspaceState extends State<Workspace> {
     openOverlays.addListener(_changed);
     // The window put behind ends the comparison and a slider's drag, and what was edited is kept
     // in the gallery.
-    _lifecycle = AppLifecycleListener(onInactive: () {
+    // Files may have come or gone while another app was in front.
+    _lifecycle = AppLifecycleListener(onResume: () {
+      if (editor.library.open) editor.library.refresh();
+    }, onInactive: () {
       editor.setComparing(false);
       editor.endEdit();
       editor.gallery.keep();
@@ -114,7 +113,8 @@ class _WorkspaceState extends State<Workspace> {
         };
     if (!lost()) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && lost()) _focus.requestFocus();
+      // A menu opened meanwhile, by a right-click out of a text field, is about to take them.
+      if (mounted && lost() && openOverlays.value == 0) _focus.requestFocus();
     });
   }
 
@@ -165,7 +165,7 @@ class _WorkspaceState extends State<Workspace> {
     if (!editor.ready) return;
     // A phone's gallery opens one photograph at a time: its editor has no strip of the others.
     final files = await chooseFiles([
-      fileType('Images', imageExtensions),
+      fileType('Images', const [...imageExtensions, ...rawExtensions]),
       fileType('Videos', videoExtensions),
     ], android: const ['image/*'], photos: true, single: editor.gallery.available);
     if (!kIsWeb && files.isNotEmpty) HostWindow.noteRecent([for (final f in files) f.path]);
@@ -199,11 +199,11 @@ class _WorkspaceState extends State<Workspace> {
     if (packs.isNotEmpty) editor.filmPacks.importPaths(packs);
     final photos = [
       for (final f in detail.files)
-        if (imageExtensions.contains(f.name.split('.').last.toLowerCase()) || isVideoName(f.name)) f,
+        if (libraryMediaKind(f.name) != null) f,
     ];
     // Dropped photographs join Open Recent too.
     if (!kIsWeb && photos.isNotEmpty) HostWindow.noteRecent([for (final f in photos) editorPath(f.path)]);
-    editor.openFiles([for (final f in photos) _photo(f)]);
+    editor.strip.open([for (final f in photos) _photo(f)]);
   }
 
   /// Whether a phone's Back has something to close before it leaves the app: a menu or a

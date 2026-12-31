@@ -86,6 +86,8 @@ class NegativeScans {
   }
 
   Future<void> openNegatives(List<PhotoFile> scans, {String? scanLight}) async {
+    if (scans.isEmpty) return;
+    editor.library.setOpen(false);
     final known = {for (final d in editor.documents) d.path};
     await editor.openFiles(scans, negative: true, scanLight: scanLight);
     // A frame new to the editor takes what its roll measured before it came.
@@ -1159,9 +1161,12 @@ class NegativeScans {
     ];
   }
 
+  /// The frames of the shown frame's roll that wait in the strip to be opened.
+  List<StripItem> get _waitingRollFrames =>
+      negative == null ? const [] : [for (final i in editor.strip.items) if (i.waiting && i.negative) i];
+
   /// How many frames the shown frame's roll has in the strip, open or waiting to be opened.
-  int get rollSize =>
-      rollFrames.length + editor.strip.items.where((i) => i.waiting && i.negative).length;
+  int get rollSize => rollFrames.length + _waitingRollFrames.length;
 
   /// Closed phone-gallery frames on the shown frame's roll (not currently open in the strip).
   List<GalleryEntry> get _closedGalleryRollEntries {
@@ -1177,7 +1182,7 @@ class NegativeScans {
   }
 
   /// Total frames on the shown frame's roll, including closed frames in the phone gallery.
-  int get rollFrameCount => negative == null ? 0 : rollFrames.length + _closedGalleryRollEntries.length;
+  int get rollFrameCount => negative == null ? 0 : rollSize + _closedGalleryRollEntries.length;
 
   /// Measure Roll's progress, null while it is not measuring.
   RollProgress? measuring;
@@ -1188,12 +1193,14 @@ class NegativeScans {
 
   /// Develops each frame small for what it measures, and keeps what the roll's frames share
   /// with every frame's edit: the shown one as an undoable change, the others in their
-  /// histories, and closed phone-gallery frames in their kept edits. `quiet` says nothing of a
-  /// roll that could not be measured, which leaves each frame on its own.
+  /// histories, and frames waiting in the strip or closed in the phone gallery in their kept
+  /// edits. `quiet` measures the open frames only, and says nothing of a roll that could not be
+  /// measured, which leaves each frame on its own.
   Future<void> measureRoll({bool quiet = false}) async {
     final docs = rollFrames;
+    final waiting = quiet ? const <StripItem>[] : _waitingRollFrames;
     final closed = _closedGalleryRollEntries;
-    final total = docs.length + closed.length;
+    final total = docs.length + waiting.length + closed.length;
     if (total < 2 || measuring != null) return;
     _cancelMeasure = false;
     measuring = RollProgress(0, total);
@@ -1212,6 +1219,20 @@ class NegativeScans {
             failure ??= '${doc.name}: $e';
             measures.add(null);
           }
+        }
+        done++;
+        measuring = RollProgress(done, total);
+        editor.notify();
+      }
+      for (final item in waiting) {
+        if (_cancelMeasure) return;
+        try {
+          final frame = await editor.strip.frames.read(item.path);
+          final handle = frame?.handle;
+          measures.add(handle == null ? null : await _measureHandle(handle, frame!.edit));
+        } catch (e) {
+          failure ??= '${item.name}: $e';
+          measures.add(null);
         }
         done++;
         measuring = RollProgress(done, total);

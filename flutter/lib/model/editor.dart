@@ -711,6 +711,8 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   Future<void> openFiles(List<PhotoFile> files, {bool negative = false, String? scanLight}) async {
     final engine = this.engine;
     if (engine == null || files.isEmpty) return;
+    // What went wrong with the photograph before is not said of these.
+    error = null;
     // A new photograph starts on the film the shown one is on, as the web editor's do.
     final stock = edit['stock'] as String?;
     final run = ++_imports;
@@ -946,6 +948,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     final doc = documents.removeAt(index);
     if (index < activeIndex || activeIndex >= documents.length) activeIndex--;
     if (activeIndex < 0 && documents.isNotEmpty) activeIndex = 0;
+    if (documents.isEmpty) histogram = null;
     comparing = false;
     roundTrips.closed(doc.path);
     notifyListeners();
