@@ -120,6 +120,9 @@ class Renderer {
   /// loader updates without rebuilding the full editor tree.
   final ValueNotifier<bool> working = ValueNotifier(false);
 
+  /// Whether the picture on show is not yet the one asked for, at its full size.
+  final ValueNotifier<bool> behind = ValueNotifier(false);
+
   void _syncWorking() {
     final active = _running || _dirty;
     if (working.value != active) working.value = active;
@@ -162,7 +165,7 @@ class Renderer {
     if (off) return;
     _interactive = interactive;
     _glancing = glance;
-    _dirty = true;
+    _dirty = behind.value = true;
     _syncWorking();
     _background?.cancel();
     if (_running) {
@@ -223,7 +226,7 @@ class Renderer {
         }
       }
     } finally {
-      _running = false;
+      _running = behind.value = false;
       _syncWorking();
     }
     _background = Timer(const Duration(milliseconds: 110), _runBackground);

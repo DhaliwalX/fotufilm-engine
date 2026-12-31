@@ -317,6 +317,9 @@ class _FilmLibraryState extends State<FilmLibrary> {
                 thumbnail: row.picture,
                 selected: row.selected(),
                 highlighted: _dropdown ? row.id == _at : null,
+                trailing: _dropdown
+                    ? _DevelopingRing(row.id == _at ? editor.renderer?.behind : null)
+                    : null,
                 onPressed: chooses ? () => _choose(row) : null,
               ),
             );
@@ -513,9 +516,12 @@ class StockRow extends StatefulWidget {
     required this.thumbnail,
     required this.selected,
     this.highlighted,
+    this.trailing,
     required this.onPressed,
   });
 
+  /// At its end, after the name.
+  final Widget? trailing;
   final String name, kind;
   final ui.Image? thumbnail;
   final bool selected;
@@ -572,10 +578,91 @@ class _StockRowState extends State<StockRow> with PointerTint {
                       color: widget.selected ? fg.withValues(alpha: .55) : palette.muted)),
             ]),
           ),
+          ?widget.trailing,
         ]),
       ),
     );
   }
+}
+
+/// Turns on the row pointed to until the photograph shows it at its full size. What comes at once
+/// shows no ring, and a ring that shows stays long enough to be seen.
+class _DevelopingRing extends StatefulWidget {
+  const _DevelopingRing(this.behind);
+
+  /// Whether the photograph is still on its way there; null for the other rows.
+  final ValueNotifier<bool>? behind;
+
+  @override
+  State<_DevelopingRing> createState() => _DevelopingRingState();
+}
+
+class _DevelopingRingState extends State<_DevelopingRing> {
+  static const _soon = Duration(milliseconds: 120), _least = Duration(milliseconds: 350);
+  bool _shown = false;
+
+  /// Runs before the ring shows, and then for as long as it is to stay at least.
+  Timer? _wait;
+
+  bool get _behind => widget.behind?.value ?? false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.behind?.addListener(_follow);
+    _follow();
+  }
+
+  @override
+  void didUpdateWidget(_DevelopingRing old) {
+    super.didUpdateWidget(old);
+    if (old.behind == widget.behind) return;
+    old.behind?.removeListener(_follow);
+    widget.behind?.addListener(_follow);
+    // Another row is pointed to: this one's is over at once.
+    _wait?.cancel();
+    _wait = null;
+    _shown = false;
+    _follow();
+  }
+
+  @override
+  void dispose() {
+    widget.behind?.removeListener(_follow);
+    _wait?.cancel();
+    super.dispose();
+  }
+
+  void _follow() {
+    if (_shown) {
+      if (!_behind && _wait == null) setState(() => _shown = false);
+    } else if (!_behind) {
+      _wait?.cancel();
+      _wait = null;
+    } else {
+      _wait ??= Timer(_soon, () {
+        setState(() => _shown = true);
+        _wait = Timer(_least, () {
+          _wait = null;
+          _follow();
+        });
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => SizedBox.square(
+        dimension: 22,
+        child: SpringPresence(
+          arriving: Springs.quick,
+          leaving: Springs.quick,
+          builder: (context, shown, child) =>
+              FadeTransition(opacity: shown.drive(springUnit), child: child),
+          child: _shown
+              ? const Center(child: ProgressRing(key: ValueKey('film developing'), size: 14))
+              : null,
+        ),
+      );
 }
 
 /// Tells the editor while a film row is on screen, so only shown rows develop their pictures.

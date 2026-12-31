@@ -27,6 +27,9 @@ class _Engine implements EngineConnection {
   /// Holds a small picture until it is cancelled.
   Completer<void>? held;
 
+  /// Holds the shown one until it is let go.
+  Completer<void>? developing;
+
   @override
   Future<EngineReply> call(String method,
       [Map<String, dynamic> params = const {}, Uint8List? payload]) async {
@@ -59,6 +62,7 @@ class _Engine implements EngineConnection {
       small.add(film);
     } else {
       shown.add(film);
+      await developing?.future;
     }
     return EngineReply(<String, dynamic>{'width': 600, 'height': 400}, null);
   }
@@ -204,6 +208,52 @@ void main() {
     expect((editor.edit['stock'], editor.active!.history.past.length), ('velvia50', 1));
     // It is the picture already on show.
     expect(engine.shown.where((film) => film != 'velvia50'), isEmpty);
+  });
+
+  testWidgets('a ring turns on the film pointed to while it takes a moment', (tester) async {
+    final (editor, engine) = await show(tester);
+    await tester.tap(find.byType(LoadedFilmCard));
+    await rest(tester);
+    Finder ring([String? on]) {
+      final turning = find.byKey(const ValueKey('film developing'));
+      return on == null
+          ? turning
+          : find.descendant(
+              of: find.ancestor(of: row(on), matching: find.byType(StockRow)), matching: turning);
+    }
+
+    Future<void> pass(int ms) async {
+      for (var t = 0; t < ms; t += 20) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+    }
+
+    // One that is there at once shows none.
+    final mouse = await pointer(tester);
+    await mouse.moveTo(tester.getCenter(row('HP5 Plus')));
+    await pass(400);
+    expect(ring(), findsNothing);
+
+    engine.developing = Completer();
+    await mouse.moveTo(tester.getCenter(row('Velvia 50')));
+    await pass(100);
+    expect(ring(), findsNothing);
+    await pass(400);
+    expect(ring('Velvia 50'), findsOneWidget);
+    expect(ring(), findsOneWidget);
+
+    // It goes with the pointer.
+    await mouse.moveTo(tester.getCenter(row('HP5 Plus')));
+    await pass(600);
+    expect(ring('HP5 Plus'), findsOneWidget);
+    expect(ring('Velvia 50'), findsNothing);
+    engine.developing!.complete();
+    engine.developing = null;
+    await pass(1000);
+    expect(ring(), findsNothing);
+    expect(editor.shownEdit(editor.active!)['stock'], 'hp5');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await pass(1000);
   });
 
   testWidgets('the arrow keys go through the films, and Return takes one', (tester) async {
