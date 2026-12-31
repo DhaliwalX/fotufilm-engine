@@ -14,8 +14,13 @@ class NegativeScanPreparationTests: XCTestCase {
             let t = Float(x) / Float(width - 1), u = Float(y) / Float(height - 1)
             rgba[(y * width + x) * 4 + c] = [0.8, 0.45, 0.2][c] * pow(10, -(0.1 + 1.2 * t + 0.2 * u))
         } } }
-        // Film that passes no light, and a sample that is not a number.
+        // Film that passes no light in one channel, a holder that passes next to none in any, a
+        // light clearer than the clear film, and a sample that is not a number.
         rgba[0] = 0
+        for c in 0..<3 {
+            rgba[4 + c] = [0, 2e-7, -1e-6][c]
+            rgba[8 + c] = [0.79, 0.9, 0.19][c]
+        }
         rgba[(width + 1) * 4 + 1] = .nan
         rgba[(width + 2) * 4 + 3] = 0.25
         return rgba
@@ -114,8 +119,12 @@ class NegativeScanPreparationTests: XCTestCase {
         }
         let prepared = try prepare(rgba, light: nil, plain: plain)
         assertClose(prepared, expected, 1e-4, file: file, line: line)
-        // Film passing no light in one channel, or none to read, is black; alpha is kept.
-        XCTAssertEqual(Array(prepared[0..<3]), [0, 0, 0], file: file, line: line)
+        // Film passing no light in one channel is as bright as any gets there, and a holder in
+        // every channel; none to read is black; alpha is kept.
+        for i in [0, 4, 5, 6] {
+            XCTAssertEqual(prepared[i], PlainNegativeScan.ceiling, accuracy: 1e-5,
+                           file: file, line: line)
+        }
         XCTAssertEqual(Array(prepared[((width + 1) * 4)..<((width + 1) * 4 + 3)]), [0, 0, 0],
                        file: file, line: line)
         XCTAssertEqual(prepared[(width + 2) * 4 + 3], 0.25, file: file, line: line)

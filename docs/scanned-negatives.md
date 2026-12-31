@@ -528,8 +528,9 @@ return one frame or the whole roll to their own colour.
 With **Normal**, the scan is read without a film and edited as a plain positive photograph.
 Each channel's density above the clear base is balanced on the frame's neutral and taken back
 to scene light along a negative of gamma 0.6 with a toe, the densest end landing on diffuse
-white and the clear film on black (`PlainNegativeScan`); an edit saved with the first reading
-runs along a straight line. Every photo control then applies; no print simulation does.
+white and the clear film on black (`PlainNegativeScan`). The holder, which passes no light, is
+white, and light clearer than the clear film black. An edit saved with the first
+reading runs along a straight line. Every photo control then applies; no print simulation does.
 
 Those densities then take the print exactly as a simulated negative does: every output
 medium, lamp, screen conversion and print frame applies, and an enlarged paper is timed
