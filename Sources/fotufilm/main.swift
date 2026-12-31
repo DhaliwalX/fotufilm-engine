@@ -260,7 +260,11 @@ if let scanPath = flags["--suggest-film"] {
     let scanSetup = (try? Data(contentsOf: URL(fileURLWithPath: scanPath)))
         .map { NegativeScanImport.source(data: $0, identifierHint: scanPath).setup(light: .white) }
         ?? NegativeScanSetup(light: .white)
-    for suggestion in NegativeFilmSuggestions(stocks: FilmStock.presets, setup: scanSetup).suggest(reading) {
+    let suggestions = NegativeFilmSuggestions(stocks: FilmStock.presets, setup: scanSetup).suggest(reading)
+    if suggestions.isEmpty {
+        print("No film named: without an orange mask, a color film's base cannot be told from a scan balanced on its film.")
+    }
+    for suggestion in suggestions {
         let names = suggestion.films.map { "\($0.name) (\($0.id))" }.joined(separator: ", ")
         print(String(format: "%5.1f%%  ", suggestion.likelihood * 100) + names)
     }

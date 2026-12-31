@@ -431,14 +431,16 @@ bool _sameValue(Object? a, Object? b) {
 /// The film a negative with nothing else to go on opens on.
 const negativeFallbackStock = 'portra400';
 
-/// The film a new negative opens on: the first film its base looks like, else the film already
-/// chosen, else Portra 400 (`negativeFallbackStock`), else the first film that reads negatives.
+/// The film a new negative opens on: a black-and-white scan on the first black-and-white film its
+/// base looks like; else the film already chosen, else Portra 400 (`negativeFallbackStock`), else
+/// the first film that reads negatives. A colour film's base only suggests one.
 String? negativeStartingStock(Json? scan, List<Json> stocks, String? current) {
   final ids = [for (final s in stocks) if (readsNegative(s)) s['id'] as String];
+  final mono = {for (final s in stocks) if (readsNegative(s) && s['monochrome'] == true) s['id']};
   final suggestions = ((scan?['suggestions'] as List?) ?? const []).cast<Map>();
   for (final suggestion in suggestions) {
     for (final film in ((suggestion['films'] as List?) ?? const []).cast<Map>()) {
-      if (ids.contains(film['id'])) return film['id'] as String;
+      if (mono.contains(film['id'])) return film['id'] as String;
     }
   }
   if (ids.contains(current)) return current;

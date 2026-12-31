@@ -412,8 +412,10 @@ A light frame of the bare light source, captured like the scan, also fixes the b
 density. Only then can black-and-white films, whose bases differ only in density, be told apart.
 Films with the same predicted base are suggested together. Suggestions are a starting point:
 fading, fog, processing and a scanner's own channel response move a real base as far as films of
-one family sit apart. A scan white-balanced on the film border shows no mask and reads as
-black-and-white film. Tone-mapped JPEG or PNG captures distort the base's colour; use raw or
+one family sit apart. A scan white-balanced on the film border shows no mask, like
+black-and-white film. Its picture tells them apart: silver has no colour at any density. Such a
+scan of black-and-white film is suggested the black-and-white films, and one of colour film none.
+Tone-mapped JPEG or PNG captures distort the base's colour; use raw or
 linear captures.
 
 ```sh
@@ -456,7 +458,7 @@ negative.
   `<name>-rgb.tif`; the browser downloads it; iOS keeps it on the shelf.
 
 A merged scan has the same balance under each light, so its film base shows no orange mask and
-film suggestions read it as black-and-white; choose the film yourself.
+often gets no film suggestion; it opens on Portra 400 like any other, and you can choose the film.
 
 ```sh
 swift run -c release fotufilm --merge-trichromatic exposures/*.ARW
@@ -476,9 +478,9 @@ same for a scan already open as a photograph, and goes back. The two decode diff
 file is imported again in place; its crop, orientation and lens correction stay.
 
 The film chosen in the film library is the film the scan is read as; only negative films
-are offered, and the scan starts on the film its clear base looks like, else on the film
-already chosen, else on Portra 400. The scan is
-measured against its clear film base: estimated from the thinnest film of the scan, or
+are offered. A black-and-white scan starts on a black-and-white film. Any other starts on the
+film already chosen, else on Portra 400, with the films its clear base looks like suggested
+beside it. The scan is measured against its clear film base: estimated from the thinnest film of the scan, or
 sampled from a patch of developed, unexposed film, avoiding the holder, sprocket holes,
 edge numbers and image detail. Each record's density above the base is balanced on the
 frame's densest end and mapped onto the film model, restoring its base density.

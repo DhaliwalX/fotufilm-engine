@@ -9,6 +9,10 @@ import Foundation
 /// colour is known, not how dense it is overall, so films whose bases differ only in density —
 /// most black-and-white films — cannot be told apart and are suggested together.
 ///
+/// A scan balanced on its own clear film shows a neutral base whatever the film. Its picture then
+/// tells black-and-white film, which has no colour, from colour film, which cannot be named: a base
+/// without an orange mask names a colour film only when it was read against the light itself.
+///
 /// These are suggestions, not an identification: batches, fog, processing and the scanner's own
 /// channel response move a real base by a few hundredths of a density, which is as far apart as
 /// many films of one family sit.
@@ -24,6 +28,9 @@ public struct NegativeFilmSuggestions: Sendable {
             self.name = name
             self.base = base
         }
+
+        /// Silver absorbs every channel alike, so black-and-white film's base is grey.
+        public var isMonochrome: Bool { base.max() - base.min() < indistinguishable }
     }
 
     /// Films whose predicted bases a scan cannot tell apart, with how likely they are together.
@@ -123,9 +130,14 @@ public struct NegativeFilmSuggestions: Sendable {
         /// captured like the scan does; a lamp seen in a rendered picture has been through its
         /// tone curve, which stretches density, so only its colour counts.
         public var measuresDensity: Bool
+        /// Whether the picture on the film has colours of its own, measured where the base is
+        /// neutral (`NegativeFilmSuggestions.isNeutral`): black-and-white film has none.
+        public var showsColour: Bool
 
-        public init(border: SIMD3<Float>, lamp: SIMD3<Float>? = nil, measuresDensity: Bool = false) {
+        public init(border: SIMD3<Float>, lamp: SIMD3<Float>? = nil, measuresDensity: Bool = false,
+                    showsColour: Bool = false) {
             self.border = border
+            self.showsColour = showsColour
             self.lamp = lamp
             self.measuresDensity = lamp != nil && measuresDensity
         }
@@ -138,7 +150,7 @@ public struct NegativeFilmSuggestions: Sendable {
     /// read against. Only a neutral light is trusted, because an orange base is itself a bright
     /// plateau with the picture's plateaus under it. A black-and-white base is as neutral as the
     /// lamp, so there the thinnest plateau stays the border. A scan white-balanced on the film
-    /// border shows no orange at all and reads as black-and-white film.
+    /// border shows no orange at all, so what tells it from black-and-white film is its picture.
     public static func read(preview: ImageBuffer) -> Reading? {
         let n = preview.pixelCount
         let p0 = preview.planes[0], p1 = preview.planes[1], p2 = preview.planes[2]
@@ -179,7 +191,31 @@ public struct NegativeFilmSuggestions: Sendable {
                 return Reading(border: base, lamp: first)
             }
         }
-        return Reading(border: first)
+        return Reading(border: first,
+                       showsColour: isNeutral(colour(first)) && showsColour(preview, base: first))
+    }
+
+    /// Whether a scan's picture has colours of its own, over a neutral base. Silver is grey at every
+    /// density, so on black-and-white film the channels differ by a constant share of the density
+    /// at most; dyes part from that line wherever the scene had colour.
+    static func showsColour(_ preview: ImageBuffer, base: SIMD3<Float>) -> Bool {
+        let clear = SIMD3(density(base.x), density(base.y), density(base.z))
+        var level: [Float] = [], redBlue: [Float] = [], greenMagenta: [Float] = []
+        for i in 0..<preview.pixelCount {
+            let v = SIMD3(preview.planes[0][i], preview.planes[1][i], preview.planes[2][i])
+            guard v.min() > 1e-5, v.max().isFinite else { continue }
+            let d = SIMD3(density(v.x), density(v.y), density(v.z)) - clear
+            level.append(mean(d))
+            redBlue.append(d.z - d.x)
+            greenMagenta.append(d.y - (d.x + d.z) / 2)
+        }
+        guard !level.isEmpty else { return false }
+        let square = level.reduce(0) { $0 + $1 * $1 }
+        return [redBlue, greenMagenta].contains { difference in
+            let slope = square > 0 ? zip(difference, level).reduce(0) { $0 + $1.0 * $1.1 } / square : 0
+            var off = zip(difference, level).map { abs($0 - slope * $1) }
+            return ApproximateNegativeScan.selectNth(&off, off.count * 9 / 10) > pictureColour
+        }
     }
 
     /// Mean densities of the preview's plateaus, thinnest first: local peaks of a density
@@ -222,6 +258,13 @@ public struct NegativeFilmSuggestions: Sendable {
     static let neutral: Float = 0.06
     /// Blue-over-red density an orange mask shows at least.
     static let maskContrast: Float = 0.2
+    /// Channel difference a tenth of a colour negative's picture passes, in density. Scanned colour
+    /// film measures 0.12 and up, black-and-white film near 0.
+    static let pictureColour: Float = 0.06
+
+    /// Whether a base's colour (`colour(_:)`) is as grey as black-and-white film, or as a scan
+    /// balanced on its own film.
+    static func isNeutral(_ colour: SIMD3<Float>) -> Bool { colour.max() - colour.min() < maskContrast }
 
     /// A reading's densities about their mean: the base's colour without its overall density.
     static func colour(_ transmission: SIMD3<Float>) -> SIMD3<Float> {
@@ -229,7 +272,19 @@ public struct NegativeFilmSuggestions: Sendable {
         return d - mean(d)
     }
 
-    /// Ranks the films against a reading of a scan.
+    /// The films a reading can name. Read without its light, a base with an orange mask is some
+    /// colour film's; a neutral one under a picture without colour is black-and-white film's; any
+    /// other was coloured by the scan's own white balance and names none.
+    private func candidates(_ reading: Reading, base: SIMD3<Float>) -> [Film] {
+        guard reading.lamp == nil else { return films }
+        let spread = base - Self.mean(base)
+        if Self.isNeutral(spread) {
+            return reading.showsColour ? [] : films.filter { $0.isMonochrome }
+        }
+        return spread.z - spread.x > Self.maskContrast ? films.filter { !$0.isMonochrome } : []
+    }
+
+    /// Ranks the films against a reading of a scan. Empty when its base says nothing of the film.
     public func suggest(_ reading: Reading, limit: Int = 5) -> [Suggestion] {
         let light = reading.lamp ?? SIMD3(repeating: 1)
         let border = reading.border
@@ -237,7 +292,7 @@ public struct NegativeFilmSuggestions: Sendable {
                              Self.density(border.z / light.z))
         guard observed.x.isFinite, observed.y.isFinite, observed.z.isFinite else { return [] }
         let absolute = reading.measuresDensity
-        let scored = films.map { film -> (film: Film, energy: Float) in
+        let scored = candidates(reading, base: observed).map { film -> (film: Film, energy: Float) in
             (film, Self.energy(observed, film.base, absolute: absolute,
                                saturation: saturationPrior))
         }
