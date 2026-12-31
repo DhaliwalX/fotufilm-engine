@@ -11,7 +11,7 @@ protocol PrintFrameSample {
     init(level: Float)
 }
 
-/// Display P3 in its sRGB curve, at 8 bits and at 16.
+/// A still colour space's signals, at 8 bits and at 16.
 extension UInt8: PrintFrameSample {
     static let isLinear = false
     @inline(__always) var level: Float { Float(self) / 255 }
@@ -30,7 +30,7 @@ extension Float: PrintFrameSample {
     @inline(__always) init(level: Float) { self = level }
 }
 
-/// Opaque RGBA in Display P3, its first row at the top.
+/// Opaque RGBA in the canvas's colour space, its first row at the top.
 struct PixelPicture<Sample: PrintFrameSample> {
     var pixels: [Sample]
     let width: Int
@@ -42,6 +42,8 @@ struct PixelPicture<Sample: PrintFrameSample> {
 final class PixelFrameCanvas<Sample: PrintFrameSample>: PrintFrameCanvas {
     let width: Int
     let height: Int
+    /// What encoded samples are written in; linear ones are always Display P3.
+    let space: StillColorSpace
     private(set) var pixels: [Sample]
 
     /// The axes, in pixels from the top left. Turns are quarters, so each stays on a pixel axis.
@@ -56,8 +58,8 @@ final class PixelFrameCanvas<Sample: PrintFrameSample>: PrintFrameCanvas {
     private var state: State
     private var saved: [State] = []
 
-    init(width: Int, height: Int) {
-        (self.width, self.height) = (width, height)
+    init(width: Int, height: Int, space: StillColorSpace = .displayP3) {
+        (self.width, self.height, self.space) = (width, height, space)
         pixels = [Sample](repeating: Sample(level: 1), count: width * height * 4)
         // User space starts at the lower left.
         state = State(d: -1, ty: Double(height),
@@ -98,12 +100,12 @@ final class PixelFrameCanvas<Sample: PrintFrameSample>: PrintFrameCanvas {
     func setInk(_ ink: PrintFrameInk) {
         switch ink {
         case let .light(rgb):
-            state.ink = Sample.isLinear ? rgb
-                : SIMD3(ColorScience.linearToSrgb(rgb.x), ColorScience.linearToSrgb(rgb.y),
-                        ColorScience.linearToSrgb(rgb.z))
+            state.ink = Sample.isLinear ? rgb : space.signal(displayP3: rgb)
             state.strength = 1
         case let .shade(white, alpha):
-            state.ink = SIMD3(repeating: Float(Sample.isLinear ? pow(white, 2.2) : white))
+            state.ink = SIMD3(repeating: Sample.isLinear ? Float(pow(white, 2.2))
+                : space == .displayP3 ? Float(white)
+                : space.transfer(ColorScience.srgbToLinear(Float(white))))
             state.strength = Float(alpha)
         }
     }
@@ -211,11 +213,11 @@ final class PixelFrameCanvas<Sample: PrintFrameSample>: PrintFrameCanvas {
     }
 
     func liftBlackPoint(by lift: SIMD3<Float>) {
+        let lift = Sample.isLinear ? lift : space.linear(displayP3: lift), space = space
         func lifted(_ light: Float, _ channel: Int) -> Float { light + lift[channel] * max(0, 1 - light) }
         // Encoded levels are few enough to look up.
         let table: [Sample] = Sample.isLinear ? [] : (0..<(3 << 16)).map {
-            Sample(level: ColorScience.linearToSrgb(
-                lifted(ColorScience.srgbToLinear(Float($0 & 0xFFFF) / 65535), $0 >> 16)))
+            Sample(level: space.transfer(lifted(space.light(Float($0 & 0xFFFF) / 65535), $0 >> 16)))
         }
         let width = width
         pixels.withUnsafeMutableBufferPointer { pixels in
