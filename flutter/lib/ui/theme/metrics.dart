@@ -87,6 +87,9 @@ abstract final class Metrics {
   static const stockRowPadding = EdgeInsets.symmetric(horizontal: 6, vertical: 4);
   static const stockRowMinHeight = 40.0;
   static const stockRowGap = 1.0;
+
+  /// The most the films open under their card take of the window.
+  static const filmDropdownHeight = 640.0;
   static const normalRowGap = 6.0;
   static const stockThumb = Size(42, 32);
 

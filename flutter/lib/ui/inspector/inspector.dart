@@ -12,7 +12,6 @@ import '../../model/negative_document.dart' show isNegative;
 import '../../model/panel_layout.dart';
 import '../kit/kit.dart';
 import '../theme/theme.dart';
-import '../workspace/film_library.dart' show FilmLibrary;
 import '../workspace/histogram_panel.dart' show DockedHistogramCard;
 import '../workspace/panel_layout.dart';
 import 'controls.dart';
@@ -109,13 +108,7 @@ class _EditorInspectorState extends State<EditorInspector> {
                     onChanged: editor.setPanel,
                   ),
           ),
-        Expanded(
-          // The films and presets take the film's settings' place while one is chosen. The compact
-          // layout has a dock for them.
-          child: !compact && editor.filmsShown
-              ? FilmLibrary(editor: editor)
-              : _sections(editor, panel, scroll),
-        ),
+        Expanded(child: _sections(editor, panel, scroll)),
         // The last thing done to a print stays in reach under its sections.
         if (panel == Panel.print) PrintExportBar(editor: editor),
       ]),

@@ -166,12 +166,13 @@ class PanelLayout extends ChangeNotifier {
     if (editor.filmOpen != films) editor.toggleFilm();
   }
 
-  /// Lists the films and presets, or puts them away: in the Film & Lab stage, or in the compact
-  /// layout's dock. For a scanned negative it is the folders beside it.
+  /// Lists the films and presets, or puts them away: under the Film & Lab stage's card, or in
+  /// the compact layout's dock. For a scanned negative it is the folders beside it.
   void toggleFilms() {
     if (compact) return railPressed(Panel.film);
     editor.endEdit();
     if (isNegative(editor.edit)) return editor.toggleFolders();
+    if (editor.active == null) return;
     final shown = editor.filmsShown;
     if (!shown) editor.setPanel(Panel.film);
     if (editor.filmOpen == shown) editor.toggleFilm();

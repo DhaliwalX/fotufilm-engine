@@ -449,7 +449,25 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   Json renderOptions(PhotoDocument doc) => {
         for (final source in renderOptionSources) ...source(doc),
       };
-  final List<Json Function(PhotoDocument doc)> renderOptionSources = [];
+  late final List<Json Function(PhotoDocument doc)> renderOptionSources = [
+    (doc) => identical(doc, _tried?.$1) ? {'edit': _tried!.$2} : const {},
+  ];
+
+  /// An edit the shown photograph is developed with while a film or preset is looked at in a list
+  /// of them. Its own edit, its history and what is kept of it stay as they are.
+  (PhotoDocument, Json)? _tried;
+
+  /// What `doc` is shown with: the edit being tried on it, or its own.
+  Json shownEdit(PhotoDocument doc) => identical(doc, _tried?.$1) ? _tried!.$2 : doc.edit;
+
+  /// Shows the photograph with `edit`, or null, with its own again.
+  void tryEdit(Json? edit) {
+    final doc = active;
+    if (doc == null || (edit == null && _tried == null)) return;
+    if (edit != null && sameEdit(edit, shownEdit(doc))) return;
+    _set(() => _tried = edit == null ? null : (doc, edit));
+    renderer?.schedule();
+  }
 
   // ── Canvas tools ──────────────────────────────────────────────────────────────────────────
 
@@ -1091,9 +1109,15 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     }
   }
 
+  /// What choosing film `id` changes of the edit.
+  Json _onStock(String? id) => {'stock': id, 'medium': mediumOnFilm(edit, stockById(id))};
+
+  /// The shown photograph's edit on film `id`, to try.
+  Json editOnStock(String? id) => copyEdit(edit)..addAll(_onStock(id));
+
   void chooseStock(String? id) {
     if (active == null) return;
-    change({'stock': id, 'medium': mediumOnFilm(edit, stockById(id))});
+    change(_onStock(id));
     // A negative's film is its whole roll's while the Negative panel says so.
     if (negatives.filmOnWholeRoll) negatives.filmOnRoll();
   }
@@ -1174,13 +1198,12 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   /// The stage a canvas tool goes back to.
   Panel get toolReturnsTo => _lastTab;
 
-  /// Whether the films and presets are on show. With no film loaded the Film & Lab stage has only
-  /// them to show; a scanned negative's film is chosen in its reading.
+  /// Whether the films and presets are on show: under the Film & Lab stage's card, or in the
+  /// compact layout's dock. A scanned negative's film is chosen in its reading.
   bool get filmsShown =>
       !isNegative(edit) &&
-      (layout.compact
-          ? filmOpen
-          : inspectorOpen && panel == Panel.film && (filmOpen || edit['stock'] == null));
+      filmOpen &&
+      (layout.compact || (inspectorOpen && panel == Panel.film));
 
   /// Whether a scanned negative's folders are on show beside it.
   bool get foldersShown => !layout.compact && isNegative(edit) && foldersOpen;

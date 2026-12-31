@@ -437,7 +437,7 @@ class EditorCommands {
       'toneCurve': !e.library.open,
       'play': photo && e.active?.isMovie == true,
       'showNegative': photo && e.negatives.canShowNegativeNow,
-      'filmList': !e.library.open,
+      'filmList': photo,
       'inspector': !e.library.open,
       for (var i = 1; i <= e.inspectorTabs.length && i <= Panel.tabs.length; i++)
         'stage:$i': !e.library.open,

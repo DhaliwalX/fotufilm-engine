@@ -1,8 +1,11 @@
 // The film library: Films and Presets, a search field and the film type, and a row for each film
-// with the photograph developed on it. It is the Film & Lab stage's while a film is chosen, and on
-// a phone a dock with a strip of them to swipe through.
+// with the photograph developed on it, or for each preset as it would leave it. It opens under the
+// Film & Lab stage's card, where the photograph shows the row pointed to; in the compact layout it
+// is a dock, with a strip of the films to swipe through.
+import 'dart:async';
 import 'dart:ui' as ui;
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../model/editor.dart';
@@ -12,11 +15,27 @@ import '../theme/theme.dart';
 import 'editing_dialogs.dart';
 import 'panel_layout.dart';
 import 'picture.dart';
-import 'preset_list.dart';
+
+/// A row of the library: a film, Normal or a preset.
+typedef _Row = ({
+  String id,
+  String name,
+  String kind,
+  ui.Image? picture,
+  bool Function() selected,
+
+  /// The photograph's edit with it, to try; null where it cannot be.
+  Json? Function() edit,
+  VoidCallback choose,
+});
 
 class FilmLibrary extends StatefulWidget {
-  const FilmLibrary({super.key, required this.editor});
+  const FilmLibrary({super.key, required this.editor, this.onClose});
   final EditorModel editor;
+
+  /// Closes it where it is a dropdown: a choice closes it, and until then the photograph shows
+  /// the row under the pointer, or the one the arrow keys are on.
+  final VoidCallback? onClose;
 
   @override
   State<FilmLibrary> createState() => _FilmLibraryState();
@@ -38,7 +57,7 @@ List<Json?> libraryFilms(EditorModel editor) {
 }
 
 class _FilmLibraryState extends State<FilmLibrary> {
-  final _scroll = ScrollController();
+  final _scroll = ScrollController(), _presetScroll = ScrollController();
   final _strip = ScrollController();
   late final _search = TextEditingController(
       text: widget.editor.presetsTab ? widget.editor.presets.search : widget.editor.search);
@@ -46,9 +65,25 @@ class _FilmLibraryState extends State<FilmLibrary> {
   /// Whether the strip has been brought round to the chosen film since the dock opened.
   bool _stripPlaced = false;
 
+  bool get _dropdown => widget.onClose != null;
+
+  /// The row the photograph shows, by id, and the wait before it does: a pointer on its way
+  /// across the rows develops none of them.
+  String? _at;
+  final _rowKeys = <String, GlobalKey>{};
+  Timer? _trying;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_dropdown) WidgetsBinding.instance.addPostFrameCallback((_) => _showChosen());
+  }
+
   @override
   void dispose() {
+    _trying?.cancel();
     _scroll.dispose();
+    _presetScroll.dispose();
     _strip.dispose();
     _search.dispose();
     super.dispose();
@@ -57,9 +92,23 @@ class _FilmLibraryState extends State<FilmLibrary> {
   @override
   Widget build(BuildContext context) {
     final editor = widget.editor;
-    return ColoredBox(
-      color: Palette.of(context).panel,
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+    if (!_dropdown) return ColoredBox(color: Palette.of(context).panel, child: _content(editor));
+    // The arrow keys go through the rows from the search field, and Return takes the one they
+    // are on.
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.arrowDown): () => _step(1),
+        const SingleActivator(LogicalKeyboardKey.arrowUp): () => _step(-1),
+      },
+      child: Padding(padding: const EdgeInsets.only(top: 6), child: _content(editor)),
+    );
+  }
+
+  Widget _content(EditorModel editor) => Column(
+      // A dropdown is as tall as its rows, as far as the window allows.
+      mainAxisSize: _dropdown ? MainAxisSize.min : MainAxisSize.max,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
         SizedBox(
           height: Metrics.libraryHeadingHeight,
           child: Padding(
@@ -71,17 +120,16 @@ class _FilmLibraryState extends State<FilmLibrary> {
                   selected: editor.presetsTab,
                   onChanged: (presets) {
                     // Each tab keeps its own search.
+                    _try(null);
                     _search.text = presets ? editor.presets.search : editor.search;
                     editor.setPresetsTab(presets);
                   },
                 ),
               ),
-              const SizedBox(width: 6),
-              if (editor.layout.compact)
-                FilmSettingsButton(editor: editor)
-              // Without a film there are no settings to go back to.
-              else if (editor.edit['stock'] != null)
-                PillButton('Done', variant: ButtonVariant.accent, onPressed: editor.layout.toggleFilms),
+              if (!_dropdown) ...[
+                const SizedBox(width: 6),
+                FilmSettingsButton(editor: editor),
+              ],
             ]),
           ),
         ),
@@ -92,7 +140,12 @@ class _FilmLibraryState extends State<FilmLibrary> {
               child: SearchField(
                 controller: _search,
                 placeholder: editor.presetsTab ? 'Search presets' : 'Search films',
-                onChanged: editor.presetsTab ? editor.presets.setSearch : editor.setSearch,
+                autofocus: _dropdown,
+                onSubmitted: _dropdown ? (_) => _chooseAt() : null,
+                onChanged: (search) {
+                  _try(null);
+                  editor.presetsTab ? editor.presets.setSearch(search) : editor.setSearch(search);
+                },
               ),
             ),
             if (editor.presetsTab) ...[
@@ -100,8 +153,12 @@ class _FilmLibraryState extends State<FilmLibrary> {
               QuietButton(
                 icon: 'plus',
                 tooltip: 'Save Preset…',
-                onPressed:
-                    editor.active == null ? null : () => showSavePresetDialog(context, editor),
+                onPressed: editor.active == null
+                    ? null
+                    : () {
+                        widget.onClose?.call();
+                        showSavePresetDialog(context, editor);
+                      },
               ),
             ],
             if (!editor.presetsTab && editor.filmTypes.length > 1) ...[
@@ -114,56 +171,162 @@ class _FilmLibraryState extends State<FilmLibrary> {
             ],
           ]),
         ),
-        Expanded(
-          child: editor.presetsTab ? PresetList(editor: editor, onApply: _choose) : _list(),
-        ),
-      ]),
+        if (_dropdown) Flexible(child: _list()) else Expanded(child: _list()),
+      ]);
+
+  // ── The rows ──────────────────────────────────────────────────────────────────────────────
+
+  List<_Row> _rows() {
+    final editor = widget.editor, doc = editor.active;
+    if (editor.presetsTab) {
+      final presets = editor.presets;
+      return [
+        for (final preset in presets.visible)
+          (
+            id: preset.id,
+            name: preset.name,
+            kind: presets.kind(preset),
+            picture: doc?.presetThumbnails[preset.id],
+            selected: () => presets.standing(preset),
+            edit: () => presets.shownWith(preset, editor.edit),
+            choose: () => presets.applyPreset(preset.id),
+          ),
+      ];
+    }
+    return [for (final stock in libraryFilms(editor)) _filmRow(stock, doc)];
+  }
+
+  _Row _filmRow(Json? stock, PhotoDocument? doc) {
+    final editor = widget.editor;
+    final id = stock?['id'] as String?;
+    return (
+      id: id ?? '',
+      name: stock?['name'] as String? ?? 'Normal',
+      kind: stock == null ? 'No film' : 'Film',
+      picture: doc?.filmThumbnails[id ?? ''] ?? doc?.importPicture,
+      selected: () => id == editor.edit['stock'],
+      edit: () => editor.editOnStock(id),
+      choose: () => editor.chooseStock(id),
     );
   }
 
-  /// Loads a film or applies a preset, with the list kept open to try the next.
-  void _choose(VoidCallback load) {
-    if (!widget.editor.filmOpen) widget.editor.toggleFilm();
-    load();
+  void _choose(_Row row) {
+    _trying?.cancel();
+    row.choose();
+    widget.onClose?.call();
+  }
+
+  /// Shows the photograph with `row`, or with its own edit again.
+  void _try(_Row? row) {
+    if (!_dropdown || row?.id == _at) return;
+    setState(() => _at = row?.id);
+    _trying?.cancel();
+    _trying = Timer(const Duration(milliseconds: 50), () {
+      // Closed meanwhile, the photograph keeps its own.
+      if (widget.editor.filmsShown) widget.editor.tryEdit(row?.edit());
+    });
+  }
+
+  /// The arrow keys: the next row, from the one shown or the one chosen.
+  void _step(int by) {
+    final rows = _rows();
+    if (rows.isEmpty) return;
+    var at = rows.indexWhere((row) => row.id == _at);
+    if (at < 0) at = rows.indexWhere((row) => row.selected());
+    final next = (at + by).clamp(0, rows.length - 1);
+    _try(rows[next]);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      // Only the rows in view are built.
+      if (_rowKeys[rows[next].id]?.currentContext == null) _scrollTo(next);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final row = _rowKeys[rows[next].id]?.currentContext;
+        if (row == null) return;
+        for (final policy in const [
+          ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+          ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+        ]) {
+          Scrollable.ensureVisible(row, alignmentPolicy: policy);
+        }
+      });
+      WidgetsBinding.instance.scheduleFrame();
+    });
+  }
+
+  /// Return: the row the arrow keys are on, or the first found by the search.
+  void _chooseAt() {
+    final rows = _rows();
+    final row = rows.where((row) => row.id == _at).firstOrNull ??
+        (_search.text.trim().isEmpty ? null : rows.firstOrNull);
+    if (row != null && widget.editor.active != null) _choose(row);
+  }
+
+  /// Opened, the list has the chosen row in its middle.
+  void _showChosen() {
+    if (!mounted) return;
+    final chosen = _rows().indexWhere((row) => row.selected());
+    if (chosen > 0) _scrollTo(chosen);
+  }
+
+  void _scrollTo(int index) {
+    final scroll = widget.editor.presetsTab ? _presetScroll : _scroll;
+    if (!scroll.hasClients) return;
+    const extent = Metrics.stockRowMinHeight + Metrics.stockRowGap;
+    final position = scroll.position;
+    position.jumpTo((index * extent - (position.viewportDimension - extent) / 2)
+        .clamp(0, position.maxScrollExtent));
   }
 
   Widget _list() {
-    final editor = widget.editor;
-    final films = libraryFilms(widget.editor);
-    if (films.isEmpty) return const LibraryEmpty('No matching films.');
-    final selected = editor.edit['stock'] as String?;
-    final doc = editor.active;
+    final editor = widget.editor, presets = editor.presetsTab;
+    final rows = _rows();
+    if (rows.isEmpty) {
+      return LibraryEmpty(!presets
+          ? 'No matching films.'
+          : editor.presets.list.isEmpty
+              ? 'No presets yet.'
+              : 'No matching presets.');
+    }
     // Beside the picture there is the height for the list.
-    if (editor.layout.compact && !editor.layout.side) return _filmStrip(films, selected);
-    return ThinScroll(
-      controller: _scroll,
-      child: ListView.builder(
-        controller: _scroll,
-        // Rows are built as they come into view, which is when their pictures develop.
-        scrollCacheExtent: const ScrollCacheExtent.pixels(0),
-        padding: Metrics.stockListPadding,
-        itemCount: films.length,
-        itemBuilder: (context, index) {
-          final stock = films[index];
-          final id = stock?['id'] as String?;
-          return Padding(
-            padding: EdgeInsets.only(
-                bottom: stock == null ? Metrics.normalRowGap : Metrics.stockRowGap),
-            child: ShownFilmRow(
-              editor: editor,
-              id: id ?? '',
+    if (!presets && editor.layout.compact && !editor.layout.side) {
+      return _filmStrip(libraryFilms(editor), editor.edit['stock'] as String?);
+    }
+    final scroll = presets ? _presetScroll : _scroll;
+    final chooses = editor.active != null && !editor.exporting;
+    return MouseRegion(
+      onExit: (_) => _try(null),
+      child: ThinScroll(
+        key: ValueKey(presets),
+        controller: scroll,
+        child: ListView.builder(
+          controller: scroll,
+          shrinkWrap: _dropdown,
+          // Rows are built as they come into view, which is when the films' pictures develop.
+          scrollCacheExtent: const ScrollCacheExtent.pixels(0),
+          padding: Metrics.stockListPadding,
+          itemCount: rows.length,
+          itemBuilder: (context, index) {
+            final row = rows[index];
+            // Moved over, not scrolled under a pointer at rest, which the arrow keys do.
+            final shown = MouseRegion(
+              onHover: chooses ? (_) => _try(row) : null,
               child: StockRow(
-              name: stock?['name'] as String? ?? 'Normal',
-              kind: stock == null ? 'No film' : 'Film',
-              thumbnail: doc?.filmThumbnails[id ?? ''] ?? doc?.importPicture,
-              selected: id == selected,
-              onPressed: doc == null || editor.exporting
-                  ? null
-                  : () => _choose(() => editor.chooseStock(id)),
-            ),
-            ),
-          );
-        },
+                key: _rowKeys.putIfAbsent(row.id, GlobalKey.new),
+                name: row.name,
+                kind: row.kind,
+                thumbnail: row.picture,
+                selected: row.selected(),
+                highlighted: _dropdown ? row.id == _at : null,
+                onPressed: chooses ? () => _choose(row) : null,
+              ),
+            );
+            return Padding(
+              padding: EdgeInsets.only(
+                  bottom: !presets && row.id.isEmpty ? Metrics.normalRowGap : Metrics.stockRowGap),
+              child: presets ? shown : ShownFilmRow(editor: editor, id: row.id, child: shown),
+            );
+          },
+        ),
       ),
     );
   }
@@ -349,12 +512,16 @@ class StockRow extends StatefulWidget {
     required this.kind,
     required this.thumbnail,
     required this.selected,
+    this.highlighted,
     required this.onPressed,
   });
 
   final String name, kind;
   final ui.Image? thumbnail;
   final bool selected;
+
+  /// Whether it is the row pointed to, where the list says; null leaves that to the pointer.
+  final bool? highlighted;
   final VoidCallback? onPressed;
 
   @override
@@ -375,7 +542,7 @@ class _StockRowState extends State<StockRow> with PointerTint {
         decoration: BoxDecoration(
           color: widget.selected
               ? palette.gray800
-              : hovered && widget.onPressed != null
+              : (widget.highlighted ?? hovered) && widget.onPressed != null
                   ? palette.hover
                   : null,
           borderRadius: BorderRadius.circular(6),

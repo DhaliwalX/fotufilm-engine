@@ -1,6 +1,5 @@
-// The film's panel, the second stage, Film & Lab: the loaded film on a card that changes it (the
-// films to change it to take the panel's place, ui/workspace/film_library.dart), its
-// format on a slider and its development, which start open, then its grain, its glow and its
+// The film's panel, the second stage, Film & Lab: the loaded film on a card that opens the
+// films to change it to (ui/workspace/film_library.dart), its format on a slider and its development, which start open, then its grain, its glow and its
 // colour separation, folded until wanted. A film with a fixed profile has none of its settings.
 // A scanned negative's film is its reading (negative_panel.dart).
 import 'dart:ui' as ui;
@@ -11,7 +10,7 @@ import '../../model/editor.dart';
 import '../../model/phone_decks.dart' show filmGrainFields, separationFields;
 import '../kit/kit.dart';
 import '../theme/theme.dart';
-import '../workspace/film_library.dart' show ShownFilmRow;
+import '../workspace/film_library.dart' show FilmLibrary, ShownFilmRow;
 import '../workspace/picture.dart';
 import 'controls.dart';
 import 'format_slider.dart';
@@ -49,34 +48,92 @@ List<Widget> filmPanel(InspectorControls c) => [
       ],
     ];
 
-/// The loaded film at the head of its panel: its picture of the photograph, its name, and Change,
-/// which lists the films and presets; with none loaded, Choose a Film.
-class LoadedFilmCard extends StatelessWidget {
+/// The loaded film at the head of its panel, its picture of the photograph and its name: a
+/// dropdown of the films and presets. In the compact layout they are a dock of their own, in this
+/// one's place.
+class LoadedFilmCard extends StatefulWidget {
   const LoadedFilmCard({super.key, required this.editor});
   final EditorModel editor;
 
-  /// In the compact layout the films are a dock of their own, in this one's place.
+  @override
+  State<LoadedFilmCard> createState() => _LoadedFilmCardState();
+}
+
+class _LoadedFilmCardState extends State<LoadedFilmCard> with PointerTint {
+  EditorModel get editor => widget.editor;
+
+  /// The films, while they are open under the card.
+  AnchoredOverlay? _films;
+
   void _choose() => editor.layout.compact
       ? editor.layout.choosePanel(Panel.film)
       : editor.layout.toggleFilms();
 
+  /// Opens or closes the films as the editor says they are (View › Film Stocks opens them too).
+  void _follow() {
+    if (!mounted) return;
+    final shown = editor.filmsShown && !editor.layout.compact && !editor.exporting;
+    if (!shown) return _films?.close();
+    if (_films != null) return;
+    // The card may have been scrolled away.
+    Scrollable.maybeOf(context)?.position.ensureVisible(context.findRenderObject()!,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart);
+    _films = showAnchored(
+      context,
+      (context, close) => PopoverSurface(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: Metrics.filmDropdownHeight),
+          child: ListenableBuilder(
+            listenable: editor,
+            builder: (context, _) => FilmLibrary(editor: editor, onClose: close),
+          ),
+        ),
+      ),
+      matchWidth: true,
+    )..onClose = _closed;
+  }
+
+  /// However they were closed, the photograph is back on its own film, or on the one chosen.
+  void _closed() {
+    _films = null;
+    editor
+      ..tryEdit(null)
+      ..setSearch('');
+    editor.presets.setSearch('');
+    if (editor.filmOpen) editor.toggleFilm();
+  }
+
+  @override
+  void dispose() {
+    // Another stage is on show, or another film's settings.
+    if (_films case final films?) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => films.close());
+    }
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _follow());
     final palette = Palette.of(context);
     final stock = editor.selectedStock;
     final id = stock?['id'] as String?;
     final doc = editor.active;
     final ui.Image? picture = doc?.filmThumbnails[id ?? ''] ?? doc?.importPicture;
-    final name = stock?['name'] as String? ?? 'Normal';
+    final name = stock?['name'] as String? ?? 'Choose a Film…';
     return Padding(
       padding: Metrics.sectionCardGap,
-      child: Semantics(
-        container: true,
-        label: 'Loaded film: $name',
+      child: tinted(
+        opensMenu: true,
+        label: 'Loaded film',
+        value: stock == null ? 'None' : name,
+        expanded: _films != null,
+        radius: Metrics.sectionCardRadius,
+        onTap: doc == null ? null : _choose,
         child: Container(
           padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(
-            color: palette.text.withValues(alpha: .04),
+            color: palette.text.withValues(alpha: hovered && doc != null ? .08 : .04),
             borderRadius: BorderRadius.circular(Metrics.sectionCardRadius),
             border: Border.all(color: palette.border, width: .7),
           ),
@@ -110,11 +167,8 @@ class LoadedFilmCard extends StatelessWidget {
               ]),
             ),
             const SizedBox(width: 6),
-            if (stock == null)
-              PillButton('Choose a Film…',
-                  variant: ButtonVariant.accent, onPressed: doc == null ? null : _choose)
-            else
-              PillButton('Change', onPressed: doc == null ? null : _choose),
+            const AppIcon('chevronDown', size: 16),
+            const SizedBox(width: 2),
           ]),
         ),
       ),

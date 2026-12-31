@@ -4,6 +4,8 @@
 //
 //   {"snapshot": "name"}            the window's pixels to <dir>/name.png
 //   {"tap": [x, y]}                 a click at logical point (x, y)
+//   {"hover": [x, y]}               the pointer moved there; "timed": true logs the ms to the next
+//                                   develop
 //   {"where": "Color"}              logs where each text reading exactly that is on screen
 //                                   (left, top, width, height, in logical points)
 //   {"tapText": "Color"}            a click on the middle of that text; "nth": 1 the second of
@@ -257,6 +259,19 @@ class Driver {
       await Future<void>.delayed(const Duration(milliseconds: 40));
       GestureBinding.instance.handlePointerEvent(PointerUpEvent(pointer: id, position: at, kind: PointerDeviceKind.mouse));
       await Future<void>.delayed(const Duration(milliseconds: 350));
+    }
+    if (c['hover'] case [final num x, final num y]) {
+      final at = Offset(x.toDouble(), y.toDouble());
+      final renderer = editor.renderer, developed = renderer?.developed ?? 0;
+      final clock = Stopwatch()..start();
+      GestureBinding.instance
+          .handlePointerEvent(PointerHoverEvent(position: at, kind: PointerDeviceKind.mouse));
+      if (c['timed'] == true) {
+        while (renderer?.developed == developed && clock.elapsedMilliseconds < 5000) {
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+        }
+        _log('hover ${clock.elapsedMilliseconds} ms');
+      }
     }
     if (c['drag'] case [final num x0, final num y0, final num x1, final num y1]) {
       final id = _pointer++;

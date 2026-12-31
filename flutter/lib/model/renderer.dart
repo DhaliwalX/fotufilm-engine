@@ -298,15 +298,16 @@ class Renderer {
         draft: draft,
       );
 
-  /// What a shown picture is developed from: the edit, the active engine, and the view's options,
-  /// or the edit the options carry instead (the crop tool's, without the crop).
+  /// The edit a shown picture is developed with: the photograph's, or the one the options carry
+  /// instead (the crop tool's, without the crop, or a film's being tried).
+  static Json _editShown(PhotoDocument doc, Json options) => (options['edit'] as Json?) ?? doc.edit;
+
+  /// What a shown picture is developed from: that edit, the active engine, and the view's other
+  /// options.
   String _signature(PhotoDocument doc, Json options) {
-    final base = options.isEmpty
-        ? jsonEncode(doc.edit)
-        : options.containsKey('edit')
-            ? jsonEncode(options)
-            : '${jsonEncode(doc.edit)}${jsonEncode(options)}';
-    return '${host.activeRenderEngine}|$base';
+    final others = Json.of(options)..remove('edit');
+    return '${host.activeRenderEngine}|${jsonEncode(_editShown(doc, options))}'
+        '${others.isEmpty ? '' : jsonEncode(others)}';
   }
 
   /// What `doc` shows once its edit is developed, for a frame's `signature` to be held against.
@@ -321,7 +322,7 @@ class Renderer {
   /// The presenter's scope: frames for the crop tool, a stage, or another orientation never
   /// auto-swap behind Dart's back before layout and spring transforms rebase together.
   static String _scope(PhotoDocument doc, Json options) {
-    final edit = (options['edit'] as Json?) ?? doc.edit;
+    final edit = _editShown(doc, options);
     final rot = (((edit['rotation'] as num?) ?? 0).toInt() % 4 + 4) % 4;
     final flip = edit['flip'] == true ? 1 : 0;
     return 'photo:${doc.handle}|${options['cropMode'] == true ? 'crop' : 'photo'}|${options['stage'] ?? ''}|o$rot$flip';
@@ -332,7 +333,7 @@ class Renderer {
     final signature = _signature(doc, options);
     if (!interactive) _pace.settle();
     final edge = _previewEdge(doc, interactive, whole: options.containsKey('printFrame'));
-    final effectiveEdit = (options['edit'] as Json?) ?? doc.edit;
+    final effectiveEdit = _editShown(doc, options);
     final shown = _Shown(
       developedSize(doc, options),
       options['cropMode'] == true,
@@ -351,7 +352,7 @@ class Renderer {
         return;
       }
       final request = {
-        ..._request(doc, doc.edit, maxEdge: edge, draft: interactive),
+        ..._request(doc, effectiveEdit, maxEdge: edge, draft: interactive),
         ...options,
         if (options['maxEdge'] case final int limit) 'maxEdge': _playEdge(doc, limit),
       };
@@ -373,7 +374,7 @@ class Renderer {
       // its original only while comparing, and as pixels, which need no PNG around each frame.
       final plays = engine.opensPaths && options['previewQuality'] == 'playback';
       final request = {
-        ..._request(doc, doc.edit, maxEdge: edge, draft: interactive),
+        ..._request(doc, effectiveEdit, maxEdge: edge, draft: interactive),
         ...options,
         if (plays)
           if (options['maxEdge'] case final int limit) 'maxEdge': _playEdge(doc, limit),
@@ -475,7 +476,7 @@ class Renderer {
       final (vpW, vpH) = view.pixelSize(photo, atScale: scale);
       final px = _PixelRect(region.left * dpr, region.top * dpr, region.width * dpr, region.height * dpr);
       final answer = await engine.call('render', {
-        ..._request(doc, doc.edit),
+        ..._request(doc, _editShown(doc, options)),
         ...options,
         'original': false,
         'viewport': {
@@ -509,7 +510,7 @@ class Renderer {
     final (vpW, vpH) = view.pixelSize(photo, atScale: scale);
     final px = _PixelRect(region.left * dpr, region.top * dpr, region.width * dpr, region.height * dpr);
     final answer = await engine.call('render', {
-      ..._request(doc, doc.edit),
+      ..._request(doc, _editShown(doc, options)),
       ...options,
       'original': true,
       'viewport': {
@@ -586,7 +587,7 @@ class Renderer {
         doc.compareVogelImage != null) {
       return;
     }
-    final request = {..._request(doc, doc.edit, maxEdge: edge, draft: interactive), ...options};
+    final request = {..._request(doc, _editShown(doc, options), maxEdge: edge, draft: interactive), ...options};
     final halideAnswer = await engine.call('render', {
       ...request,
       'renderEngine': 'halide',
@@ -670,7 +671,7 @@ class Renderer {
     }
     final px = _PixelRect(region.left * dpr, region.top * dpr, region.width * dpr, region.height * dpr);
     final baseRequest = {
-      ..._request(doc, doc.edit),
+      ..._request(doc, _editShown(doc, options)),
       ...options,
       'original': true,
       if (doc.originalKey != null) 'haveOriginal': doc.originalKey,
@@ -848,6 +849,9 @@ class Renderer {
         );
       }
       host.rendered();
+    } on FotufilmCancelled {
+      // The shown picture came first: the row develops after it.
+      rethrow;
     } catch (_) {
       // The row keeps what it showed.
     }
