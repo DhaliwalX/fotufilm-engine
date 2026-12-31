@@ -49,28 +49,33 @@ final class SilverPrintFilmTests: XCTestCase {
         }
     }
 
+    /// Print exposure through mid-grey Double-X, in log10 from equal beam settings.
+    private func exposureShift(_ lights: PrinterLights) throws -> SIMD3<Float> {
+        let stock = try XCTUnwrap(FilmStock.named("doublex5222"))
+        let density = stock.curves.map { $0.density(logExposure: 0) }
+        let timed = SpectralRuntime.printingIllumination(
+            stock: stock, paper: .kodak2302, density: density,
+            dyes: stock.spectralProfile.imageDyeDensity, lights: lights)
+        let energy = SpectralRuntime.paperExposure(density: density, stock: stock, lamp: timed.lamp,
+                                                   paperSensitivity: PrintPaper.kodak2302.sensitivity)
+        var shift = SIMD3<Float>()
+        for channel in 0..<3 { shift[channel] = log10(energy[channel] / timed.referenceEnergy[channel]) }
+        return shift
+    }
+
     /// The record sees the blue beam, so that light prints darker and the red one changes nothing.
     func testPrinterLightsReachTheRecordThroughItsOwnSensitivity() throws {
-        let stock = try XCTUnwrap(FilmStock.named("doublex5222"))
-        var options = plain(.kodak2302)
-        let aim = printed(stock, options, scene: SIMD3(repeating: 0.18)).y
-        options.printerLights = PrinterLights(red: 37, green: 25, blue: 25)
-        XCTAssertEqual(printed(stock, options, scene: SIMD3(repeating: 0.18)).y, aim, accuracy: 1e-4)
-        options.printerLights = PrinterLights(red: 25, green: 25, blue: 31)
-        XCTAssertLessThan(printed(stock, options, scene: SIMD3(repeating: 0.18)).y, aim * 0.6)
+        let red = try exposureShift(PrinterLights(red: 37, green: 25, blue: 25))
+        let blue = try exposureShift(PrinterLights(red: 25, green: 25, blue: 31))
+        for channel in 0..<3 {
+            XCTAssertEqual(red[channel], 0, accuracy: 1e-3)
+            XCTAssertGreaterThan(blue[channel], 0.1)
+            XCTAssertLessThanOrEqual(blue[channel], 0.151)
+        }
     }
 
     func testAllLightsTogetherAreAPlainExposureChange() throws {
-        let stock = try XCTUnwrap(FilmStock.named("doublex5222"))
-        let density = stock.curves.map { $0.density(logExposure: 0) }
-        let dyes = stock.spectralProfile.imageDyeDensity
-        let timed = SpectralRuntime.printingIllumination(
-            stock: stock, paper: .kodak2302, density: density, dyes: dyes,
-            lights: PrinterLights(red: 37, green: 37, blue: 37))
-        let energy = SpectralRuntime.paperExposure(density: density, stock: stock, lamp: timed.lamp,
-                                                   paperSensitivity: PrintPaper.kodak2302.sensitivity)
-        for channel in 0..<3 {
-            XCTAssertEqual(log10(energy[channel] / timed.referenceEnergy[channel]), 0.3, accuracy: 1e-4)
-        }
+        let all = try exposureShift(PrinterLights(red: 37, green: 37, blue: 37))
+        for channel in 0..<3 { XCTAssertEqual(all[channel], 0.3, accuracy: 1e-4) }
     }
 }
