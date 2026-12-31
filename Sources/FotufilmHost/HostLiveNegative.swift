@@ -174,9 +174,9 @@ final class HostLiveNegative {
         calibrationPreview = preview
         lastSuggestions = service.negativeFilmSuggestions(preview: preview, source: captureSource)
 
-        // If no stock was explicitly configured yet, pick the top suggested film (or Portra 400).
+        // If no stock was explicitly configured yet, read black-and-white film as itself and any other as Portra 400.
         if configuredStockID == nil && (editJSON["stock"] as? String ?? "").isEmpty {
-            configuredStockID = Self.firstSuggestedStockID(from: lastSuggestions) ?? "portra400"
+            configuredStockID = Self.monochromeStockID(from: lastSuggestions) ?? "portra400"
         }
 
         let cal = try buildCalibrationLocked(service: service)
@@ -245,7 +245,7 @@ final class HostLiveNegative {
             calibrationPreview = preview
             lastSuggestions = service.negativeFilmSuggestions(preview: preview, source: captureSource)
             if configuredStockID == nil && (editJSON["stock"] as? String ?? "").isEmpty {
-                configuredStockID = Self.firstSuggestedStockID(from: lastSuggestions) ?? "portra400"
+                configuredStockID = Self.monochromeStockID(from: lastSuggestions) ?? "portra400"
             }
             let built = try buildCalibrationLocked(service: service)
             prepared = built
@@ -1223,12 +1223,11 @@ final class HostLiveNegative {
         return nil
     }
 
-    private static func firstSuggestedStockID(from suggestions: [[String: Any]]) -> String? {
-        guard let first = suggestions.first,
-              let films = first["films"] as? [[String: Any]],
-              let top = films.first,
-              let id = top["id"] as? String, !id.isEmpty else { return nil }
-        return id
+    /// The black-and-white film a scan of one looks like; nil for colour, whose base only suggests.
+    private static func monochromeStockID(from suggestions: [[String: Any]]) -> String? {
+        suggestions.flatMap { $0["films"] as? [[String: Any]] ?? [] }
+            .compactMap { $0["id"] as? String }
+            .first { FilmStock.presets[$0]?.isMonochrome == true }
     }
 
     private static func withOptionalCString<R>(_ string: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {

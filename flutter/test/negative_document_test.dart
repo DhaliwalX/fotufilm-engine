@@ -21,23 +21,26 @@ void main() {
     expect(offersPanel({'stock': 'portra400'}, 'roll'), isFalse);
   });
 
-  test('a new negative opens on the first installed film its base looks like', () {
+  test('a new negative opens on Portra 400 unless it is black-and-white or a film is chosen', () {
     final stocks = [
       {'id': 'ektachrome', 'readsNegative': false},
       {'id': 'gold200', 'readsNegative': true},
       {'id': 'portra400', 'readsNegative': true},
+      {'id': 'trix400', 'readsNegative': true, 'monochrome': true},
     ];
-    final scan = {
-      'suggestions': [
-        {
-          'films': [
-            {'id': 'missing', 'name': 'Missing'},
-            {'id': 'portra400', 'name': 'Portra 400'},
+    Map<String, dynamic> scan(String id) => {
+          'suggestions': [
+            {
+              'films': [
+                {'id': 'missing', 'name': 'Missing'},
+                {'id': id, 'name': id},
+              ],
+            },
           ],
-        },
-      ],
-    };
-    expect(negativeStartingStock(scan, stocks, null), 'portra400');
+        };
+    expect(negativeStartingStock(scan('gold200'), stocks, null), 'portra400');
+    expect(negativeStartingStock(scan('portra400'), stocks, 'gold200'), 'gold200');
+    expect(negativeStartingStock(scan('trix400'), stocks, 'gold200'), 'trix400');
     expect(negativeStartingStock(null, stocks, 'gold200'), 'gold200');
     expect(negativeStartingStock(null, stocks, 'ektachrome'), 'portra400');
     expect(negativeStartingStock(null, stocks, null), 'portra400');
