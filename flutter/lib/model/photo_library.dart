@@ -11,6 +11,7 @@ import 'editor.dart';
 import 'host_thumbnails.dart';
 import 'library_files.dart';
 import 'library_model.dart';
+import 'photo_captures.dart';
 import 'photo_info.dart';
 import 'photo_shapes.dart';
 import 'edit_settings.dart' show pastedEdit;
@@ -84,19 +85,27 @@ class PhotoLibrary extends ChangeNotifier {
   /// The shapes of the photos seen so far, for their prints to lie in before they are read.
   late final shapes = PhotoShapes(editor.settings);
 
+  /// How they were taken, for the filters.
+  late final captures = PhotoCaptures(editor.settings, _readInfo);
+
+  /// Whether files say how they were taken: the browser's engine does not read them for it.
+  bool get readsCaptures => editor.engine?.opensPaths == true;
+
   final _infos = <String, Future<PhotoInfo?>>{};
 
   /// What a photo's file says of itself; null where the engine cannot say.
   Future<PhotoInfo?> infoOf(LibraryPhoto photo) {
     if (_infos.length > 500) _infos.clear();
-    return _infos['${photo.file}|${photo.size}:${photo.modified}'] ??= () async {
-      try {
-        final reply = await editor.engine?.callAside('photoInfo', {'path': photo.file});
-        return reply == null ? null : PhotoInfo.fromJson(reply.json);
-      } catch (_) {
-        return null;
-      }
-    }();
+    return _infos['${photo.file}|${photo.size}:${photo.modified}'] ??= _readInfo(photo);
+  }
+
+  Future<PhotoInfo?> _readInfo(LibraryPhoto photo) async {
+    try {
+      final reply = await editor.engine?.callAside('photoInfo', {'path': photo.file});
+      return reply == null ? null : PhotoInfo.fromJson(reply.json);
+    } catch (_) {
+      return null;
+    }
   }
 
   static const _foldersKey = 'library.folders', _recordsKey = 'library.records';
@@ -122,7 +131,12 @@ class PhotoLibrary extends ChangeNotifier {
   void setOpen(bool value) {
     if (value == open || (value && editor.exporting)) return;
     open = value;
-    open ? refresh() : shapes.keep();
+    if (value) {
+      refresh();
+    } else {
+      shapes.keep();
+      captures.keep();
+    }
     notifyListeners();
     // The film rows come back into view.
     if (!open) editor.renderer?.developShown();
@@ -348,6 +362,7 @@ class PhotoLibrary extends ChangeNotifier {
     folders.removeWhere((f) => f.id == id);
     records.removeWhere((key, _) => key.startsWith('$id/'));
     shapes.forgetFolder(id);
+    captures.forgetFolder(id);
     _saveFolders();
     _saveRecords();
     notifyListeners();

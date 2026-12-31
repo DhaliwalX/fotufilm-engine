@@ -32,9 +32,9 @@ void main() {
     final photos = [photo('a.jpg'), photo('roll/b.jpg'), photo('roll/deep/c.jpg'), photo('rolls/d.jpg')];
     final records = {'f/roll/b.jpg': {'rating': 3, 'edit': '{}'}};
     expect(names(filteredPhotos(photos, records, path: 'roll')), ['roll/b.jpg', 'roll/deep/c.jpg']);
-    expect(names(filteredPhotos(photos, records, search: 'DEEP')), ['roll/deep/c.jpg']);
-    expect(names(filteredPhotos(photos, records, minRating: 2)), ['roll/b.jpg']);
-    expect(names(filteredPhotos(photos, records, editedOnly: true)), ['roll/b.jpg']);
+    expect(names(filteredPhotos(photos, records, filters: const LibraryFilters(search: 'DEEP'))), ['roll/deep/c.jpg']);
+    expect(names(filteredPhotos(photos, records, filters: const LibraryFilters(minRating: 2))), ['roll/b.jpg']);
+    expect(names(filteredPhotos(photos, records, filters: const LibraryFilters(editedOnly: true))), ['roll/b.jpg']);
   });
 
   test('the folder tree counts photos in each subfolder and below', () {

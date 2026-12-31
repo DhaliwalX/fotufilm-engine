@@ -783,6 +783,7 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
               edited: (photo.negative ? frames.editedAt(photo.file) : null) ??
                   record?['edit'] == true,
               video: photo.kind == 'video',
+              raw: photo.kind == 'raw',
             ),
             name: photo.name,
           );
@@ -815,7 +816,8 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
     final (first, end) = layout.between(_offset, _offset + size.height);
     return [
       for (var i = first; i < end; i++)
-        node(layout.photos[i].key, layout.prints[i], layout.photos[i].name,
+        node(layout.photos[i].key, layout.prints[i],
+            '${layout.photos[i].name}${layout.photos[i].kind == 'raw' ? ', RAW' : ''}',
             () => widget.onPress?.call(layout.photos[i].key, range: false, toggle: true),
             selected: widget.selected.contains(layout.photos[i].key)),
     ];

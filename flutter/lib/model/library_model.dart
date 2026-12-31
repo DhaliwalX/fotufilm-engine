@@ -1,7 +1,10 @@
 // The photo library's photos and the rules over them, without state or files: which files a folder
 // shows, their order, the filters, the subfolder tree, selection and keyboard steps, and what
 // opening a photo brings into the strip (web/src/media-types.js).
+import 'package:flutter/foundation.dart' show immutable;
+
 import 'catalogue.dart';
+import 'photo_captures.dart' show CaptureChoice, CaptureFacet;
 
 /// Camera RAW extensions (media-types.js `RAW_EXTENSIONS`).
 const rawExtensions = [
@@ -120,25 +123,76 @@ List<LibraryPhoto> sortedPhotos(
   return [for (final list in lists) ...list]..sort(by);
 }
 
-/// The filters over the library (`filteredPhotos`). `path` narrows a folder to one of its
-/// subfolders and everything below it.
+/// The filters over the prints.
+@immutable
+class LibraryFilters {
+  const LibraryFilters(
+      {this.search = '',
+      this.minRating = 0,
+      this.editedOnly = false,
+      this.rawOnly = false,
+      this.captures = const {}});
+
+  final String search;
+  final int minRating;
+  final bool editedOnly, rawOnly;
+
+  /// What was chosen of how the photos were taken; no facet is without a value.
+  final CaptureChoice captures;
+
+  /// Whether the menu's filters leave any out, and whether these or the search do.
+  bool get chosen => minRating > 0 || editedOnly || rawOnly || captures.isNotEmpty;
+  bool get any => chosen || search.isNotEmpty;
+
+  LibraryFilters but(
+          {String? search,
+          int? minRating,
+          bool? editedOnly,
+          bool? rawOnly,
+          CaptureChoice? captures}) =>
+      LibraryFilters(
+          search: search ?? this.search,
+          minRating: minRating ?? this.minRating,
+          editedOnly: editedOnly ?? this.editedOnly,
+          rawOnly: rawOnly ?? this.rawOnly,
+          captures: captures ?? this.captures);
+
+  /// With nothing chosen of `facet`.
+  LibraryFilters without(CaptureFacet facet) => but(captures: {
+        for (final e in captures.entries)
+          if (e.key != facet) e.key: e.value,
+      });
+
+  /// With a value of `facet` chosen, or no longer.
+  LibraryFilters toggled(CaptureFacet facet, String value) {
+    final values = {...?captures[facet]};
+    if (!values.remove(value)) values.add(value);
+    return but(captures: {...without(facet).captures, if (values.isNotEmpty) facet: values});
+  }
+}
+
+/// The photos the filters leave (`filteredPhotos`). `path` narrows a folder to one of its
+/// subfolders and everything below it; `taken` says whether a photo is one of those chosen by
+/// how it was taken.
 List<LibraryPhoto> filteredPhotos(
   List<LibraryPhoto> photos,
   LibraryRecords records, {
   String path = '',
-  String search = '',
-  int minRating = 0,
-  bool editedOnly = false,
+  LibraryFilters filters = const LibraryFilters(),
+  bool Function(LibraryPhoto photo, CaptureChoice choice)? taken,
 }) {
-  final query = search.trim().toLowerCase();
+  final LibraryFilters(:minRating, :editedOnly, :rawOnly, :captures) = filters;
+  final query = filters.search.trim().toLowerCase();
   final prefix = path.isEmpty ? '' : '$path/';
-  if (prefix.isEmpty && query.isEmpty && minRating == 0 && !editedOnly) return photos;
+  if (prefix.isEmpty && query.isEmpty && !filters.chosen) return photos;
   return [
     for (final photo in photos)
       if ((prefix.isEmpty || photo.path.startsWith(prefix)) &&
           (query.isEmpty || photo.path.toLowerCase().contains(query)) &&
           ratingOf(records, photo.key) >= minRating &&
-          (!editedOnly || records[photo.key]?['edit'] != null))
+          (!editedOnly || records[photo.key]?['edit'] != null) &&
+          (!rawOnly || photo.kind == 'raw') &&
+          (captures.isEmpty || taken == null || taken(photo, captures)))
         photo,
   ];
 }

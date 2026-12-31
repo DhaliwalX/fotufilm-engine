@@ -17,6 +17,7 @@ import 'package:fotufilm_flutter/model/photo_info.dart';
 import 'package:fotufilm_flutter/model/photo_shapes.dart';
 import 'package:fotufilm_flutter/ui/kit/buttons.dart';
 import 'package:fotufilm_flutter/ui/kit/icons.dart';
+import 'package:fotufilm_flutter/ui/kit/menu.dart';
 import 'package:fotufilm_flutter/ui/theme/theme.dart';
 import 'package:fotufilm_flutter/ui/workspace/library/desk_view.dart';
 import 'package:fotufilm_flutter/ui/workspace/library/library_bar.dart';
@@ -360,6 +361,42 @@ void main() {
       await up();
       expect(layout(tester).title, isNull);
       expect(layout(tester).photos, hasLength(40));
+    });
+
+    testWidgets('the filters choose RAW files and cameras, and stay open for more', (tester) async {
+      final editor = await show(tester);
+      editor.library.folders.first.photos = [
+        ...editor.library.folders.first.photos,
+        _photo('5.nef', _on(2026, 12, 2), folder: 'japan'),
+      ];
+      editor.library.dismissError();
+      await tester.pumpAndSettle();
+      expect(layout(tester).photos, hasLength(41));
+      await tester.tap(find.bySemanticsLabel('Sort and filter'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('RAW only'));
+      await tester.pumpAndSettle();
+      expect([for (final p in layout(tester).photos) p.name], ['5.nef']);
+      // The cameras are counted among the photos the other filters leave.
+      await tester.tap(find.text('Camera'));
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: find.byType(MenuList), matching: find.text('1')), findsOneWidget);
+      await tester.tap(find.text('Camera'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('RAW only'));
+      await tester.tap(find.text('Camera'));
+      await tester.pumpAndSettle();
+      // Every photo the engine was asked about here is a Nikon's.
+      await tester.tap(find.text('NIKON Z5_2'));
+      await tester.pumpAndSettle();
+      expect(find.text('41'), findsWidgets);
+      expect(layout(tester).photos, hasLength(41));
+      await tester.tap(find.text('Camera'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Clear Filters'));
+      await tester.pumpAndSettle();
+      expect(find.text('RAW only'), findsNothing);
+      expect(layout(tester).photos, hasLength(41));
     });
 
     testWidgets('a folder open in the sidebar can be folded, and stays so', (tester) async {

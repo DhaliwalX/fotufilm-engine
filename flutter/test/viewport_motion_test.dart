@@ -44,6 +44,8 @@ class _Engine implements EngineConnection {
   @override
   int? get address => 1;
   @override
+  bool get opensPaths => true;
+  @override
   void cancel() {}
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

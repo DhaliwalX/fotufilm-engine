@@ -5,13 +5,9 @@ import 'package:flutter/widgets.dart';
 
 import '../../../model/desk.dart';
 import '../../../model/library_model.dart';
+import '../../../model/photo_captures.dart';
 import '../../kit/kit.dart';
 import '../../theme/theme.dart';
-
-/// The filters over the prints.
-typedef LibraryFilters = ({String search, int minRating, bool editedOnly});
-
-const noFilters = (search: '', minRating: 0, editedOnly: false);
 
 class LibraryBar extends StatefulWidget {
   const LibraryBar({
@@ -23,6 +19,8 @@ class LibraryBar extends StatefulWidget {
     required this.sort,
     required this.onSort,
     required this.size,
+    required this.photos,
+    this.captures,
     this.onStep,
   });
 
@@ -34,6 +32,10 @@ class LibraryBar extends StatefulWidget {
   final String sort;
   final ValueChanged<String> onSort;
   final DeskSize size;
+
+  /// The photos some filters leave, and how they were taken; null where that is not known.
+  final List<LibraryPhoto> Function(LibraryFilters filters) photos;
+  final PhotoCaptures? captures;
 
   /// Zooms the prints one size; null where there are none.
   final void Function({required bool larger})? onStep;
@@ -58,35 +60,19 @@ class _LibraryBarState extends State<LibraryBar> {
     super.dispose();
   }
 
-  List<MenuItem> _filterMenu() {
-    final f = widget.filters;
-    void filter({int? minRating, bool? editedOnly}) => widget.onFilters((
-          search: f.search,
-          minRating: minRating ?? f.minRating,
-          editedOnly: editedOnly ?? f.editedOnly,
-        ));
-    return [
-      for (final (id, label) in librarySorts)
-        MenuItem(
-            label: label,
-            selection: MenuSelection.single,
-            checked: widget.sort == id,
-            onSelected: () => widget.onSort(id)),
-      const MenuItem.divider(),
-      for (final (id, label) in libraryRatings)
-        MenuItem(
-            label: label,
-            selection: MenuSelection.single,
-            checked: f.minRating == id,
-            onSelected: () => filter(minRating: id)),
-      const MenuItem.divider(),
-      MenuItem(
-          label: 'Edited only',
-          selection: MenuSelection.multiple,
-          checked: f.editedOnly,
-          onSelected: () => filter(editedOnly: !f.editedOnly)),
-    ];
-  }
+  void _openFilters(BuildContext anchor) => showAnchored(
+        anchor,
+        (context, close) => _FilterMenu(
+            sort: widget.sort,
+            onSort: widget.onSort,
+            filters: widget.filters,
+            onFilters: widget.onFilters,
+            captures: widget.captures,
+            photos: widget.photos,
+            onClose: close),
+        alignEnd: true,
+        width: 250,
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -126,8 +112,7 @@ class _LibraryBarState extends State<LibraryBar> {
                 alignment: Alignment.center,
                 child: SearchField(
                   controller: _search,
-                  onChanged: (search) => widget.onFilters(
-                      (search: search, minRating: f.minRating, editedOnly: f.editedOnly)),
+                  onChanged: (search) => widget.onFilters(f.but(search: search)),
                 ),
               ),
             ),
@@ -156,8 +141,8 @@ class _LibraryBarState extends State<LibraryBar> {
                 icon: 'filter',
                 tooltip: 'Sort and filter',
                 opensMenu: true,
-                selected: f.minRating > 0 || f.editedOnly,
-                onPressed: () => showMenu(anchor, _filterMenu(), alignEnd: true, width: 190),
+                selected: f.chosen,
+                onPressed: () => _openFilters(anchor),
               ),
             ),
           ]),
@@ -166,6 +151,117 @@ class _LibraryBarState extends State<LibraryBar> {
       ]),
     );
   }
+}
+
+/// The order the prints lie in and what is left out of them. It follows what is chosen, and how
+/// the photos were taken as their files are read.
+class _FilterMenu extends StatefulWidget {
+  const _FilterMenu({
+    required this.sort,
+    required this.onSort,
+    required this.filters,
+    required this.onFilters,
+    required this.captures,
+    required this.photos,
+    required this.onClose,
+  });
+  final String sort;
+  final ValueChanged<String> onSort;
+  final LibraryFilters filters;
+  final ValueChanged<LibraryFilters> onFilters;
+  final PhotoCaptures? captures;
+  final List<LibraryPhoto> Function(LibraryFilters filters) photos;
+  final VoidCallback onClose;
+
+  @override
+  State<_FilterMenu> createState() => _FilterMenuState();
+}
+
+class _FilterMenuState extends State<_FilterMenu> {
+  late var _filters = widget.filters;
+  late final _all = widget.photos(const LibraryFilters());
+
+  @override
+  void initState() {
+    super.initState();
+    widget.captures?.want(_all);
+  }
+
+  void _filter(LibraryFilters filters) {
+    setState(() => _filters = filters);
+    widget.onFilters(filters);
+  }
+
+  MenuItem _facet(PhotoCaptures captures, CaptureFacet facet, int unread) {
+    final chosen = _filters.captures[facet] ?? const <String>{};
+    // Of those the other filters leave.
+    final counts = captures.counts(facet, widget.photos(_filters.without(facet)), chosen);
+    return MenuItem(
+      label: facet.label,
+      detail: chosen.isEmpty ? null : '${chosen.length}',
+      submenu: [
+        for (final (value, count) in counts)
+          MenuItem(
+              label: value,
+              detail: formatCount(count),
+              selection: MenuSelection.multiple,
+              checked: chosen.contains(value),
+              stays: true,
+              onSelected: () => _filter(_filters.toggled(facet, value))),
+        if (unread > 0) MenuItem(label: 'Reading ${photoCount(unread)}…'),
+      ],
+    );
+  }
+
+  List<MenuItem> _items() {
+    final f = _filters, captures = widget.captures;
+    final unread =
+        captures == null ? 0 : _all.where((p) => captures.of(p) == null).length;
+    return [
+      for (final (id, label) in librarySorts)
+        MenuItem(
+            label: label,
+            selection: MenuSelection.single,
+            checked: widget.sort == id,
+            onSelected: () => widget.onSort(id)),
+      const MenuItem.divider(),
+      for (final (id, label) in libraryRatings)
+        MenuItem(
+            label: label,
+            selection: MenuSelection.single,
+            checked: f.minRating == id,
+            onSelected: () => _filter(f.but(minRating: id))),
+      const MenuItem.divider(),
+      MenuItem(
+          label: 'Edited only',
+          selection: MenuSelection.multiple,
+          checked: f.editedOnly,
+          stays: true,
+          onSelected: () => _filter(f.but(editedOnly: !f.editedOnly))),
+      MenuItem(
+          label: 'RAW only',
+          selection: MenuSelection.multiple,
+          checked: f.rawOnly,
+          stays: true,
+          onSelected: () => _filter(f.but(rawOnly: !f.rawOnly))),
+      if (captures != null && _all.isNotEmpty) ...[
+        const MenuItem.divider(),
+        for (final facet in CaptureFacet.values) _facet(captures, facet, unread),
+      ],
+      if (f.chosen) ...[
+        const MenuItem.divider(),
+        MenuItem(
+            label: 'Clear Filters',
+            onSelected: () => _filter(LibraryFilters(search: f.search))),
+      ],
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: widget.captures ?? const AlwaysStoppedAnimation(0),
+        builder: (context, _) => MenuList(items: _items(), onClose: widget.onClose),
+      );
 }
 
 /// One of the picked photos' actions.

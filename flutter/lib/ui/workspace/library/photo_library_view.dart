@@ -49,7 +49,7 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
   /// What is on the desk: the photos, the negatives, or a folder.
   LibraryScope get _scope => library.scope;
   bool get _inFolder => _scope != allPhotos && _scope != allNegatives;
-  LibraryFilters _filters = noFilters;
+  LibraryFilters _filters = const LibraryFilters();
 
   /// The desk's prints lie by date, and a folder's in the order they were taken in.
   String _deskSort = 'newest', _folderSort = 'name';
@@ -80,11 +80,13 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
   void initState() {
     super.initState();
     library.addListener(_changed);
+    library.captures.addListener(_read);
   }
 
   @override
   void dispose() {
     library.removeListener(_changed);
+    library.captures.removeListener(_read);
     _informing?.cancel();
     _keys.dispose();
     super.dispose();
@@ -110,6 +112,11 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
     _wasOpen = library.open;
   }
 
+  /// More is known of how the photos were taken.
+  void _read() {
+    if (_filters.captures.isNotEmpty) setState(() => _shown = null);
+  }
+
   // ── What is on the desk ───────────────────────────────────────────────────────────────────
 
   /// The photos of `folders` below `path`, sorted and filtered.
@@ -122,15 +129,20 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
     ];
     final known = _shown;
     if (known != null && listEquals(known.from, from)) return known.photos;
-    final photos = filteredPhotos(
-        sortedPhotos([for (final f in folders) f.photos], library.records, _sort), library.records,
-        path: path,
-        search: _filters.search,
-        minRating: _filters.minRating,
-        editedOnly: _filters.editedOnly);
+    if (_filters.captures.isNotEmpty) library.captures.want(_among(folders, path));
+    final photos = _chosen(
+        sortedPhotos([for (final f in folders) f.photos], library.records, _sort), _filters, path);
     _shown = _Shown(from, photos);
     return photos;
   }
+
+  List<LibraryPhoto> _chosen(List<LibraryPhoto> photos, LibraryFilters filters, [String path = '']) =>
+      filteredPhotos(photos, library.records,
+          path: path, filters: filters, taken: library.captures.chosen);
+
+  /// The photos the filters choose among.
+  List<LibraryPhoto> _among(List<LibraryFolder> folders, String path) =>
+      filteredPhotos([for (final f in folders) ...f.photos], const {}, path: path);
 
   // ── Actions ───────────────────────────────────────────────────────────────────────────────
 
@@ -418,7 +430,6 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
       library.scope = (folderId: folder.id, path: '');
     }
     final path = _scope.path, negatives = folder?.negative ?? _scope == allNegatives;
-    final filtered = _filters.search.isNotEmpty || _filters.minRating > 0 || _filters.editedOnly;
     final folders = folder != null
         ? [folder]
         : library.foldersOf(_scope);
@@ -451,6 +462,8 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
             sort: _sort,
             onSort: (sort) => setState(() => _inFolder ? _folderSort = sort : _deskSort = sort),
             size: _size,
+            photos: (filters) => _chosen(_among(folders, path), filters),
+            captures: library.readsCaptures ? library.captures : null,
             onStep: photos.isEmpty
                 ? null
                 : ({required larger}) => _desk.currentState?.step(larger: larger),
@@ -497,9 +510,11 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
                             problem: folder?.error,
                             negatives: negatives,
                             folders: folders.isNotEmpty,
-                            filtered: filtered && total > 0,
+                            filtered: _filters.any && total > 0,
+                            reading: _filters.captures.isNotEmpty &&
+                                _among(folders, path).any((p) => library.captures.of(p) == null),
                             onAdd: () => _addFolder(negative: negatives),
-                            onClear: () => setState(() => _filters = noFilters),
+                            onClear: () => setState(() => _filters = const LibraryFilters()),
                           ),
                   ),
                 ),
@@ -612,6 +627,7 @@ class _Empty extends StatelessWidget {
     required this.negatives,
     required this.folders,
     required this.filtered,
+    required this.reading,
     required this.onAdd,
     required this.onClear,
   });
@@ -619,6 +635,9 @@ class _Empty extends StatelessWidget {
   /// Why the open folder could not be read.
   final String? problem;
   final bool negatives, folders, filtered;
+
+  /// How the photos were taken is still being read.
+  final bool reading;
   final VoidCallback onAdd, onClear;
 
   @override
@@ -632,7 +651,7 @@ class _Empty extends StatelessWidget {
           if (problem case final problem?)
             Text(problem, style: text)
           else if (filtered) ...[
-            Text('No photos match.', style: text),
+            Text(reading ? 'Reading how the photos were taken…' : 'No photos match.', style: text),
             const SizedBox(height: 12),
             Row(mainAxisSize: MainAxisSize.min, children: [PillButton('Clear Filters', onPressed: onClear)]),
           ] else if (folders)

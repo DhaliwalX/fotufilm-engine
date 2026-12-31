@@ -19,6 +19,7 @@ typedef PrintState = ({
   int rating,
   bool edited,
   bool video,
+  bool raw,
 });
 
 class DeskBrush {
@@ -115,6 +116,7 @@ class DeskBrush {
       }
       return;
     }
+    if (state.raw) _rawMark(canvas, inside);
     if (state.rating > 0) _rating(canvas, inside, state.rating);
     var right = inside.right - 8;
     if (state.video) {
@@ -160,11 +162,22 @@ class DeskBrush {
           ..color = white);
   }
 
+  void _pill(Canvas canvas, Rect place) => canvas.drawRRect(
+      RRect.fromRectAndRadius(place, Radius.circular(place.height / 2)),
+      Paint()..color = const Color(0x8C000000));
+
+  /// At the corner across from the check.
+  void _rawMark(Canvas canvas, Rect inside) {
+    final raw = _written('RAW', 9.5, FontWeight.w700, const Color(0xFFFFFFFF), 40);
+    final pill = Rect.fromLTWH(inside.left + 7, inside.top + 7, raw.width + 13, 17);
+    _pill(canvas, pill);
+    raw.paint(canvas, pill.center - Offset(raw.width / 2, raw.height / 2));
+  }
+
   void _rating(Canvas canvas, Rect inside, int rating) {
     final count = _written('$rating', 11, FontWeight.w700, const Color(0xFFFFFFFF), 20);
     final pill = Rect.fromLTWH(inside.left + 7, inside.bottom - 7 - 19, count.width + 26, 19);
-    canvas.drawRRect(RRect.fromRectAndRadius(pill, const Radius.circular(9.5)),
-        Paint()..color = const Color(0x8C000000));
+    _pill(canvas, pill);
     final star = Path();
     final centre = Offset(pill.left + 12, pill.center.dy + .3);
     for (var i = 0; i < 10; i++) {
