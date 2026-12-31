@@ -2027,8 +2027,9 @@ struct PhotoSource: @unchecked Sendable {
                 guard $0.development.isFinal == wanted.isFinal else { return false }
                 if $0.development.isSamePicture(as: wanted) { return true }
                 guard wanted.isFinal else { return false }
+                guard let other else { return true }
                 var partner = wanted
-                partner.noiseRemoval = other ?? wanted.noiseRemoval
+                partner.noiseRemoval = other
                 partner.isBrightened = $0.development.isBrightened
                 return !$0.development.isSamePicture(as: partner)
             }
