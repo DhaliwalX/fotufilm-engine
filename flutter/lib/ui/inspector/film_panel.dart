@@ -49,8 +49,8 @@ List<Widget> filmPanel(InspectorControls c) => [
     ];
 
 /// The loaded film at the head of its panel, its picture of the photograph and its name: a
-/// dropdown of the films and presets. In the compact layout they are a dock of their own, in this
-/// one's place.
+/// dropdown of the films and presets, or what shows and hides them where the sidebar has them. In
+/// the compact layout they are a dock of their own, in this one's place.
 class LoadedFilmCard extends StatefulWidget {
   const LoadedFilmCard({super.key, required this.editor});
   final EditorModel editor;
@@ -72,7 +72,10 @@ class _LoadedFilmCardState extends State<LoadedFilmCard> with PointerTint {
   /// Opens or closes the films as the editor says they are (View › Film Stocks opens them too).
   void _follow() {
     if (!mounted) return;
-    final shown = editor.filmsShown && !editor.layout.compact && !editor.exporting;
+    final shown = editor.filmsShown &&
+        !editor.filmsBeside &&
+        !editor.layout.compact &&
+        !editor.exporting;
     if (!shown) return _films?.close();
     if (_films != null) return;
     // The card may have been scrolled away.
@@ -127,7 +130,7 @@ class _LoadedFilmCardState extends State<LoadedFilmCard> with PointerTint {
         opensMenu: true,
         label: 'Loaded film',
         value: stock == null ? 'None' : name,
-        expanded: _films != null,
+        expanded: editor.filmsBeside ? editor.sidebarOpen : _films != null,
         radius: Metrics.sectionCardRadius,
         onTap: doc == null ? null : _choose,
         child: Container(
@@ -167,7 +170,7 @@ class _LoadedFilmCardState extends State<LoadedFilmCard> with PointerTint {
               ]),
             ),
             const SizedBox(width: 6),
-            const AppIcon('chevronDown', size: 16),
+            AppIcon(editor.filmsBeside ? 'sidebar' : 'chevronDown', size: 16),
             const SizedBox(width: 2),
           ]),
         ),

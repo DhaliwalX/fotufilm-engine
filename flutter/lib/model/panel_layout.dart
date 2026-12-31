@@ -1,4 +1,4 @@
-// The panels either side of the picture, a scanned negative's folders and the inspector: each as
+// The panels either side of the picture, the sidebar of folders or films and the inspector: each as
 // wide as it was left, kept between launches, and given back to the picture as the window narrows.
 // Below 834 points the editor takes the phone's stacked layout: the film list and the inspector
 // become docks under the picture, opened one at a time from the rail.
@@ -17,8 +17,8 @@ const compactMaxWidth = 833.0;
 /// How much wider than tall a compact window is before its docks open beside the picture.
 const sideAspect = 1.3;
 
-/// The left side is the photo library's folders, beside a scanned negative; in the compact layout it
-/// is the dock of films, or of folders for a negative.
+/// The left side is the photo library's folders beside a scanned negative, and beside a photograph
+/// the films, where they are kept there; in the compact layout it is the dock of either.
 enum PanelSide { library, inspector }
 
 /// A side's initial, least and greatest width.
@@ -106,8 +106,8 @@ class PanelLayout extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The widths on show; without the folders the inspector has their room.
-  ({double library, double inspector}) get widths => editor.foldersShown
+  /// The widths on show; without the sidebar the inspector has their room.
+  ({double library, double inspector}) get widths => editor.sidebarShown
       ? shownWidths(preferred, window)
       : (
           library: 0,
@@ -166,13 +166,14 @@ class PanelLayout extends ChangeNotifier {
     if (editor.filmOpen != films) editor.toggleFilm();
   }
 
-  /// Lists the films and presets, or puts them away: under the Film & Lab stage's card, or in
-  /// the compact layout's dock. For a scanned negative it is the folders beside it.
+  /// Lists the films and presets, or puts them away: under the Film & Lab stage's card, in the
+  /// sidebar, or in the compact layout's dock. For a scanned negative it is the folders beside it.
   void toggleFilms() {
     if (compact) return railPressed(Panel.film);
     editor.endEdit();
-    if (isNegative(editor.edit)) return editor.toggleFolders();
+    if (isNegative(editor.edit)) return editor.toggleSidebar();
     if (editor.active == null) return;
+    if (editor.filmsBeside) return editor.toggleSidebar();
     final shown = editor.filmsShown;
     if (!shown) editor.setPanel(Panel.film);
     if (editor.filmOpen == shown) editor.toggleFilm();

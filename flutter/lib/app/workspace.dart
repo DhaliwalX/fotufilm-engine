@@ -317,14 +317,14 @@ class _WorkspaceState extends State<Workspace> {
     return PhoneEditor(commands: commands, dropping: _dropping);
   }
 
-  /// The panels, the inspector giving way first and then a negative's folders, so the picture
+  /// The panels, the inspector giving way first and then the sidebar, so the picture
   /// keeps its minimum width.
   Widget _panels(BuildContext context, BoxConstraints constraints) {
     final total = constraints.maxWidth;
     final layout = editor.layout;
     _layOut(constraints);
     if (total <= compactMaxWidth) return _compactPanels(context, constraints);
-    final beside = isNegative(editor.edit) && editor.foldersOpen;
+    final beside = editor.sidebarShown, negative = isNegative(editor.edit);
     final preferred = layout.preferred;
     var folders = preferred.library, inspector = preferred.inspector;
     final room = total - Metrics.pictureMin - (beside ? folders : 0);
@@ -339,7 +339,11 @@ class _WorkspaceState extends State<Workspace> {
           arriving: Springs.smooth,
           builder: (context, shown, child) => SpringEdge(
               shown: shown, side: AxisDirection.left, child: SizedBox(width: folders, child: child)),
-          child: beside ? NegativeFoldersPanel(editor: editor) : null,
+          child: !beside
+              ? null
+              : negative
+                  ? NegativeFoldersPanel(editor: editor)
+                  : FilmLibrary(editor: editor),
         ),
         Expanded(
           // The picture's own state stays as the folders come and go.
@@ -365,7 +369,7 @@ class _WorkspaceState extends State<Workspace> {
           bottom: 0,
           width: hit,
           child: _Resizer(
-            label: 'Resize folders',
+            label: negative ? 'Resize folders' : 'Resize films',
             onDrag: (dx) => layout.setWidth(PanelSide.library, layout.widths.library + dx),
             onEnd: layout.keepWidths,
             onReset: () => layout.setWidth(PanelSide.library, Metrics.foldersWidth, keep: true),

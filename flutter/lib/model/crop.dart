@@ -70,7 +70,7 @@ class CropTool {
       ? const <String, dynamic>{}
       : {
           'cropMode': true,
-          'edit': copyEdit(doc.edit)
+          'edit': copyEdit(editor.shownEdit(doc))
             ..['crop'] = fullCrop()
             ..['ratio'] = 'free',
         };

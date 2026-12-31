@@ -237,6 +237,7 @@ List<SubmenuNode> mainMenu(List<Json> plugins, {bool halide = true}) => [
         const CommandNode('play', 'Play'),
         _separator,
         const CommandNode('filmList', 'Film Stocks', KeyEquivalent('s', control: true)),
+        const CommandNode('filmsBeside', 'Films in Sidebar'),
         const CommandNode('inspector', 'Inspector', KeyEquivalent('i', alt: true)),
         // The inspector's stages, numbered as they are stacked and named for the shown
         // photograph (`CommandState.titles`: a scanned negative's are Negative, Adjust, Print),
@@ -438,6 +439,7 @@ class EditorCommands {
       'play': photo && e.active?.isMovie == true,
       'showNegative': photo && e.negatives.canShowNegativeNow,
       'filmList': photo,
+      'filmsBeside': !e.layout.compact,
       'inspector': !e.library.open,
       for (var i = 1; i <= e.inspectorTabs.length && i <= Panel.tabs.length; i++)
         'stage:$i': !e.library.open,
@@ -455,6 +457,7 @@ class EditorCommands {
       if (isNegative(e.edit)) 'readAsNegative',
       if (e.negatives.showNegative) 'showNegative',
       if (e.filmsShown || e.foldersShown) 'filmList',
+      if (e.filmsBeside) 'filmsBeside',
       if (e.inspectorOpen) 'inspector',
       if (e.inspectorOpen) 'panel:${e.panel.id}',
       if (e.inspectorOpen)
@@ -655,6 +658,7 @@ class EditorCommands {
       if (c._filmModelled) c.editor.setProfile('estimatedHalation', on, grouped: false);
     },
     'filmList': (c) => c.editor.layout.toggleFilms(),
+    'filmsBeside': (c) => c.editor.setFilmsBeside(!c.editor.filmsBeside),
     'inspector': (c) => c.editor.layout.toggleInspector(),
   };
 

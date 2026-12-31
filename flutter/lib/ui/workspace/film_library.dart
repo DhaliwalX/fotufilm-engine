@@ -1,7 +1,7 @@
 // The film library: Films and Presets, a search field and the film type, and a row for each film
 // with the photograph developed on it, or for each preset as it would leave it. It opens under the
-// Film & Lab stage's card, where the photograph shows the row pointed to; in the compact layout it
-// is a dock, with a strip of the films to swipe through.
+// Film & Lab stage's card, or is kept in the sidebar, and the photograph shows the row pointed to;
+// in the compact layout it is a dock, with a strip of the films to swipe through.
 import 'dart:async';
 import 'dart:ui' as ui;
 
@@ -67,21 +67,31 @@ class _FilmLibraryState extends State<FilmLibrary> {
 
   bool get _dropdown => widget.onClose != null;
 
+  /// Whether it is the compact layout's dock, which has no pointer to try a film with.
+  bool get _dock => !_dropdown && widget.editor.layout.compact;
+
   /// The row the photograph shows, by id, and the wait before it does: a pointer on its way
   /// across the rows develops none of them.
   String? _at;
   final _rowKeys = <String, GlobalKey>{};
+
+  /// The photograph's own edit as rows are tried on it.
+  late Json _own = widget.editor.edit;
   Timer? _trying;
 
   @override
   void initState() {
     super.initState();
-    if (_dropdown) WidgetsBinding.instance.addPostFrameCallback((_) => _showChosen());
+    if (!_dock) WidgetsBinding.instance.addPostFrameCallback((_) => _showChosen());
   }
 
   @override
   void dispose() {
     _trying?.cancel();
+    if (_at != null) {
+      final editor = widget.editor;
+      WidgetsBinding.instance.addPostFrameCallback((_) => editor.tryEdit(null));
+    }
     _scroll.dispose();
     _presetScroll.dispose();
     _strip.dispose();
@@ -92,15 +102,33 @@ class _FilmLibraryState extends State<FilmLibrary> {
   @override
   Widget build(BuildContext context) {
     final editor = widget.editor;
-    if (!_dropdown) return ColoredBox(color: Palette.of(context).panel, child: _content(editor));
+    if (_dock) return ColoredBox(color: Palette.of(context).panel, child: _content(editor));
+    if (!identical(_own, editor.edit)) {
+      // Another photograph, or this one edited: it is shown as it now is.
+      _own = editor.edit;
+      _trying?.cancel();
+      if (!_rows().any((row) => row.id == _at && row.selected())) _at = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) => editor.tryEdit(null));
+    }
     // The arrow keys go through the rows from the search field, and Return takes the one they
     // are on.
-    return CallbackShortcuts(
+    final list = CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.arrowDown): () => _step(1),
         const SingleActivator(LogicalKeyboardKey.arrowUp): () => _step(-1),
       },
-      child: Padding(padding: const EdgeInsets.only(top: 6), child: _content(editor)),
+      child: Padding(
+          padding: EdgeInsets.only(top: _dropdown ? 6 : 0), child: _content(editor)),
+    );
+    if (_dropdown) return list;
+    return ColoredBox(
+      color: Palette.of(context).panel,
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onFocusChange: (within) => within ? null : _try(null),
+        child: list,
+      ),
     );
   }
 
@@ -126,10 +154,15 @@ class _FilmLibraryState extends State<FilmLibrary> {
                   },
                 ),
               ),
-              if (!_dropdown) ...[
-                const SizedBox(width: 6),
-                FilmSettingsButton(editor: editor),
-              ],
+              const SizedBox(width: 6),
+              if (_dock)
+                FilmSettingsButton(editor: editor)
+              else
+                QuietButton(
+                  icon: 'sidebar',
+                  tooltip: _dropdown ? 'Keep in Sidebar' : 'Move to Film & Lab',
+                  onPressed: () => editor.setFilmsBeside(_dropdown),
+                ),
             ]),
           ),
         ),
@@ -141,7 +174,7 @@ class _FilmLibraryState extends State<FilmLibrary> {
                 controller: _search,
                 placeholder: editor.presetsTab ? 'Search presets' : 'Search films',
                 autofocus: _dropdown,
-                onSubmitted: _dropdown ? (_) => _chooseAt() : null,
+                onSubmitted: _dock ? null : (_) => _chooseAt(),
                 onChanged: (search) {
                   _try(null);
                   editor.presetsTab ? editor.presets.setSearch(search) : editor.setSearch(search);
@@ -218,7 +251,7 @@ class _FilmLibraryState extends State<FilmLibrary> {
 
   /// Shows the photograph with `row`, or with its own edit again.
   void _try(_Row? row) {
-    if (!_dropdown || row?.id == _at) return;
+    if (_dock || row?.id == _at) return;
     setState(() => _at = row?.id);
     _trying?.cancel();
     _trying = Timer(const Duration(milliseconds: 50), () {
@@ -313,10 +346,10 @@ class _FilmLibraryState extends State<FilmLibrary> {
               kind: row.kind,
               thumbnail: row.picture,
               selected: row.selected(),
-              highlighted: _dropdown ? row.id == _at : null,
-              trailing: _dropdown
-                  ? _DevelopingRing(row.id == _at ? editor.renderer?.behind : null)
-                  : null,
+              highlighted: _dock ? null : row.id == _at,
+              trailing: _dock
+                  ? null
+                  : _DevelopingRing(row.id == _at ? editor.renderer?.behind : null),
               onPressed: chooses ? () => _choose(row) : null,
             );
             // The space under a row is the row's too, so no press falls between two. A row is tried

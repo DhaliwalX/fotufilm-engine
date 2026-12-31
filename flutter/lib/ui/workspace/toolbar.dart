@@ -54,11 +54,15 @@ class EditorToolbar extends StatelessWidget {
             // A browser reads no folders, so it has no library.
             if (libraryFilesAvailable) _LibraryButton(editor: editor),
             SpringSlot(
-              child: libraryFilesAvailable && isNegative(editor.edit) && !editor.library.open
+              child: !editor.library.open &&
+                      (isNegative(editor.edit)
+                          ? libraryFilesAvailable
+                          : editor.filmsBeside && editor.active != null)
                   ? QuietButton(
                       icon: 'sidebar',
-                      tooltip: editor.foldersOpen ? 'Hide Folders' : 'Show Folders',
-                      expanded: editor.foldersOpen,
+                      tooltip: '${editor.sidebarOpen ? 'Hide' : 'Show'} '
+                          '${isNegative(editor.edit) ? 'Folders' : 'Films'}',
+                      expanded: editor.sidebarOpen,
                       onPressed: editor.layout.toggleFilms,
                     )
                   : null,

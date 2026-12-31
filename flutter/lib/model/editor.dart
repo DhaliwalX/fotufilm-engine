@@ -285,8 +285,13 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   /// in a dock of their own.
   bool filmOpen = false;
 
-  /// Whether a scanned negative has the library's folders beside it.
-  bool foldersOpen = true;
+  /// Whether the films and presets have the sidebar left of the photograph, instead of opening
+  /// under the Film & Lab stage's card.
+  bool get filmsBeside => !layout.compact && settings.get<bool>('filmsBeside') == true;
+
+  /// Whether the sidebar left of the picture is open: the library's folders beside a scanned
+  /// negative, or the films and presets beside a photograph where they are kept there.
+  bool sidebarOpen = true;
   bool inspectorOpen = true;
   bool histogramOpen = false;
 
@@ -300,7 +305,8 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   void attachDockedHistogram(bool attached) {
     final before = histogramShown;
     _dockedHistogramRefs = math.max(0, _dockedHistogramRefs + (attached ? 1 : -1));
-    if (!before && histogramShown) renderer?.schedule();
+    // It comes as the inspector is built, which no notice may interrupt.
+    if (!before && histogramShown) scheduleMicrotask(() => renderer?.schedule());
   }
 
   @override
@@ -1198,15 +1204,19 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   /// The stage a canvas tool goes back to.
   Panel get toolReturnsTo => _lastTab;
 
-  /// Whether the films and presets are on show: under the Film & Lab stage's card, or in the
-  /// compact layout's dock. A scanned negative's film is chosen in its reading.
+  /// Whether the films and presets are on show: under the Film & Lab stage's card, in the sidebar,
+  /// or in the compact layout's dock. A scanned negative's film is chosen in its reading.
   bool get filmsShown =>
       !isNegative(edit) &&
-      filmOpen &&
-      (layout.compact || (inspectorOpen && panel == Panel.film));
+      (filmsBeside
+          ? active != null && sidebarOpen
+          : filmOpen && (layout.compact || (inspectorOpen && panel == Panel.film)));
 
   /// Whether a scanned negative's folders are on show beside it.
-  bool get foldersShown => !layout.compact && isNegative(edit) && foldersOpen;
+  bool get foldersShown => !layout.compact && isNegative(edit) && sidebarOpen;
+
+  /// Whether the picture has the sidebar beside it.
+  bool get sidebarShown => foldersShown || (filmsBeside && filmsShown);
 
   void toggleFilm() {
     _set(() => filmOpen = !filmOpen);
@@ -1214,7 +1224,26 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     if (filmOpen && presetsTab) renderer?.schedule();
   }
 
-  void toggleFolders() => _set(() => foldersOpen = !foldersOpen);
+  void toggleSidebar() {
+    _tried = null;
+    _set(() => sidebarOpen = !sidebarOpen);
+    renderer?.schedule();
+  }
+
+  /// Keeps the films and presets in the sidebar, or puts them back under the Film & Lab stage's
+  /// card; either way they are on show there.
+  void setFilmsBeside(bool value) {
+    _tried = null;
+    settings.set('filmsBeside', value);
+    final photograph = active != null && !isNegative(edit);
+    if (!value && photograph) setPanel(Panel.film);
+    _set(() {
+      filmOpen = !value && photograph;
+      if (value && photograph) sidebarOpen = true;
+    });
+    renderer?.schedule();
+  }
+
   void toggleInspector() {
     _set(() => inspectorOpen = !inspectorOpen);
     // A tool shows its picture only while the inspector does.

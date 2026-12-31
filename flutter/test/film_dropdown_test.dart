@@ -7,15 +7,18 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fotufilm_flutter/engine/engine.dart';
+import 'package:fotufilm_flutter/app/app.dart';
 import 'package:fotufilm_flutter/model/catalogue.dart';
 import 'package:fotufilm_flutter/model/edit.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/renderer.dart';
+import 'package:fotufilm_flutter/model/startup.dart';
 import 'package:fotufilm_flutter/ui/inspector/film_panel.dart';
 import 'package:fotufilm_flutter/ui/inspector/inspector.dart';
 import 'package:fotufilm_flutter/ui/kit/kit.dart';
 import 'package:fotufilm_flutter/ui/theme/theme.dart';
 import 'package:fotufilm_flutter/ui/workspace/film_library.dart';
+import 'package:fotufilm_flutter/ui/workspace/viewer.dart';
 import 'package:material_ui/material_ui.dart' show MaterialApp;
 
 const _films = [('gold200', 'Kodak Gold 200'), ('hp5', 'HP5 Plus'), ('velvia50', 'Velvia 50')];
@@ -345,5 +348,127 @@ void main() {
     expect(engine.small.toSet(), {null, 'gold200', 'velvia50', 'hp5'});
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await rest(tester);
+  });
+
+  group('kept in the sidebar', () {
+    /// The whole window over two photographs, on Gold 200 and without a film.
+    Future<(EditorModel, _Engine)> window(WidgetTester tester) async {
+      tester.view
+        ..physicalSize = const Size(1400, 900)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final engine = _Engine();
+      final editor = EditorModel(catalogue, settings: AppSettings.memory());
+      await tester.runAsync(() => editor.loadStocks(engine));
+      editor
+        ..renderer = Renderer(engine: engine, catalogue: catalogue, host: editor)
+        ..startup.value = StartupState.ready;
+      await tester.pumpWidget(FotufilmApp(editor: editor));
+      await rest(tester);
+      for (final (i, film) in ['gold200', null].indexed) {
+        editor.documents.add(PhotoDocument(
+            path: '/$i.png', handle: i + 1, width: 600, height: 400,
+            history: History(copyEdit(defaultEdit(catalogue))..['stock'] = film)));
+      }
+      editor
+        ..selectDocument(0)
+        ..setPanel(Panel.film);
+      await rest(tester);
+      return (editor, engine);
+    }
+
+    double left(WidgetTester tester) => tester.getTopLeft(find.byType(EditorViewer)).dx;
+    final move = find.byWidgetPredicate(
+        (w) => w is QuietButton && (w.tooltip == 'Keep in Sidebar' || w.tooltip == 'Move to Film & Lab'));
+
+    testWidgets('the films move there and back, and it is remembered', (tester) async {
+      final (editor, _) = await window(tester);
+      expect(left(tester), 0);
+      await tester.tap(find.byType(LoadedFilmCard));
+      await rest(tester);
+      await tester.tap(move);
+      await tester.pump();
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(left(tester), inExclusiveRange(1, Metrics.foldersWidth), reason: 'it slides in');
+      await rest(tester);
+      expect(left(tester), Metrics.foldersWidth);
+      expect(find.byType(FilmLibrary), findsOneWidget);
+      expect(tester.getTopLeft(find.byType(FilmLibrary)).dx, 0);
+      expect(editor.settings.get('filmsBeside'), isTrue);
+
+      // Another stage leaves it, the card and the toolbar put it away, and a photograph chosen
+      // has it too.
+      editor.setPanel(Panel.print);
+      await rest(tester);
+      expect(left(tester), Metrics.foldersWidth);
+      editor.setPanel(Panel.film);
+      await rest(tester);
+      await tester.tap(find.byType(LoadedFilmCard));
+      await rest(tester);
+      expect((left(tester), find.byType(FilmLibrary).evaluate().length), (0, 0));
+      await tester.tap(find.byWidgetPredicate((w) => w is QuietButton && w.tooltip == 'Show Films'));
+      await rest(tester);
+      expect(left(tester), Metrics.foldersWidth);
+
+      await tester.tap(move);
+      await rest(tester);
+      expect(left(tester), 0);
+      expect(find.byType(FilmLibrary), findsOneWidget);
+      expect((editor.filmsBeside, editor.panel, editor.filmsShown), (false, Panel.film, true));
+      await tester.pump(const Duration(milliseconds: 200));
+    });
+
+    testWidgets('they show the film pointed to, and a choice leaves them open', (tester) async {
+      final (editor, engine) = await window(tester);
+      editor.setFilmsBeside(true);
+      await rest(tester);
+      final before = editor.active!.edit, mouse = await pointer(tester);
+      engine.shown.clear();
+      await mouse.moveTo(tester.getCenter(row('Velvia 50')));
+      await rest(tester);
+      expect(engine.shown, ['velvia50']);
+      expect(editor.active!.edit, same(before));
+      await mouse.moveTo(const Offset(700, 400));
+      await rest(tester);
+      expect(engine.shown, ['velvia50', 'gold200']);
+
+      await mouse.moveTo(tester.getCenter(row('Velvia 50')));
+      await rest(tester);
+      await mouse.down(tester.getCenter(row('Velvia 50')));
+      await mouse.up();
+      await rest(tester);
+      expect(editor.edit['stock'], 'velvia50');
+      expect(find.byType(FilmLibrary), findsOneWidget);
+      // Taken back with the pointer still there, the photograph is on the film it had.
+      editor.undo();
+      await rest(tester);
+      expect(editor.shownEdit(editor.active!)['stock'], 'gold200');
+    });
+
+    testWidgets('a film tried on one photograph is not on it after another', (tester) async {
+      final (editor, _) = await window(tester);
+      editor.setFilmsBeside(true);
+      await rest(tester);
+      final mouse = await pointer(tester);
+      await mouse.moveTo(tester.getCenter(row('Velvia 50')));
+      await rest(tester);
+      final first = editor.active!;
+      expect(editor.shownEdit(first)['stock'], 'velvia50');
+      editor.selectDocument(1);
+      await rest(tester);
+      editor.selectDocument(0);
+      await rest(tester);
+      expect(editor.shownEdit(first)['stock'], 'gold200');
+
+      // Nor once the sidebar is put away under the pointer.
+      await mouse.moveTo(tester.getCenter(row('HP5 Plus')));
+      await rest(tester);
+      editor.layout.toggleFilms();
+      await rest(tester);
+      expect(editor.shownEdit(first)['stock'], 'gold200');
+      await tester.pump(const Duration(milliseconds: 200));
+    });
   });
 }
