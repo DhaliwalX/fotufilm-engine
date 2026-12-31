@@ -562,14 +562,10 @@ public enum RawDecode {
         public var image: CIImage
         /// Whether it took noise out.
         public var isClean: Bool
-        /// The image's own pixels, where the decoder has them: half floats for red, green, blue and
-        /// alpha, by rows from the top. They can go into a finished print without Core Image.
-        public var pixels: Data?
 
-        public init(image: CIImage, isClean: Bool, pixels: Data? = nil) {
+        public init(image: CIImage, isClean: Bool) {
             self.image = image
             self.isClean = isClean
-            self.pixels = pixels
         }
     }
 

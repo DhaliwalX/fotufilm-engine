@@ -537,7 +537,6 @@ enum FilmRender {
         // A scanned negative's scan stands in for the decode: cleaned and evened as its edit asks,
         // then framed like any photograph.
         let document = source.scanDocument
-        var plainPixels: PhotoSource.PlainPixels?
         guard var decoded = time(.decode, source.detail, { () -> CIImage? in
             if let document {
                 guard let scan = document.source(state) else { return nil }
@@ -547,7 +546,7 @@ enum FilmRender {
             // A file shot darker than most is raised by more than most, whatever the edit does.
             let isRaisedFar = state.cleansBrightened && state.raisesToCameraBrightness
                 && Double(measuredEV - RawDecode.typicalCameraBrightnessEV) >= EditState.brightNoiseStops
-            let picture = source.picture(longEdge: decodeLongEdge, neutralKelvin: fixedCaptureIlluminant,
+            return source.decoded(longEdge: decodeLongEdge, neutralKelvin: fixedCaptureIlluminant,
                                   upright: upright,
                                   decodeMode: .expandedHDR,
                                   correctingLens: lens.supersedesDecoder || !state.rawCorrections
@@ -557,8 +556,6 @@ enum FilmRender {
                                   isBrightened: state.brightensNoise || isRaisedFar,
                                   isFinal: isFinal || longEdge == nil || requestedViewport != nil,
                                   rawExposureEV: state.raisesToCameraBrightness ? measuredEV : 0)
-            plainPixels = picture?.pixels
-            return picture?.image
         }) else { return nil }
         // What the scan's framing reads as, measured on the whole framing so a viewport, a strip
         // tile and the export all print alike; and in Normal, the plain positive laid down.
@@ -660,13 +657,6 @@ enum FilmRender {
         let extent = placed.extent.integral
         let width = Int(extent.width), height = Int(extent.height)
         guard width > 0, height > 0 else { return nil }
-        // The decoder's own pixels will do where nothing but a crop comes between them and the film.
-        let direct = plainPixels.flatMap { pixels -> (PhotoSource.PlainPixels, CGRect)? in
-            guard longEdge == nil, requestedViewport == nil, lens.stack.isIdentity,
-                  let part = plainCrop(of: decoded.extent.size, state: state),
-                  Int(part.width) == width, Int(part.height) == height else { return nil }
-            return (pixels, part)
-        }
 
         // Core Image develops a RAW with a matrix it already fits to the shot's light, so the
         // samples stand as decoded. A measured camera states that matrix beside its sensitivities,
@@ -716,16 +706,6 @@ enum FilmRender {
         let pixels = buffer
         func rasterize(_ finished: ((_ rows: Int) -> Void)? = nil) {
             func draw() {
-                if let (plain, part) = direct {
-                    ImageResampling.rasterizeHalfFloat(
-                        plain.data, rowLength: Int(decoded.extent.width),
-                        part: (Int(part.minX), Int(part.minY), width, height), gain: plain.gain,
-                        sink: { band, byteOffset, byteCount in
-                            rasterizeBand(band, byteOffset: byteOffset, byteCount: byteCount)
-                            finished?((byteOffset + byteCount) / rowBytes)
-                        })
-                    return
-                }
                 ImageResampling.rasterizeLinearFloat(
                     placed, into: pixels.baseAddress,
                     width: width, height: height,
@@ -1724,33 +1704,19 @@ enum FilmRender {
             working = corners.applying(to: working)
         }
 
-        if let rect = cropped(working.extent, state: state) {
-            working = atOrigin(working.cropped(to: rect))
+        if let crop = state.crop {
+            let extent = working.extent
+            let rect = CGRect(
+                x: extent.minX + crop.minX * extent.width,
+                y: extent.minY + crop.minY * extent.height,
+                width: crop.width * extent.width,
+                height: crop.height * extent.height
+            ).integral.intersection(extent)
+            if rect.width >= 8, rect.height >= 8 {
+                working = atOrigin(working.cropped(to: rect))
+            }
         }
         return working
-    }
-
-    /// The part of `extent` that the edit's crop keeps; nil for all of it.
-    private static func cropped(_ extent: CGRect, state: EditState) -> CGRect? {
-        guard let crop = state.crop else { return nil }
-        let rect = CGRect(
-            x: extent.minX + crop.minX * extent.width,
-            y: extent.minY + crop.minY * extent.height,
-            width: crop.width * extent.width,
-            height: crop.height * extent.height
-        ).integral.intersection(extent)
-        return rect.width >= 8 && rect.height >= 8 ? rect : nil
-    }
-
-    /// The pixels that an edit keeps of a picture of `size`, from the top left, where its geometry
-    /// is no more than a crop; nil for any other.
-    private static func plainCrop(of size: CGSize, state: EditState) -> CGRect? {
-        guard state.rotation % 4 == 0, !state.flipH, abs(state.straighten) <= 0.001,
-              abs(state.perspectiveV) <= 0.001, abs(state.perspectiveH) <= 0.001,
-              state.cornerCrop == nil else { return nil }
-        let whole = CGRect(origin: .zero, size: size)
-        guard let kept = cropped(whole, state: state) else { return whole }
-        return CGRect(x: kept.minX, y: size.height - kept.maxY, width: kept.width, height: kept.height)
     }
 
     private static func resample(_ image: CIImage, longEdge: Int?) -> CIImage {
@@ -2209,25 +2175,7 @@ struct PhotoSource: @unchecked Sendable {
                  isBrightened: Bool = false,
                  isFinal: Bool = false,
                  rawExposureEV: Float = 0) -> CIImage? {
-        picture(longEdge: longEdge, neutralKelvin: neutralKelvin, upright: upright,
-                decodeMode: decodeMode, correctingLens: correctingLens,
-                rebuildingHighlights: rebuildingHighlights, removingNoise: removingNoise,
-                isBrightened: isBrightened, isFinal: isFinal, rawExposureEV: rawExposureEV)?.image
-    }
-
-    /// Pixels of a decoded picture as `RawDecode.Picture.pixels`, which are that picture times `gain`.
-    struct PlainPixels {
-        var data: Data
-        var gain: Float
-    }
-
-    /// `decoded`, with its pixels where the app's own decoder made it at its full size.
-    func picture(longEdge: Int?, neutralKelvin: Float?, upright: Bool, decodeMode: DecodeMode,
-                 correctingLens: Bool?, rebuildingHighlights: Bool?, removingNoise: Float,
-                 isBrightened: Bool, isFinal: Bool, rawExposureEV: Float
-    ) -> (image: CIImage, pixels: PlainPixels?)? {
         var decoded: CIImage?
-        var pixels: PlainPixels?
         if case .scan(let document) = payload {
             // The scan as scanned: what a picture of the negative itself shows.
             decoded = document.image
@@ -2240,7 +2188,6 @@ struct PhotoSource: @unchecked Sendable {
             developed.note(usedOwnDecoder: true, isFinal: isFinal)
             decoded = rawExposureEV == 0 ? own.image
                 : own.image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: rawExposureEV])
-            if longEdge == nil { pixels = own.pixels.map { PlainPixels(data: $0, gain: exp2(rawExposureEV)) } }
         } else if isRaw, let data {
             developed.note(usedOwnDecoder: false, isFinal: isFinal)
             decoded = RawDecode.image(data: data, identifierHint: rawHint,
@@ -2268,8 +2215,8 @@ struct PhotoSource: @unchecked Sendable {
         if let longEdge {
             output = FilmRender.downsample(output, longEdge: longEdge)
         }
-        return (output.transformed(by: CGAffineTransform(
-            translationX: -output.extent.minX, y: -output.extent.minY)), pixels)
+        return output.transformed(by: CGAffineTransform(
+            translationX: -output.extent.minX, y: -output.extent.minY))
     }
 }
 

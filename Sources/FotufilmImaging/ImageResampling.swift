@@ -1,5 +1,4 @@
 #if canImport(CoreImage)
-import Accelerate
 import CoreImage
 import CoreGraphics
 import Foundation
@@ -75,43 +74,6 @@ public extension ImageResampling {
                                  pixelsPerBand: pixelsPerBand)
         }
         return pixels
-    }
-
-    /// The same for pixels that are in memory already: those of `part` of a picture `rowLength`
-    /// pixels wide, half floats by rows from the top in the space that is wanted, times `gain`. Each
-    /// band goes to `sink` and is gone after it.
-    static func rasterizeHalfFloat(
-        _ pixels: Data, rowLength: Int, part: (x: Int, y: Int, width: Int, height: Int), gain: Float,
-        pixelsPerBand: Int = defaultPixelsPerBand,
-        sink: (_ band: UnsafeMutableRawPointer, _ byteOffset: Int, _ byteCount: Int) -> Void
-    ) {
-        guard part.width > 0, part.height > 0, part.x >= 0, part.y >= 0,
-              part.x + part.width <= rowLength,
-              pixels.count >= (part.y + part.height) * rowLength * 8 else { return }
-        let count = part.width * 4, bandRows = max(1, min(part.height, pixelsPerBand / part.width))
-        let band = UnsafeMutablePointer<Float>.allocate(capacity: bandRows * count)
-        defer { band.deallocate() }
-        pixels.withUnsafeBytes { source in
-            for top in stride(from: 0, to: part.height, by: bandRows) {
-                let rows = min(bandRows, part.height - top), some = 32
-                DispatchQueue.concurrentPerform(iterations: (rows + some - 1) / some) { step in
-                    let first = step * some, height = min(some, rows - first)
-                    let from = source.baseAddress! + ((part.y + top + first) * rowLength + part.x) * 8
-                    let to = band + first * count
-                    var half = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: from),
-                                             height: vImagePixelCount(height), width: vImagePixelCount(count),
-                                             rowBytes: rowLength * 8)
-                    var whole = vImage_Buffer(data: to, height: vImagePixelCount(height),
-                                              width: vImagePixelCount(count), rowBytes: count * 4)
-                    vImageConvert_Planar16FtoPlanarF(&half, &whole, vImage_Flags(kvImageDoNotTile))
-                    guard gain != 1 else { return }
-                    var gain = gain, opaque = Float(1)
-                    vDSP_vsmul(to, 1, &gain, to, 1, vDSP_Length(height * count))
-                    vDSP_vfill(&opaque, to + 3, 4, vDSP_Length(height * part.width))
-                }
-                sink(band, top * count * 4, rows * count * 4)
-            }
-        }
     }
 
     /// The caller-owned form. Raw and 16-bit inputs keep their distinguishable scene-linear
