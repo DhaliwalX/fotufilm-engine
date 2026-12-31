@@ -118,11 +118,19 @@ public enum CameraProfileCorrection {
     /// `decoderMatrix` is the matrix the decoded pixels were made with, white-balanced camera RGB
     /// to linear Rec.2020, row-major: the decoder's own, with any correction applied since. The
     /// profile's fitted matrix stands in when the decoder does not state a usable one.
+    ///
+    /// `calibration` is the decoder's pair of matrices for this camera at the two anchor lights. A
+    /// camera without a measured profile has its sensitivities estimated from it
+    /// (`CameraSpectralProfile.estimated`); nil leaves such a camera without an observation.
     public static func sensorObservation(camera: CameraIdentity?,
                                          sceneKelvin: Float?,
-                                         decoderMatrix: [Float]? = nil) -> CameraSensorObservation? {
-        guard !isDisabled,
-              let profile = CameraSpectralProfileStore.resolve(camera) else { return nil }
+                                         decoderMatrix: [Float]? = nil,
+                                         calibration: DualIlluminantMatrices? = nil)
+        -> CameraSensorObservation? {
+        guard !isDisabled else { return nil }
+        let measured = CameraSpectralProfileStore.resolve(camera)
+        guard let profile = measured
+            ?? calibration.flatMap(CameraSpectralProfileStore.estimatedProfile) else { return nil }
         let cct: Float
         if let sceneKelvin, sceneKelvin.isFinite, sceneKelvin > 0 {
             cct = sceneKelvin
@@ -134,6 +142,7 @@ public enum CameraProfileCorrection {
             captureKelvin: cct,
             inputIsCameraLinear: false,
             cameraToRec2020: decoderMatrix.flatMap(whitePreserving)
+                ?? (measured == nil ? calibration?.matrix(cct: cct).flatMap { [$0.x, $0.y, $0.z] } : nil)
                 ?? cameraToRec2020Matrix(profileID: profile.id, cct: cct)
         )
     }

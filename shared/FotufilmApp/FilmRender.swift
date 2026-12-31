@@ -194,7 +194,10 @@ enum FilmRender {
         var rawCorrections: Bool
         var cameraBrightness: Bool
         var rebuildHighlights: Bool
+        var estimatesCameraColour: Bool
         var digitalDenoise: Double
+        var cleansBrightened: Bool
+        var brightensNoise: Bool
 
         init(state: EditState, longEdge: Int?,
              viewport: PreviewViewport? = nil) {
@@ -215,7 +218,10 @@ enum FilmRender {
             rawCorrections = state.rawCorrections
             cameraBrightness = state.raisesToCameraBrightness
             rebuildHighlights = state.rebuildHighlights
+            estimatesCameraColour = state.estimatesCameraColour
             digitalDenoise = state.digitalDenoise
+            cleansBrightened = state.cleansBrightened
+            brightensNoise = state.brightensNoise
         }
     }
 
@@ -537,6 +543,9 @@ enum FilmRender {
                 return decodeLongEdge.map { downsample(scan, longEdge: $0) } ?? scan
             }
             let measuredEV: Float = source.isRaw ? source.cameraBrightnessEV : 0
+            // A file shot darker than most is raised by more than most, whatever the edit does.
+            let isRaisedFar = state.cleansBrightened && state.raisesToCameraBrightness
+                && Double(measuredEV - RawDecode.typicalCameraBrightnessEV) >= EditState.brightNoiseStops
             return source.decoded(longEdge: decodeLongEdge, neutralKelvin: fixedCaptureIlluminant,
                                   upright: upright,
                                   decodeMode: .expandedHDR,
@@ -544,6 +553,7 @@ enum FilmRender {
                                       ? false : nil,
                                   rebuildingHighlights: state.rebuildHighlights,
                                   removingNoise: Float(state.digitalDenoise),
+                                  isBrightened: state.brightensNoise || isRaisedFar,
                                   isFinal: isFinal || longEdge == nil || requestedViewport != nil,
                                   rawExposureEV: state.raisesToCameraBrightness ? measuredEV : 0)
         }) else { return nil }
@@ -650,7 +660,8 @@ enum FilmRender {
 
         // Core Image develops a RAW with a matrix it already fits to the shot's light, so the
         // samples stand as decoded. A measured camera states that matrix beside its sensitivities,
-        // and the film's exposure recovers the sensor's own values from it.
+        // and the film's exposure recovers the sensor's own values from it. A camera nobody has
+        // measured has its sensitivities estimated from the matrices its files are decoded with.
         let decodeKelvin = source.isRaw
             ? fixedCaptureIlluminant
                 ?? source.descriptor.asShotKelvin
@@ -659,7 +670,8 @@ enum FilmRender {
             ? CameraProfileCorrection.sensorObservation(
                 camera: source.camera,
                 sceneKelvin: decodeKelvin,
-                decoderMatrix: RawDecode.cameraMatrix(of: decoded) ?? source.developedMatrix)
+                decoderMatrix: RawDecode.cameraMatrix(of: decoded) ?? source.developedMatrix,
+                calibration: state.estimatesCameraColour ? source.calibration : nil)
             : nil
         // Capture metadata remains a decode fact. Film exposure uses the edit's independent
         // Source Illuminant; changing it does not invalidate or re-demosaic these pixels.
@@ -1850,19 +1862,29 @@ struct PhotoSource: @unchecked Sendable {
         guard isRaw else { return nil }
         return cameraBrightness.cached
     }
-    private let cameraBrightness = MeasuredOnce()
+    private let cameraBrightness = MeasuredOnce<Float>()
 
-    private final class MeasuredOnce: @unchecked Sendable {
+    /// The matrices Core Image decodes this RAW's camera with at the two calibration lights, for a
+    /// camera nobody has measured. Read the first time it is asked for, then kept across copies.
+    var calibration: DualIlluminantMatrices? {
+        guard isRaw, let data, CameraSpectralProfileStore.resolve(camera) == nil else { return nil }
+        return cameraCalibration.value {
+            RawDecode.calibration(data: data, identifierHint: rawHint)
+        }
+    }
+    private let cameraCalibration = MeasuredOnce<DualIlluminantMatrices?>()
+
+    private final class MeasuredOnce<Value>: @unchecked Sendable {
         private let lock = NSLock()
-        private var measured: Float?
+        private var measured: Value?
 
-        var cached: Float? {
+        var cached: Value? {
             lock.lock()
             defer { lock.unlock() }
             return measured
         }
 
-        func value(_ measure: () -> Float) -> Float {
+        func value(_ measure: () -> Value) -> Value {
             lock.lock()
             defer { lock.unlock() }
             if let measured { return measured }
@@ -1879,7 +1901,7 @@ struct PhotoSource: @unchecked Sendable {
     private final class Developed: @unchecked Sendable {
         private let lock = NSLock()
         private var developments: [(correctsLens: Bool?, value: RawDecode.Development?)] = []
-        private var pictures: [(development: RawDecode.Development, image: CIImage?)] = []
+        private var pictures: [(development: RawDecode.Development, made: RawDecode.Picture?)] = []
         private var matrix: [Float]?
         private var rebuiltHighlights = true
         private let noteLock = NSLock()
@@ -1900,7 +1922,8 @@ struct PhotoSource: @unchecked Sendable {
         /// Nil where there is no such decoder, or it left the file to Core Image. Where
         /// `rebuildsHighlights` is nil either will do, and it is as in the last picture.
         func image(_ data: Data, hint: String?, longEdge: Int?, correctsLens: Bool?,
-                   rebuildsHighlights: Bool?, noiseRemoval: Float, isFinal: Bool) -> CIImage? {
+                   rebuildsHighlights: Bool?, noiseRemoval: Float, isBrightened: Bool,
+                   isFinal: Bool) -> RawDecode.Picture? {
             guard let developer = RawDecode.developer else { return nil }
             lock.lock()
             defer { lock.unlock() }
@@ -1920,23 +1943,28 @@ struct PhotoSource: @unchecked Sendable {
             // cost a decode: the first is made large enough for all of them.
             wanted.targetLongEdge = isFinal ? longEdge
                 : longEdge.map { max($0, PreviewViewport.baseLongEdgeCeiling) }
+            /// Only at the usual amount is there a choice whether to take any out.
+            func takeOut(_ amount: Float) {
+                wanted.noiseRemoval = amount
+                wanted.isBrightened = isBrightened && amount == RawDecode.usualNoiseRemoval
+            }
             let steps = RawDecode.noiseSteps(for: noiseRemoval)
             // Nobody sees less than half a percent, and one picture is made sooner than two.
             guard steps.share > 0.005, steps.share < 0.995 else {
-                wanted.noiseRemoval = steps.share < 0.5 ? steps.from : steps.to
-                return picture(data, wanted, developer, beside: nil).image
+                takeOut(steps.share < 0.5 ? steps.from : steps.to)
+                return picture(data, wanted, developer, beside: nil).made
             }
             // The one with more taken out costs the most, so what is kept of it is used, at its size.
-            wanted.noiseRemoval = steps.to
+            takeOut(steps.to)
             let more = picture(data, wanted, developer, beside: steps.from)
             wanted = more.development
-            wanted.noiseRemoval = steps.from
-            guard let target = more.image,
-                  let less = picture(data, wanted, developer, beside: steps.to, exactly: true).image
+            takeOut(steps.from)
+            guard let target = more.made?.image,
+                  let less = picture(data, wanted, developer, beside: steps.to, exactly: true).made?.image
             else { return nil }
-            return less.applyingFilter("CIDissolveTransition", parameters: [
+            return .init(image: less.applyingFilter("CIDissolveTransition", parameters: [
                 kCIInputTargetImageKey: target, kCIInputTimeKey: steps.share,
-            ])
+            ]), isClean: false)
         }
 
         /// One picture, kept or new, at the size wanted or larger. It will be mixed with one that
@@ -1944,30 +1972,35 @@ struct PhotoSource: @unchecked Sendable {
         private func picture(
             _ data: Data, _ wanted: RawDecode.Development, _ developer: RawDecode.Developer,
             beside other: Float?, exactly: Bool = false
-        ) -> (development: RawDecode.Development, image: CIImage?) {
+        ) -> (development: RawDecode.Development, made: RawDecode.Picture?) {
             // A picture refused, perhaps for want of memory, says nothing about a smaller one.
             let kept = pictures.filter {
-                exactly ? $0.development == wanted
-                    : $0.development.serves(wanted) && ($0.image != nil || $0.development == wanted)
+                var wanted = wanted
+                // One that lost its noise anyway is no different where the picture is brightened.
+                if $0.made?.isClean == true, !$0.development.isBrightened { wanted.isBrightened = false }
+                return exactly ? $0.development == wanted
+                    : $0.development.serves(wanted) && ($0.made != nil || $0.development == wanted)
             }
             if let best = kept.first(where: { $0.development.isFinal == wanted.isFinal })
                 ?? kept.first {
                 return best
             }
-            let image = developer(data, wanted)
-            if image != nil { matrix = wanted.matrix }
+            let made = developer(data, wanted)
+            if made != nil { matrix = wanted.matrix }
             // Previews made another way stay, to go back to. A finished print's picture is large:
             // only the one to be mixed with this one does.
             pictures.removeAll {
                 guard $0.development.isFinal == wanted.isFinal else { return false }
                 if $0.development.isSamePicture(as: wanted) { return true }
                 guard wanted.isFinal else { return false }
+                guard let other else { return true }
                 var partner = wanted
-                partner.noiseRemoval = other ?? wanted.noiseRemoval
+                partner.noiseRemoval = other
+                partner.isBrightened = $0.development.isBrightened
                 return !$0.development.isSamePicture(as: partner)
             }
-            pictures.append((wanted, image))
-            return (wanted, image)
+            pictures.append((wanted, made))
+            return (wanted, made)
         }
     }
 
@@ -2139,6 +2172,7 @@ struct PhotoSource: @unchecked Sendable {
                  correctingLens: Bool? = nil,
                  rebuildingHighlights: Bool? = nil,
                  removingNoise: Float = RawDecode.usualNoiseRemoval,
+                 isBrightened: Bool = false,
                  isFinal: Bool = false,
                  rawExposureEV: Float = 0) -> CIImage? {
         var decoded: CIImage?
@@ -2149,10 +2183,11 @@ struct PhotoSource: @unchecked Sendable {
                   let own = developed.image(data, hint: rawHint, longEdge: longEdge,
                                             correctsLens: correctingLens,
                                             rebuildsHighlights: rebuildingHighlights,
-                                            noiseRemoval: removingNoise, isFinal: isFinal) {
+                                            noiseRemoval: removingNoise,
+                                            isBrightened: isBrightened, isFinal: isFinal) {
             developed.note(usedOwnDecoder: true, isFinal: isFinal)
-            decoded = rawExposureEV == 0 ? own
-                : own.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: rawExposureEV])
+            decoded = rawExposureEV == 0 ? own.image
+                : own.image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: rawExposureEV])
         } else if isRaw, let data {
             developed.note(usedOwnDecoder: false, isFinal: isFinal)
             decoded = RawDecode.image(data: data, identifierHint: rawHint,
