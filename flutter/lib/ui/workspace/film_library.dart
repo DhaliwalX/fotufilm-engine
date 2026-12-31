@@ -307,26 +307,33 @@ class _FilmLibraryState extends State<FilmLibrary> {
           itemCount: rows.length,
           itemBuilder: (context, index) {
             final row = rows[index];
-            // Moved over, not scrolled under a pointer at rest, which the arrow keys do.
-            final shown = MouseRegion(
-              onHover: chooses ? (_) => _try(row) : null,
-              child: StockRow(
-                key: _rowKeys.putIfAbsent(row.id, GlobalKey.new),
-                name: row.name,
-                kind: row.kind,
-                thumbnail: row.picture,
-                selected: row.selected(),
-                highlighted: _dropdown ? row.id == _at : null,
-                trailing: _dropdown
-                    ? _DevelopingRing(row.id == _at ? editor.renderer?.behind : null)
-                    : null,
-                onPressed: chooses ? () => _choose(row) : null,
-              ),
+            final shown = StockRow(
+              key: _rowKeys.putIfAbsent(row.id, GlobalKey.new),
+              name: row.name,
+              kind: row.kind,
+              thumbnail: row.picture,
+              selected: row.selected(),
+              highlighted: _dropdown ? row.id == _at : null,
+              trailing: _dropdown
+                  ? _DevelopingRing(row.id == _at ? editor.renderer?.behind : null)
+                  : null,
+              onPressed: chooses ? () => _choose(row) : null,
             );
-            return Padding(
-              padding: EdgeInsets.only(
-                  bottom: !presets && row.id.isEmpty ? Metrics.normalRowGap : Metrics.stockRowGap),
-              child: presets ? shown : ShownFilmRow(editor: editor, id: row.id, child: shown),
+            // The space under a row is the row's too, so no press falls between two. A row is tried
+            // as the pointer moves over it, not as it scrolls under one at rest, which the arrow
+            // keys do.
+            return MouseRegion(
+              onHover: chooses ? (_) => _try(row) : null,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                excludeFromSemantics: true,
+                onTap: chooses ? () => _choose(row) : null,
+                child: Padding(
+                  padding: EdgeInsets.only(
+                      bottom: !presets && row.id.isEmpty ? Metrics.normalRowGap : Metrics.stockRowGap),
+                  child: presets ? shown : ShownFilmRow(editor: editor, id: row.id, child: shown),
+                ),
+              ),
             );
           },
         ),

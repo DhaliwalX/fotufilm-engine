@@ -210,6 +210,17 @@ void main() {
     expect(engine.shown.where((film) => film != 'velvia50'), isEmpty);
   });
 
+  testWidgets('a press between two rows takes the one above', (tester) async {
+    final (editor, _) = await show(tester);
+    await tester.tap(find.byType(LoadedFilmCard));
+    await rest(tester);
+    final above = find.ancestor(of: row('Velvia 50'), matching: find.byType(StockRow));
+    final edge = above.evaluate().isEmpty ? row('Velvia 50') : above;
+    await tester.tapAt(tester.getRect(edge).bottomCenter + const Offset(0, .5));
+    await rest(tester);
+    expect(editor.edit['stock'], 'velvia50');
+  });
+
   testWidgets('a ring turns on the film pointed to while it takes a moment', (tester) async {
     final (editor, engine) = await show(tester);
     await tester.tap(find.byType(LoadedFilmCard));
