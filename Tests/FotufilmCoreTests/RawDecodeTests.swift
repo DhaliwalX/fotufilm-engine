@@ -191,6 +191,10 @@ final class RawDecodeCameraMatrixTests: XCTestCase {
             XCTAssertFalse(development.correctsLens)
             XCTAssertFalse(development.brightensCorners)
             XCTAssertTrue(try XCTUnwrap(RawDecode.Development(reading: reading, recipe: .init())).correctsLens)
+            XCTAssertFalse(development.isProcessed)
+            var processed = reading
+            processed.isProcessed = true
+            XCTAssertTrue(try XCTUnwrap(RawDecode.Development(reading: processed, recipe: .init())).isProcessed)
         }
     }
 

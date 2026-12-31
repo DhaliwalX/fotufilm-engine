@@ -487,6 +487,8 @@ public enum RawDecode {
         /// Whether the picture will be brightened so much that noise shows which otherwise wouldn't,
         /// and a decoder that leaves a little alone should take it out as well.
         public var isBrightened = false
+        /// Whether the file is a picture the camera made of several readings, as an iPhone's ProRAW is.
+        public var isProcessed = false
         /// The size the picture is wanted at, as in `Recipe`: a larger one is reduced by the caller.
         public var targetLongEdge: Int?
         /// Whether the picture goes into a finished print, at whatever size, and is worth the
@@ -533,6 +535,7 @@ public enum RawDecode {
             noiseRemoval = recipe.noiseRemoval
             targetLongEdge = recipe.targetLongEdge
             isFinal = recipe.targetLongEdge == nil
+            isProcessed = reading.isProcessed
         }
 
         /// Whether the two differ in nothing but size and `isFinal`.
@@ -570,7 +573,7 @@ public enum RawDecode {
     }
 
     /// What an app's own decoder reads in a camera RAW, enough to develop one that Core Image doesn't
-    /// open.
+    /// open, or whose steps it doesn't state.
     public struct Reading {
         /// The picture's size on the sensor, before its turn upright.
         public var width: Int
@@ -589,11 +592,14 @@ public enum RawDecode {
         /// Whether the file knows how to straighten lines, and how to brighten the lens's corners.
         public var straightens: Bool
         public var brightensCorners: Bool
+        /// As in `Development`.
+        public var isProcessed: Bool
 
         public init(width: Int, height: Int, orientation: CGImagePropertyOrientation,
                     camera: CameraIdentity?, balance: [Float],
                     colours: [(kelvin: Double, cameraFromXYZ: [Double])], black: Float, white: Float,
-                    baselineExposure: Float, straightens: Bool, brightensCorners: Bool) {
+                    baselineExposure: Float, straightens: Bool, brightensCorners: Bool,
+                    isProcessed: Bool = false) {
             self.width = width
             self.height = height
             self.orientation = orientation
@@ -605,6 +611,7 @@ public enum RawDecode {
             self.baselineExposure = baselineExposure
             self.straightens = straightens
             self.brightensCorners = brightensCorners
+            self.isProcessed = isProcessed
         }
 
         /// The shot's white as CIE x and y and its temperature, and balanced camera RGB to linear
@@ -640,13 +647,13 @@ public enum RawDecode {
         }
     }
 
-    /// Reads a camera RAW that Core Image doesn't open, for `developer`; nil for one that it can't
-    /// develop either.
+    /// Reads a camera RAW that Core Image doesn't open, or a ProRAW, for `developer`; nil for one that
+    /// it can't develop either.
     public typealias Reader = @Sendable (_ data: Data) -> Reading?
 
     nonisolated(unsafe) private static var installedReader: Reader?
 
-    /// The app's own, asked only after Core Image; nil for none.
+    /// The app's own, asked for a ProRAW and where Core Image opens nothing; nil for none.
     public static var reader: Reader? {
         get { developerLock.withLock { installedReader } }
         set { developerLock.withLock { installedReader = newValue } }
@@ -661,15 +668,18 @@ public enum RawDecode {
         set { developerLock.withLock { installedDeveloper = newValue } }
     }
 
-    /// How Core Image would develop `data` by `recipe`; nil where it does not say, and for a
-    /// picture that is more than one sensor reading: an Apple camera's, or a chosen neutral.
+    /// How Core Image would develop `data` by `recipe`; nil where it does not say, and for a chosen
+    /// neutral. A ProRAW has no sensor's steps for Core Image to state. All that it does to one follows
+    /// from the file, so that is read by the app's own `reader`.
     public static func development(data: Data, identifierHint: String? = nil,
                                    recipe: Recipe) -> Development? {
         guard recipe.neutralKelvin == nil, recipe.extendedDynamicRangeAmount == 0 else { return nil }
         guard let filter = filter(data: data, identifierHint: identifierHint) else {
             return reader?(data).flatMap { Development(reading: $0, recipe: recipe) }
         }
-        guard !filter.isLocalToneMapSupported else { return nil }
+        if filter.isLocalToneMapSupported {
+            return reader?(data).flatMap { Development(reading: $0, recipe: recipe) }
+        }
         var whole = recipe
         whole.targetLongEdge = nil
         whole.noiseRemoval = usualNoiseRemoval

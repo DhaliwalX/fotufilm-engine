@@ -63,7 +63,7 @@ extension EditState {
         "rotation": .frameGeometry, "crop": .frameGeometry, "cornerCrop": .frameGeometry,
         "selective": .frameLocal,
         "seed": nil, "captureIlluminantKelvin": nil, "filmLightKelvin": nil,
-        "estimatesCameraColour": nil, "cleansBrightened": nil,
+        "estimatesCameraColour": nil, "cleansBrightened": nil, "developsProRAW": nil,
         // A scan's reading is measured on that scan and stays with it.
         "negative": nil,
     ]
