@@ -10,7 +10,8 @@ final class FilmStripMediaTests: XCTestCase {
             }
             for gauge in [FilmFormat.super35, .sixteenMM, .super8] {
                 XCTAssertEqual(PrintPaper.stripChoices(for: stock, gauge: gauge),
-                               [.vision2383, .vision2393, .eternaCP, .exr5386, .agfaCP30,
+                               (stock.isMonochrome ? [.kodak2302] : [])
+                                   + [.vision2383, .vision2393, .eternaCP, .exr5386, .agfaCP30,
                                 .eternaCP3521XD, .telecine, .cineonLog, .screen])
             }
         }

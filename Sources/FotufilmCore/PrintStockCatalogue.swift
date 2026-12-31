@@ -174,6 +174,14 @@ extension PrintStock {
         releaseSetup: ReleaseSetup(ladStatusA: SIMD3(1.10, 1.05, 1.05),
                                    sensitivityAboveMinimum: true))
 
+    /// KODAK Black-and-White Print Film 2302 (H-1-2302), measured. The sheet publishes no LAD aim.
+    static let kodak2302 = PrintStock(
+        name: "Kodak Black-and-White Print Film 2302",
+        detail: "Kodak cinema print film for black-and-white negatives, with deep blacks and strong contrast.",
+        process: .silverPrintFilm,
+        curves: Array(repeating: Kodak2302PrintSpectra.curve, count: 3),
+        spectra: Spectra(silverSensitivity: Kodak2302PrintSpectra.sensitivity))
+
     /// Ilfochrome Classic CPS.1K (Cibachrome), normal contrast. See `IlfochromeCurves`.
     static let ilfochromeCPS1K = PrintStock(
         name: "Ilfochrome Classic CPS.1K (Cibachrome)",

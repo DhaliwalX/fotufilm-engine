@@ -1,7 +1,7 @@
 Fotufilm film profiles
 Copyright 2026 MUAStudio Inc.
 
-The following 49 runtime film profiles, distributed in
+The following 54 runtime film profiles, distributed in
 Sources/FotufilmCore/Stocks/, are licensed under Creative Commons
 Attribution-ShareAlike 4.0 International (CC BY-SA 4.0).
 
@@ -20,7 +20,9 @@ Attribution-ShareAlike 4.0 International (CC BY-SA 4.0).
   ektachromee100.json
   ektar100.json
   eterna500.json
+  eternavivid160.json
   eternavivid500.json
+  exr100t.json
   f64d.json
   fp4plus125.json
   fuji200.json
@@ -52,8 +54,11 @@ Attribution-ShareAlike 4.0 International (CC BY-SA 4.0).
   ultramax400.json
   velvia50.json
   verita200d.json
+  vision200t.json
   vision250d.json
   vision500t.json
+  vision500t5279.json
+  vision50d.json
 
 Attribution name: Fotufilm
 Attribution website: https://fotufilm.com

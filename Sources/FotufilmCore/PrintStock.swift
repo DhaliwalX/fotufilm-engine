@@ -21,13 +21,24 @@ public struct PrintStock: Sendable {
         /// Negative-working colour print film (ECP-2), projected and timed to published gross
         /// Status A LAD aims through an additive printer.
         case releasePrintFilm
+        /// Negative-working black-and-white print film (D-97), projected. Its one silver record
+        /// prints black-and-white negatives only, and its sheets publish no LAD aim, so mid-grey
+        /// is placed at `midDensity` above clear film under a fixed printer balance.
+        case silverPrintFilm
         /// Positive-working paper for slide film, viewed by reflection. More exposure makes a
         /// lighter print.
         case positivePaper
 
         /// Whether the finished print is a transparency projected in a dark room rather than a
         /// sheet under room light.
-        public var isProjected: Bool { self == .releasePrintFilm }
+        public var isProjected: Bool { isTimedToLAD || self == .silverPrintFilm }
+
+        /// Whether the additive printer is balanced to published gross Status A LAD aims.
+        public var isTimedToLAD: Bool { self == .releasePrintFilm }
+
+        /// Whether the image is one silver record, which only a black-and-white negative prints
+        /// onto. Black-and-white negatives print onto the colour materials too.
+        public var isMonochrome: Bool { self == .silverPrintFilm }
 
         /// Whether the print is a sheet viewed by reflection: it has a border, and its visual
         /// setup is solved under the reflection reference lamp.
@@ -43,8 +54,8 @@ public struct PrintStock: Sendable {
         /// millimetres on the film.
         public var enlargerBlurMM: Float { isProjected ? 0.003 : 0.004 }
 
-        /// Nominal visual mid-grey, as density above clear base. Release prints are placed at
-        /// their LAD aims instead; this is their nominal reading.
+        /// Nominal visual mid-grey, as density above clear base. Colour release prints are placed
+        /// at their LAD aims instead; this is their nominal reading.
         public var midDensity: Float { isProjected ? 1.0 : 0.744 }
 
         /// Whether layer sensitivities keep the datasheet's inter-layer speed scale. A release
@@ -64,7 +75,7 @@ public struct PrintStock: Sendable {
     }
 
     /// Idealized unit reflectance across the wavelength grid, used when a stock states no paper
-    /// base (`releasePrintFilm`) or under `PrintSurface.clean`.
+    /// base (print film) or under `PrintSurface.clean`.
     static let unitBaseReflectance = [Float](repeating: 1, count: SpectralGrid.count)
 
     /// The material's dye and receiver spectra on the engine's wavelength grid.
@@ -108,6 +119,15 @@ public struct PrintStock: Sendable {
             self.baseReflectance = baseReflectance
         }
 
+        /// Spectra of a silver print material. Developed silver absorbs evenly across the visible
+        /// band and its sheets publish no image spectrum, so its three equal records are flat.
+        init(silverSensitivity: [Float]) {
+            self.init(dyeDensity: Array(repeating: [Float](repeating: 1, count: SpectralGrid.count),
+                                        count: 3),
+                      layerSensitivity: Array(repeating: silverSensitivity, count: 3),
+                      process: .silverPrintFilm)
+        }
+
         /// Returns a copy of these spectra coated on a different reflection support.
         func withBaseReflectance(_ baseReflectance: [Float]) -> Spectra {
             precondition(baseReflectance.count == SpectralGrid.count
@@ -134,14 +154,14 @@ public struct PrintStock: Sendable {
     /// axis. A sheet that publishes one curve repeats it.
     public let curves: [CharacteristicCurve]
     public let spectra: Spectra
-    /// Required for, and only for, release print film.
+    /// Required for, and only for, a process timed to LAD aims.
     public let releaseSetup: ReleaseSetup?
 
     init(name: String, detail: String, process: Process, curves: [CharacteristicCurve],
          spectra: Spectra, releaseSetup: ReleaseSetup? = nil) {
         precondition(curves.count == 3, "\(name): a print stock develops three records")
-        precondition((releaseSetup != nil) == process.isProjected,
-                     "\(name): release print film, and only it, states its setup aims")
+        precondition((releaseSetup != nil) == process.isTimedToLAD,
+                     "\(name): colour release print film, and only it, states its setup aims")
         self.name = name
         self.detail = detail
         self.process = process

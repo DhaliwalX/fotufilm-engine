@@ -9,7 +9,7 @@ how to add one.
 | Type | Role |
 | --- | --- |
 | `PrintPaper` | The output a user chooses. Its raw value is the CLI and preset ID, and hosts persist its case order. It also covers outputs with no print material: Lab Scan, Telecine, Cineon Log, Digital Reference and Negative. Cineon Log (`deliversCodeValues`) delivers printing density as Cineon code values (`CineonLog`), set up so the stock's normally exposed grey reads 445 in every record; hosts pass those out unconverted and write them to DPX with `CineonDPX`. |
-| `PrintStock` | One physical material, described in `PrintStockCatalogue.swift`: name, menu detail, process, three characteristic curves, spectra and, for release print film, its setup aims. |
+| `PrintStock` | One physical material, described in `PrintStockCatalogue.swift`: name, menu detail, process, three characteristic curves, spectra and, for colour release print film, its setup aims. |
 | `PrintStock.Process` | The material's family. It decides how the print is exposed, viewed and timed, and which films and gauges can use it. |
 | `PrintStock.Spectra` | Dye, layer-sensitivity and paper-base reflectance spectra (`baseReflectance`) on the engine's 380–780 nm, 5 nm grid, derived from datasheet values by the family's rules. |
 | `PrintSurface` | The viewing finish of a reflection sheet (`clean`, `glossy`, `lustre`, `matte`). `clean` preserves the 0/45° densitometric reference read (unit base white, zero glare); physical finishes apply `baseReflectance` and diffuse air–gelatin first-surface scatter (`surfaceReflectance`), bounding reflection black density (`D_max`). |
@@ -23,6 +23,7 @@ stock or its process instead of switching on the case.
 | --- | --- | --- |
 | `photoPaper` | Ektacolor Edge, Endura Premier, Crystal Archive | Negative film on still gauges. Reflection viewing under D50, with a visual setup trim solved under that lamp. Print borders. 0.004 mm printing blur. Layer sensitivities normalized per layer. |
 | `releasePrintFilm` | Vision 2383, Vision 2393, ETERNA-CP | Negative film on motion-picture gauges. Projected under xenon and timed to gross Status A LAD aims through the additive printer; a colour negative's print is viewed adapted to that LAD grey. No borders. 0.003 mm printing blur. Inter-layer sensitivity scale kept. |
+| `silverPrintFilm` | Kodak 2302 | Black-and-white negative film on motion-picture gauges. One silver record, neutral by construction, projected under xenon and viewed adapted to the lamp. Its sheets publish no LAD aim, so mid-grey sits 1.0 above clear film under equal printer beams. No borders. 0.003 mm printing blur. |
 | `positivePaper` | Ilfochrome Classic CPS.1K and CLM.1K | Reversal film. Reflection viewing; more exposure gives a lighter print. Borders at maximum density. |
 
 Choose the process that matches how the material is really used. If a new material does not
@@ -59,8 +60,9 @@ fit any of them, add a process instead of special-casing one stock.
      grid (or omit it to use the process family's default resin-coated paper base); `PrintSurface`
      evaluates `baseReflectance` and diffuse surface glare when a physical finish (`glossy`,
      `lustre`, `matte`) is chosen, while `clean` keeps unit base white and zero glare.
-   - Release print film also needs `releaseSetup:` with its published LAD aims and the density
+   - Colour release print film also needs `releaseSetup:` with its published LAD aims and the density
      at which its sensitivity was measured.
+   - A silver print film passes `Spectra(silverSensitivity:)` with its one sensitivity record.
    - A sheet that publishes one curve repeats it for all three records. If a sheet publishes no
      spectra, borrowing another stock's `spectra` is allowed only when the doc comment says so.
 3. **Append a case to `PrintPaper`** after the last existing case. The raw value is the
@@ -97,6 +99,9 @@ layer speeds; these aims are not three equal densities above clear film):
   on display white, placing mid-grey 0.04–0.15 stop lower depending on the stock. Reflection
   papers (0.744 D / 18% visual setup under D50), B&W prints, and projected transparencies adapt
   to the viewing lamp itself.
+- **Black-and-white print film:** 2302 is blue-sensitive, so Blue Light sets its density, Green
+  Light barely moves it and Red Light does nothing. Black-and-white negatives open on it by
+  default on motion-picture gauges when their stock names it, as Double-X does.
 - **Overlapping dyes:** 2383 and 2393 curves are one neutral wedge read through Status A filters. Vogel
   unmixes that wedge once into the dye each layer forms, as it does for the colour papers, so the
   dyes overlap in strong colours and deep blues print softer than unmixing every colour would make them.
@@ -157,6 +162,8 @@ layer speeds; these aims are not three equal densities above clear film):
   reference, and reflection-paper exposure-ratio filtration are explicit approximations rather
   than measured hardware lamps/filters. Luminance is relative to clear medium; no unmeasured
   print-base spectrum is invented.
+- **Kodak 2302:** The 5-minute D-97 curve is drawn to 3.67 D and is still rising there; the 4.3 D
+  maximum is an extrapolation. The sheet publishes no image spectrum, so silver is taken as neutral.
 - **ETERNA-CP neutral calibration:** Published Gray and dye-sum curves for ETERNA-CP remain
   inconsistent with a non-negative additive base, so its neutral spectral calibration remains
   uncertain.

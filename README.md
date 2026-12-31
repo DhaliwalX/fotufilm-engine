@@ -44,7 +44,7 @@ The same physically modelled engine runs in real time on GPU across Metal, WebGP
 | **Linux** (x86-64, CUDA & Vulkan) | Fotufilm Desktop AppImage plus DaVinci Resolve OpenFX plug-in (`--install-ofx-plugin`) | [GitHub Releases](https://github.com/DhaliwalX/fotufilm-engine/releases/latest) |
 | **iPhone & iPad** (iOS / iPadOS 18+) | Live film viewfinder, RAW capture, photo and video darkroom | [App Store](https://apps.apple.com/app/id6792911908) |
 
-All open-source releases include **49 film profiles** under [CC BY-SA 4.0](licenses/FILM-PROFILES.txt), free to use with no account or activation. To build from source (including the `fotufilm` CLI, Android APK/AAB, or standalone GPU library), see [docs/building.md](docs/building.md).
+All open-source releases include **54 film profiles** under [CC BY-SA 4.0](licenses/FILM-PROFILES.txt), free to use with no account or activation. To build from source (including the `fotufilm` CLI, Android APK/AAB, or standalone GPU library), see [docs/building.md](docs/building.md).
 
 ---
 
@@ -93,7 +93,7 @@ Choose a stock and physical gauge (`Super 8`, `16 mm`, `Super 35`, `35 mm`, `120
   <tr>
     <td width="50%" valign="top">
       <img src="docs/assets/readme/app-darkroom-film.jpg" alt="Fotufilm Desktop developing a camera RAW on Velvia 50 in a 35 mm film border, with the histogram and film format controls" width="100%" /><br />
-      <sub><strong>Film &amp; Lab</strong> · Histogram, 49 stocks, film formats, push, expiry, grain, and glow</sub>
+      <sub><strong>Film &amp; Lab</strong> · Histogram, 54 stocks, film formats, push, expiry, grain, and glow</sub>
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/readme/app-darkroom-print.jpg" alt="Fotufilm Desktop Print panel timing Vision3 500T onto Kodak Vision 2383 in a 35 mm film border" width="100%" /><br />
@@ -191,11 +191,11 @@ Fotufilm combines published manufacturer measurements with physical and statisti
 
 ### Film profiles
 
-Default builds include **49 film profiles** across colour negative, cinema negative, colour reversal (slide), black-and-white silver, and instant stocks in [`Sources/FotufilmCore/Stocks/`](Sources/FotufilmCore/Stocks/) under [CC BY-SA 4.0](licenses/FILM-PROFILES.txt), plus three synthetic reference stocks for testing. Thirty-three profiles carry smooth sampled characteristic curves traced directly from published datasheets. Rendering photographs or videos with these profiles places no licence or attribution requirement on your output.
+Default builds include **54 film profiles** across colour negative, cinema negative, colour reversal (slide), black-and-white silver, and instant stocks in [`Sources/FotufilmCore/Stocks/`](Sources/FotufilmCore/Stocks/) under [CC BY-SA 4.0](licenses/FILM-PROFILES.txt), plus three synthetic reference stocks for testing. Thirty-three profiles carry smooth sampled characteristic curves traced directly from published datasheets. Rendering photographs or videos with these profiles places no licence or attribution requirement on your output.
 
 ### Print media & output modes
 
-Nine negative-to-positive physical print media are digitised from manufacturers' published datasheets on the engine's 81-band spectral grid, joined by two positive-to-positive reversal papers and four digital/scan output paths:
+Ten negative-to-positive physical print media are digitised from manufacturers' published datasheets on the engine's 81-band spectral grid, joined by two positive-to-positive reversal papers and four digital/scan output paths:
 
 | Output medium | Type | Source / notes |
 | --- | --- | --- |
@@ -208,6 +208,7 @@ Nine negative-to-positive physical print media are digitised from manufacturers'
 | **Fujifilm ETERNA-CP 3521XD** | Cinema release print | Fujifilm KB-0707E (November 2007), curves; 3513DI spectra |
 | **Kodak EXR 5386** | Cinema release print | Kodak H-1-5386 (February 1999) |
 | **Agfa CP30** | Cinema release print | Agfa CP30 Technical Data (October 2011) |
+| **Kodak 2302** | Black-and-white cinema print, for black-and-white negatives | Kodak H-1-2302 (August 2022) |
 | **Ilfochrome Classic CPS.1K / CLM.1K** *(Cibachrome)* | Reversal print paper | Ilford TDS 307US (August 2003), tone specs; provisional colour receiver |
 | **Digital Reference** (`Reference Exposure` / `Graded Print` / `Auto Levels`) | Idealized screen conversion | Configurable paper grade, screen exposure, and CMY balance |
 | **Lab Scan** & **Telecine** | Minilab / broadcast inversion | Editable positive (16-bit Display P3 TIFF default) or finished Rec.709 |
@@ -233,4 +234,4 @@ See [docs/print-stocks.md](docs/print-stocks.md) for LAD aims, projection white 
 - Key source entry points: [Pipeline.swift](Sources/FotufilmCore/Pipeline.swift), [SpectralModel.swift](Sources/FotufilmCore/SpectralModel.swift), [FilmStock.swift](Sources/FotufilmCore/FilmStock.swift)
 
 ### Licensing
-The engine, CLI, desktop and mobile editor, and plug-ins are licensed under [Apache-2.0](LICENSE). The 49 bundled film profiles and editor glyphs carry [CC BY-SA 4.0](LICENSING.md) terms (which do not apply to rendered photos or videos). See [LICENSING.md](LICENSING.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full details.
+The engine, CLI, desktop and mobile editor, and plug-ins are licensed under [Apache-2.0](LICENSE). The 54 bundled film profiles and editor glyphs carry [CC BY-SA 4.0](LICENSING.md) terms (which do not apply to rendered photos or videos). See [LICENSING.md](LICENSING.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full details.
