@@ -14,6 +14,7 @@
 //   {"framesAll": 400}                moves every slider on offer for so long, and logs how many
 //                                     develops of each reached the screen, slowest first
 //   {"pinch": [x, y, 0.2], "ms": 900}  a trackpad's pinch at a point of the window, to a fifth
+//   {"scroll": [x, y, 60], "ms": 1000}  the wheel turned so far at every refresh, at a point of it
 //   {"shots": ["name", 6, 60]}        the window's pixels six times, 60 ms apart, to name-0.png and
 //                                     on, the next commands running meanwhile
 //   {"deskFilled": 30}                waits up to 30 s until every print in view on the library's desk
@@ -67,6 +68,10 @@ Future<void> runFramesCommand(
     await _pinch(Offset(x.toDouble(), y.toDouble()), scale.toDouble(),
         (c['ms'] as num?)?.toInt() ?? 900);
   }
+  if (c['scroll'] case [final num x, final num y, final num dy]) {
+    await _scroll(Offset(x.toDouble(), y.toDouble()), dy.toDouble(),
+        (c['ms'] as num?)?.toInt() ?? 1000);
+  }
   if (c['shots'] case [final String name, final int count, final int every]) {
     unawaited(_shots(name, count, every, boundary));
   }
@@ -119,6 +124,17 @@ Future<void> _pinch(Offset at, double scale, int ms) async {
       PointerPanZoomEndEvent(pointer: id, position: at, timeStamp: clock.elapsed));
 }
 
+/// The wheel turned `dy` further at every refresh for `ms`.
+Future<void> _scroll(Offset at, double dy, int ms) async {
+  final clock = Stopwatch()..start();
+  while (clock.elapsedMilliseconds < ms) {
+    await SchedulerBinding.instance.endOfFrame;
+    GestureBinding.instance.handlePointerEvent(PointerScrollEvent(
+        position: at, scrollDelta: Offset(0, dy), timeStamp: clock.elapsed));
+    SchedulerBinding.instance.scheduleFrame();
+  }
+}
+
 Future<void> _shots(String name, int count, int every, GlobalKey boundary) async {
   final render = boundary.currentContext!.findRenderObject() as RenderRepaintBoundary;
   final taken = <Future<ui.Image>>[];
@@ -148,6 +164,10 @@ void _time(bool on, void Function(String) log) {
         '95% ${ms[ms.length * 95 ~/ 100].toStringAsFixed(1)} most ${ms.last.toStringAsFixed(1)} ms';
   }
 
+  final starts = [for (final t in _timings) t.timestampInMicroseconds(ui.FramePhase.vsyncStart)]..sort();
+  final gaps = [for (var i = 1; i < starts.length; i++) (starts[i] - starts[i - 1]) / 1000]..sort();
+  final late = gaps.where((g) => g > 25).length;
+  if (gaps.isNotEmpty) log('  $late of ${gaps.length} came late, the most ${gaps.last.toStringAsFixed(0)} ms');
   log('frames ${_timings.length} build ${spread((t) => t.buildDuration)} '
       'raster ${spread((t) => t.rasterDuration)}');
 }

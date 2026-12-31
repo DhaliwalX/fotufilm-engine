@@ -287,9 +287,10 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
     ]) {
       over(from, offset, offset + _viewport.height);
     }
+    final inView = wanted.length;
     over(layout, bottom, bottom + _viewport.height * .7);
     over(layout, top - _viewport.height * .4, top);
-    _pictures.want(wanted);
+    _pictures.want(wanted, inView: inView);
   }
 
   /// How many of the prints in view have a picture, or are known to have none, and how many there

@@ -89,6 +89,9 @@ class Renderer {
       };
   static int get _draftEdge => _phone ? phoneInteractiveEdge : interactiveEdge;
 
+  /// A glance's: larger than a slider's, since it stands alone until the full size comes.
+  static const glanceEdge = 1600;
+
   /// The longest preview develop; past it the detail layer carries the resolution.
   static const maxPreviewEdge = 4096;
 
@@ -97,6 +100,7 @@ class Renderer {
   bool _draft = false;
   bool _dirty = false;
   bool _interactive = false;
+  bool _glancing = false;
   Timer? _background;
   Timer? _deferred;
 
@@ -150,11 +154,14 @@ class Renderer {
   bool off = false;
 
   /// Asks for the picture to follow the edit or the view. `interactive` while a control moves.
-  void schedule({bool interactive = false}) {
+  /// With `glance`, a look at another film among many: a window so large that the picture takes a
+  /// while shows it smaller first.
+  void schedule({bool interactive = false, bool glance = false}) {
     _deferred?.cancel();
     _deferred = null;
     if (off) return;
     _interactive = interactive;
+    _glancing = glance;
     _dirty = true;
     _syncWorking();
     _background?.cancel();
@@ -196,6 +203,13 @@ class Renderer {
         final interactive = _interactive;
         _foreground = true;
         try {
+          if (_glancing) {
+            _glancing = false;
+            if (presenter != null && _previewEdge(doc, false) > glanceEdge * 1.25) {
+              await _preview(doc, true, glance: true);
+              if (_dirty) continue;
+            }
+          }
           _draft = interactive;
           await _preview(doc, interactive);
           _draft = false;
@@ -328,11 +342,13 @@ class Renderer {
     return 'photo:${doc.handle}|${options['cropMode'] == true ? 'crop' : 'photo'}|${options['stage'] ?? ''}|o$rot$flip';
   }
 
-  Future<void> _preview(PhotoDocument doc, bool interactive) async {
+  Future<void> _preview(PhotoDocument doc, bool interactive, {bool glance = false}) async {
     final options = host.renderOptions(doc);
     final signature = _signature(doc, options);
     if (!interactive) _pace.settle();
-    final edge = _previewEdge(doc, interactive, whole: options.containsKey('printFrame'));
+    final whole = options.containsKey('printFrame');
+    final edge =
+        glance ? glanceEdge : _previewEdge(doc, interactive, whole: whole);
     final effectiveEdit = _editShown(doc, options);
     final shown = _Shown(
       developedSize(doc, options),
@@ -364,7 +380,7 @@ class Renderer {
       });
       doc..shownRequest = request..shownAnswer = answer.json;
       if (answer.json case {'width': final int w, 'height': final int h, 'elapsed': final num ms}
-          when interactive) {
+          when interactive && !glance) {
         _pace.note(w, h, ms.toDouble());
       }
       await _place(doc, answer, 'preview', signature, shown: shown);

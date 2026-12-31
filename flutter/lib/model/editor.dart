@@ -466,7 +466,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     if (doc == null || (edit == null && _tried == null)) return;
     if (edit != null && sameEdit(edit, shownEdit(doc))) return;
     _set(() => _tried = edit == null ? null : (doc, edit));
-    renderer?.schedule();
+    renderer?.schedule(glance: true);
   }
 
   // ── Canvas tools ──────────────────────────────────────────────────────────────────────────

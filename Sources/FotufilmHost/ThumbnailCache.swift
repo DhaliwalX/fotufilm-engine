@@ -1,28 +1,40 @@
 import Foundation
 
-/// The library's smallest pictures of files that take long to draw one from, a movie or a scan,
-/// kept in the user's caches so that each is drawn once: its pixels as they are, under a name made
-/// of the file's path, size and date.
+/// The library's pictures of files that take long to draw one from, kept in the user's caches so
+/// that each is drawn once, under a name made of the file's path, size and date: the smallest as
+/// their pixels are, and larger ones packed, where the host packs them.
 struct ThumbnailCache {
     typealias Picture = ThumbnailPixels.Picture
     let directory: URL
 
-    /// The longest edge kept, and how long drawing must take for a picture to be.
+    /// The longest edge kept as pixels, and how long drawing must take for a picture to be.
     static let maxEdge = 192, worthwhile = 0.02
     /// How many bytes are kept, the oldest going first.
-    static let limit = 128 << 20
+    static let limit = 512 << 20
 
     static let shared: ThumbnailCache? = FileManager.default
         .urls(for: .cachesDirectory, in: .userDomainMask).first
         .map { ThumbnailCache(directory: $0.appendingPathComponent("Fotufilm/Thumbnails", isDirectory: true)) }
 
     /// The picture of `url` at `maxEdge`, kept or drawn now.
-    func picture(of url: URL, maxEdge: Int, draw: () throws -> Picture) throws -> Picture {
-        guard maxEdge <= Self.maxEdge, let entry = entry(url, maxEdge: maxEdge) else { return try draw() }
-        if let kept = read(entry) { return kept }
+    func picture(of url: URL, maxEdge: Int, packing: HostThumbnailer? = nil,
+                 draw: () throws -> Picture) throws -> Picture {
+        let packer = maxEdge > Self.maxEdge ? packing : nil
+        guard maxEdge <= Self.maxEdge || packer != nil, let entry = entry(url, maxEdge: maxEdge)
+        else { return try draw() }
+        if let kept = read(entry), let picture = packer.map({ $0.unpacked(Data(kept.pixels)) }) ?? kept {
+            return picture
+        }
         let start = Date()
         let picture = try draw()
-        if Date().timeIntervalSince(start) >= Self.worthwhile { write(picture, to: entry) }
+        guard Date().timeIntervalSince(start) >= Self.worthwhile else { return picture }
+        if let packer {
+            if let bytes = packer.packed(picture) {
+                write(([UInt8](bytes), picture.width, picture.height), to: entry)
+            }
+        } else {
+            write(picture, to: entry)
+        }
         return picture
     }
 
@@ -30,6 +42,7 @@ struct ThumbnailCache {
         let file: URL
         /// What the picture is of, written with it.
         let subject: [UInt8]
+        let packed: Bool
     }
 
     private func entry(_ url: URL, maxEdge: Int) -> Entry? {
@@ -38,18 +51,20 @@ struct ThumbnailCache {
         else { return nil }
         let subject = Array("1|\(maxEdge)|\(size)|\(date.timeIntervalSince1970)|\(url.path)".utf8)
         let name = subject.reduce(UInt64(0xCBF2_9CE4_8422_2325)) { ($0 ^ UInt64($1)) &* 0x100_0000_01B3 }
-        return Entry(file: directory.appendingPathComponent(String(name, radix: 16)), subject: subject)
+        return Entry(file: directory.appendingPathComponent(String(name, radix: 16)), subject: subject,
+                     packed: maxEdge > Self.maxEdge)
     }
 
     /// The width, the height and the subject's length, four bytes each, then the subject and the
-    /// pixels.
+    /// pixels, or what they are packed in.
     private func read(_ entry: Entry) -> Picture? {
         guard let data = try? Data(contentsOf: entry.file), data.count > 12 else { return nil }
         let bytes = [UInt8](data)
         func number(_ i: Int) -> Int { (0..<4).reduce(0) { $0 | Int(bytes[i * 4 + $1]) << (8 * $1) } }
         let width = number(0), height = number(1), length = number(2)
-        guard (1...Self.maxEdge).contains(width), (1...Self.maxEdge).contains(height),
-              length == entry.subject.count, bytes.count == 12 + length + width * height * 4,
+        guard (1...4096).contains(width), (1...4096).contains(height),
+              length == entry.subject.count, bytes.count > 12 + length,
+              entry.packed || bytes.count == 12 + length + width * height * 4,
               bytes[12..<(12 + length)].elementsEqual(entry.subject) else { return nil }
         return (Array(bytes[(12 + length)...]), width, height)
     }

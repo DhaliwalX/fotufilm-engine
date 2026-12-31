@@ -91,6 +91,33 @@ final class HostThumbnailTests: XCTestCase {
         XCTAssertEqual(try ask(6).first, 6)
     }
 
+    /// Larger ones are kept packed, and come back the size and very nearly the colours they were.
+    func testSlowLargeThumbnailsAreKeptPacked() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fotufilm-thumbnails-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let cache = ThumbnailCache(directory: folder.appendingPathComponent("kept", isDirectory: true))
+        let file = folder.appendingPathComponent("raw.nef")
+        try Data("a photo".utf8).write(to: file)
+        var draws = 0
+        func ask() throws -> ThumbnailPixels.Picture {
+            try cache.picture(of: file, maxEdge: 480, packing: ImageIOThumbnailer()) {
+                draws += 1
+                Thread.sleep(forTimeInterval: 0.03)
+                let pixel: [UInt8] = [200, 90, 40, 255]
+                return ((0..<(480 * 320)).flatMap { _ in pixel }, 480, 320)
+            }
+        }
+        let first = try ask(), again = try ask()
+        XCTAssertEqual(draws, 1)
+        XCTAssertEqual([again.width, again.height, again.pixels.count], [480, 320, first.pixels.count])
+        for c in 0..<4 { XCTAssertEqual(Int(again.pixels[4000 + c]), Int(first.pixels[4000 + c]), accuracy: 3) }
+        let kept = try FileManager.default.contentsOfDirectory(
+            at: folder.appendingPathComponent("kept"), includingPropertiesForKeys: [.fileSizeKey])
+        XCTAssertLessThan(try XCTUnwrap(kept.first?.resourceValues(forKeys: [.fileSizeKey]).fileSize), 60_000)
+    }
+
     /// 160 × 120 of light grey, between black bars unless `squeezed`.
     private func barred(squeezed: Bool) throws -> Data {
         var bytes = [UInt8](repeating: 200, count: 160 * 120 * 4)

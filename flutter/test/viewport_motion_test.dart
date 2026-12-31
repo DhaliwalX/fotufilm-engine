@@ -93,9 +93,10 @@ void main() {
     return (editor, engine);
   }
 
-  Widget window(EditorModel editor, {double height = 600, bool still = false}) => MediaQuery(
+  Widget window(EditorModel editor,
+          {double height = 600, bool still = false, double pixelRatio = 1}) => MediaQuery(
         data: MediaQueryData(
-            size: const Size(800, 600), devicePixelRatio: 1, disableAnimations: still),
+            size: const Size(800, 600), devicePixelRatio: pixelRatio, disableAnimations: still),
         child: Directionality(
           textDirection: TextDirection.ltr,
           child: PaletteScope(
@@ -154,6 +155,31 @@ void main() {
     await tester.pump(const Duration(milliseconds: 130));
     expect(told, greaterThan(0));
     await rest(tester);
+  });
+
+  testWidgets('a film pointed to shows smaller first where the whole picture takes a while',
+      (tester) async {
+    final (editor, engine) = await open(photo('/a.nef', 1, width: 6000, height: 4000));
+    await tester.pumpWidget(window(editor));
+    await rest(tester);
+    Future<List<Object?>> edges(String? film) async {
+      engine.requests.clear();
+      editor.tryEdit(film == null ? null : (copyEdit(editor.active!.edit)..['stock'] = film));
+      await rest(tester);
+      return [for (final r in engine.requests) r['maxEdge']];
+    }
+
+    final small = await edges('velvia50');
+    expect(small, hasLength(1));
+    expect(small.single as int, lessThan(Renderer.glanceEdge));
+
+    await tester.pumpWidget(window(editor, pixelRatio: 4));
+    await edges(null);
+    final large = await edges('velvia50');
+    expect(large.first, Renderer.glanceEdge);
+    expect(large.last as int, greaterThan(2000));
+    expect(large, hasLength(2));
+    await edges(null);
   });
 
   testWidgets('a zoom step glides, steps on from its end, and a hand takes it over', (tester) async {

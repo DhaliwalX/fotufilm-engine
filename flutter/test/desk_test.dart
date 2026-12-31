@@ -19,6 +19,7 @@ import 'package:fotufilm_flutter/ui/kit/buttons.dart';
 import 'package:fotufilm_flutter/ui/kit/icons.dart';
 import 'package:fotufilm_flutter/ui/kit/menu.dart';
 import 'package:fotufilm_flutter/ui/theme/theme.dart';
+import 'package:fotufilm_flutter/ui/workspace/library/desk_pictures.dart';
 import 'package:fotufilm_flutter/ui/workspace/library/desk_view.dart';
 import 'package:fotufilm_flutter/ui/workspace/library/library_bar.dart';
 import 'package:fotufilm_flutter/ui/workspace/library/library_folders.dart';
@@ -259,6 +260,29 @@ void main() {
       expect(engine.now, contains(('/f/0.tif', 128)));
       expect(engine.now, isNot(contains(('/f/a.nef', 640))));
     });
+  });
+
+  testWidgets('prints in view with nothing to show are drawn before sharper ones', (tester) async {
+    await tester.runAsync(() async {
+      final engine = _Thumbnails();
+      final editor = EditorModel(await Catalogue.load())..engine = engine;
+      final pictures = DeskPictures(editor.library, beside: true);
+      addTearDown(pictures.dispose);
+      pictures.want([
+        for (final name in ['a.nef', 'b.nef', 'c.nef', 'd.nef', 'e.tif', 'f.mov', 'below.tif'])
+          (_photo(name, 1), 480),
+      ], inView: 6);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(engine.now, [
+        for (final name in ['a', 'b', 'c', 'd']) ('/f/$name.nef', 128), // the cameras' own
+        ('/f/e.tif', 480), ('/f/f.mov', 480),
+      ]);
+    });
+  });
+
+  test('a print asks for the least picture that looks sharp on it', () {
+    expect([for (final px in [59.0, 150.0, 190.0, 200.0, 350.0, 540.0, 900.0, 3000.0]) DeskPictures.edgeFor(px)],
+        [128, 128, 160, 480, 480, 640, 1024, 1024]);
   });
 
   group('the library', () {

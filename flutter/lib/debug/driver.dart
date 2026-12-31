@@ -270,7 +270,14 @@ class Driver {
         while (renderer?.developed == developed && clock.elapsedMilliseconds < 5000) {
           await Future<void>.delayed(const Duration(milliseconds: 2));
         }
-        _log('hover ${clock.elapsedMilliseconds} ms');
+        final first = clock.elapsedMilliseconds, size = renderer?.lastPreview?['width'];
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+        while (renderer?.busy ?? false) {
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+        }
+        final last = renderer?.lastPreview;
+        _log('hover $first ms at $size, idle ${clock.elapsedMilliseconds} ms '
+            'at ${last?['width']} in ${last?['elapsed']} ms');
       }
     }
     if (c['drag'] case [final num x0, final num y0, final num x1, final num y1]) {

@@ -17,7 +17,9 @@ extension HostService {
         if let path = parameters["path"] as? String, !path.isEmpty {
             let url = URL(fileURLWithPath: path), time = (parameters["time"] as? NSNumber)?.doubleValue
             if time == nil, let cache = Self.thumbnailCache {
-                picture = try cache.picture(of: url, maxEdge: maxEdge) { try thumbnail(of: url, maxEdge: maxEdge) }
+                picture = try cache.picture(of: url, maxEdge: maxEdge, packing: HostPlatform.current.thumbnails) {
+                    try thumbnail(of: url, maxEdge: maxEdge)
+                }
             } else {
                 picture = try thumbnail(of: url, maxEdge: maxEdge, time: time)
             }

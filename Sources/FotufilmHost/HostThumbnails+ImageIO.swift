@@ -24,7 +24,8 @@ struct ImageIOThumbnailer: HostThumbnailer {
         var options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageIfAbsent: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxEdge,
+            // Never as small as the camera's own, for that to be told from a larger one reduced.
+            kCGImageSourceThumbnailMaxPixelSize: max(maxEdge, CameraThumbnail.maxEdge + 32),
             kCGImageSourceShouldCacheImmediately: true,
         ]
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -42,6 +43,27 @@ struct ImageIOThumbnailer: HostThumbnailer {
             throw HostEngine.Failure(description: "\(url.lastPathComponent) has no picture to show.")
         }
         return picture
+    }
+
+    func packed(_ picture: ThumbnailPixels.Picture) -> Data? {
+        let data = NSMutableData()
+        guard let provider = CGDataProvider(data: Data(picture.pixels) as CFData),
+              let image = CGImage(
+                width: picture.width, height: picture.height, bitsPerComponent: 8, bitsPerPixel: 32,
+                bytesPerRow: picture.width * 4, space: CGColorSpace(name: CGColorSpace.displayP3)!,
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent),
+              let destination = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil)
+        else { return nil }
+        CGImageDestinationAddImage(
+            destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        return CGImageDestinationFinalize(destination) ? data as Data : nil
+    }
+
+    func unpacked(_ data: Data) -> ThumbnailPixels.Picture? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        return drawn(image, maxEdge: max(image.width, image.height))
     }
 
     /// The image in Display P3 codes, reduced to `maxEdge` where it is larger, as an embedded

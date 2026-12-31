@@ -52,12 +52,14 @@ class DeskPictures extends ChangeNotifier {
   final _small = <String, (ui.Image, Json)>{};
   static const _smallKept = 3000, _smallEdge = 192;
 
-  /// The picture edges asked for: the first is within a camera's own small picture.
-  static const edges = [128, 192, 480, PhotoLibrary.thumbnailEdge, 1024];
+  /// The picture edges asked for: the first two are within a camera's own small picture.
+  static const edges = [128, HostThumbnails.smallEdge, 480, PhotoLibrary.thumbnailEdge, 1024];
 
-  /// The least of them for a print `pixels` long.
-  static int edgeFor(double pixels) =>
-      edges.firstWhere((edge) => edge >= pixels * .92, orElse: () => edges.last);
+  /// The least of them for a print `pixels` long. Where a thousand prints show at once, the
+  /// camera's own picture does for one a little larger too: a sharper one takes far longer.
+  static int edgeFor(double pixels) => pixels * .83 <= HostThumbnails.smallEdge
+      ? edges.firstWhere((edge) => edge >= pixels * .83)
+      : edges.firstWhere((edge) => edge >= pixels * .92, orElse: () => edges.last);
 
   @override
   void dispose() {
@@ -81,8 +83,10 @@ class DeskPictures extends ChangeNotifier {
 
   static String _stamp(LibraryPhoto photo) => '${photo.size}:${photo.modified}';
 
-  /// Asks for the pictures of what is on show, the first of them first, and lets the rest go.
-  void want(List<(LibraryPhoto, int)> photos) {
+  /// Asks for the pictures of what is on show, the first of them first, and lets the rest go. Of
+  /// the first `inView`, those with nothing to show yet come before those a small picture stands
+  /// in for.
+  void want(List<(LibraryPhoto, int)> photos, {int inView = 0}) {
     _wanted = {};
     for (final (photo, edge) in photos) {
       _wanted.update(photo.key, (was) => (photo, math.max(was.$2, edge)),
@@ -91,11 +95,15 @@ class DeskPictures extends ChangeNotifier {
     _held.removeWhere((key, _) => !_wanted.containsKey(key));
     _count(_wanted.values.where((p) => p.$1.negative && p.$2 > _smallEdge).length);
     // The newest request is drawn first.
-    for (final (photo, edge) in _wanted.values.toList().reversed) {
+    final wanted = _wanted.values.toList();
+    for (final (photo, edge) in wanted.reversed) {
       _ask(photo, edge);
       if (edge > edges.first && _held[photo.key]?.image == null && HostThumbnails.hasSmall(photo.name)) {
         _request(photo, edges.first);
       }
+    }
+    for (final (photo, edge) in wanted.take(inView).toList().reversed) {
+      if (_held[photo.key]?.image == null && !HostThumbnails.hasSmall(photo.name)) _ask(photo, edge);
     }
     // Those drawn before are there at once.
     notifyListeners();
