@@ -47,6 +47,7 @@ final class AppSettings: ObservableObject {
         static let videoHDRTransfer = "fotufilm.video-hdr-transfer"
         static let exrBitDepth = "fotufilm.exr-bit-depth"
         static let hdrLinearGamut = "fotufilm.hdr-linear-gamut"
+        static let photoColorSpace = "fotufilm.photo-color-space"
         static let histogramDocked = "fotufilm.histogram-docked"
         static let histogramCollapsed = "fotufilm.histogram-collapsed"
     }
@@ -491,6 +492,11 @@ final class AppSettings: ObservableObject {
             .flatMap(HDRLinearGamut.init(rawValue:)) ?? .rec2020
     }
 
+    nonisolated static var storedPhotoColorSpace: StillColorSpace {
+        UserDefaults.standard.string(forKey: Key.photoColorSpace)
+            .flatMap(StillColorSpace.init(rawValue:)) ?? .displayP3
+    }
+
     nonisolated static var storedHistogramDocked: Bool {
         UserDefaults.standard.object(forKey: Key.histogramDocked) as? Bool ?? true
     }
@@ -605,6 +611,11 @@ final class AppSettings: ObservableObject {
 
     @Published var hdrLinearGamut: HDRLinearGamut {
         didSet { UserDefaults.standard.set(hdrLinearGamut.rawValue, forKey: Key.hdrLinearGamut) }
+    }
+
+    /// The color space standard-range photographs are exported in.
+    @Published var photoColorSpace: StillColorSpace {
+        didSet { UserDefaults.standard.set(photoColorSpace.rawValue, forKey: Key.photoColorSpace) }
     }
 
     @Published var histogramDocked: Bool {
@@ -918,6 +929,7 @@ final class AppSettings: ObservableObject {
         videoHDRTransfer = Self.storedVideoHDRTransfer
         exrBitDepth = Self.storedEXRBitDepth
         hdrLinearGamut = Self.storedHDRLinearGamut
+        photoColorSpace = Self.storedPhotoColorSpace
         histogramDocked = Self.storedHistogramDocked
         histogramCollapsed = Self.storedHistogramCollapsed
         videoCaptureLog = Self.storedVideoCaptureLog
@@ -950,6 +962,7 @@ final class AppSettings: ObservableObject {
         videoHDRTransfer = .pq
         exrBitDepth = 16
         hdrLinearGamut = .rec2020
+        photoColorSpace = .displayP3
         histogramDocked = true
         histogramCollapsed = false
         videoCaptureLog = true

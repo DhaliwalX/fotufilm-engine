@@ -292,6 +292,18 @@ struct PortableScanDecoder: HostScanDecoder {
     }
 }
 
+private extension StillColorSpace {
+    /// The space as `ffc_encode` names it.
+    var codec: Int32 {
+        switch self {
+        case .displayP3: return Int32(FFC_COLOR_DISPLAY_P3)
+        case .sRGB: return Int32(FFC_COLOR_SRGB)
+        case .adobeRGB: return Int32(FFC_COLOR_ADOBE_RGB)
+        case .proPhotoRGB: return Int32(FFC_COLOR_PROPHOTO_RGB)
+        }
+    }
+}
+
 /// Stills through `CFotufilmCodecs` plus pure-Swift HDR masters (OpenEXR 16f/32f, 32-bit float
 /// TIFF, 16-bit cICP PQ/HLG PNG, ISO 21496-1 / Ultra HDR JPEG, and AVIF/HEIC when libheif encodes).
 struct PortableStillEncoder: HostStillEncoder {
@@ -390,8 +402,8 @@ struct PortableStillEncoder: HostStillEncoder {
             let bytes = record.bindMemory(to: UInt8.self)
             func encode(_ pixels: UnsafeRawBufferPointer, bits: Int32) -> Int32 {
                 ffc_encode(url.path, type, pixels.baseAddress, bits, UInt32(still.width),
-                           UInt32(still.height), Float(quality), bytes.baseAddress, bytes.count,
-                           keepLocation, &message, message.count)
+                           UInt32(still.height), Float(quality), still.colorSpace.codec, bytes.baseAddress,
+                           bytes.count, keepLocation, &message, message.count)
             }
             switch still.pixels {
             case .display8(let pixels): return pixels.withUnsafeBytes { encode($0, bits: 8) }
@@ -439,8 +451,8 @@ struct PortableStillEncoder: HostStillEncoder {
             let bytes = record.bindMemory(to: UInt8.self)
             return pixels.withUnsafeBytes {
                 ffc_encode(url.path, type, $0.baseAddress, bits, UInt32(still.width),
-                           UInt32(still.height), Float(quality), bytes.baseAddress, bytes.count,
-                           keepLocation, &message, message.count)
+                           UInt32(still.height), Float(quality), StillColorSpace.displayP3.codec, bytes.baseAddress,
+                           bytes.count, keepLocation, &message, message.count)
             }
         }
         guard status == 0 else {
@@ -453,7 +465,7 @@ struct PortableStillEncoder: HostStillEncoder {
         var message = [CChar](repeating: 0, count: 512)
         let status: Int32 = pixels.withUnsafeBytes {
             ffc_encode(url.path, type, $0.baseAddress, 8, UInt32(still.width),
-                       UInt32(still.height), Float(quality), nil, 0, 0, &message, message.count)
+                       UInt32(still.height), Float(quality), StillColorSpace.displayP3.codec, nil, 0, 0, &message, message.count)
         }
         guard status == 0 else {
             throw HostEngine.Failure(description: String(cString: message))
