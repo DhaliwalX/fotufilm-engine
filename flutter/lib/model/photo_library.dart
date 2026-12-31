@@ -1,6 +1,6 @@
 // The photo library: the folders the person chose, read in place, their photos and per-photo
 // ratings, and the file actions (rename, show in the Finder, move to the Trash). The grid's own
-// state (scope, filters, selection) is the view's. Opening a photo hands it to the editor
+// state (filters, selection) is the view's. Opening a photo hands it to the editor
 // with its roll.
 import 'dart:ui' as ui;
 
@@ -47,6 +47,13 @@ class LibraryFolder {
 
   Json toJson() => {'id': id, 'path': path, 'name': name, 'added': added, 'negative': negative};
 }
+
+/// What the library shows: one of its places, a folder, or one of its subfolders.
+typedef LibraryScope = ({String folderId, String path});
+
+/// The places: every photo, and every scanned negative.
+const LibraryScope allPhotos = (folderId: 'all', path: ''),
+    allNegatives = (folderId: 'negatives', path: '');
 
 /// The opened photo's picture flying from its tile to the viewer.
 class LibraryHandoff {
@@ -95,6 +102,9 @@ class PhotoLibrary extends ChangeNotifier {
   static const _foldersKey = 'library.folders', _recordsKey = 'library.records';
 
   bool open = false;
+
+  /// What is on the desk.
+  LibraryScope scope = allPhotos;
   final List<LibraryFolder> folders = [];
   LibraryRecords records = {};
   String? error;
@@ -119,6 +129,18 @@ class PhotoLibrary extends ChangeNotifier {
   }
 
   void toggle() => setOpen(!open);
+
+  /// Shows the library at `where`.
+  void show(LibraryScope where) {
+    if (editor.exporting) return;
+    scope = where;
+    open ? notifyListeners() : setOpen(true);
+  }
+
+  /// How many photos a place holds.
+  int countOf(LibraryScope place) => folders.fold(
+      0, (sum, f) => f.negative == (place == allNegatives) ? sum + f.photos.length : sum);
+
   /// Loads and scans saved folders if they have not been read yet, without opening the full grid.
   void ensureLoaded() => _start();
   void dismissError() => _set(() => error = null);

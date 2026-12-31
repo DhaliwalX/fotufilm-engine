@@ -1,6 +1,6 @@
-// The film library, compact: Films and Presets, a search field and the film type, and a row for
-// each film with the photograph developed on it. Collapsed, it is a column of pictures; on a
-// phone, a strip of them to swipe through.
+// The film library: Films and Presets, a search field and the film type, and a row for each film
+// with the photograph developed on it. It is the Film & Lab stage's while a film is chosen, and on
+// a phone a dock with a strip of them to swipe through.
 import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
@@ -40,7 +40,8 @@ List<Json?> libraryFilms(EditorModel editor) {
 class _FilmLibraryState extends State<FilmLibrary> {
   final _scroll = ScrollController();
   final _strip = ScrollController();
-  final _search = TextEditingController();
+  late final _search = TextEditingController(
+      text: widget.editor.presetsTab ? widget.editor.presets.search : widget.editor.search);
 
   /// Whether the strip has been brought round to the chosen film since the dock opened.
   bool _stripPlaced = false;
@@ -56,73 +57,77 @@ class _FilmLibraryState extends State<FilmLibrary> {
   @override
   Widget build(BuildContext context) {
     final editor = widget.editor;
-    final open = editor.filmOpen;
     return ColoredBox(
       color: Palette.of(context).panel,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         SizedBox(
           height: Metrics.libraryHeadingHeight,
           child: Padding(
-            padding: open ? Metrics.libraryHeadingPadding : EdgeInsets.zero,
-            child: Row(
-              mainAxisAlignment: open ? MainAxisAlignment.start : MainAxisAlignment.center,
-              children: [
-                if (open) ...[
-                  Expanded(
-                    child: SegmentedControl<bool>(
-                      items: const [(false, 'Films'), (true, 'Presets')],
-                      selected: editor.presetsTab,
-                      onChanged: (presets) {
-                        // Each tab keeps its own search.
-                        _search.text = presets ? editor.presets.search : editor.search;
-                        editor.setPresetsTab(presets);
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                ],
-                FilmSettingsButton(editor: editor),
-                FilmSidebarToggle(editor: editor),
-              ],
-            ),
-          ),
-        ),
-        if (open)
-          Padding(
-            padding: Metrics.searchPadding,
+            padding: Metrics.libraryHeadingPadding,
             child: Row(children: [
               Expanded(
-                child: SearchField(
-                  controller: _search,
-                  placeholder: editor.presetsTab ? 'Search presets' : 'Search films',
-                  onChanged: editor.presetsTab ? editor.presets.setSearch : editor.setSearch,
+                child: SegmentedControl<bool>(
+                  items: const [(false, 'Films'), (true, 'Presets')],
+                  selected: editor.presetsTab,
+                  onChanged: (presets) {
+                    // Each tab keeps its own search.
+                    _search.text = presets ? editor.presets.search : editor.search;
+                    editor.setPresetsTab(presets);
+                  },
                 ),
               ),
-              if (editor.presetsTab) ...[
-                const SizedBox(width: 4),
-                QuietButton(
-                  icon: 'plus',
-                  tooltip: 'Save Preset…',
-                  onPressed:
-                      editor.active == null ? null : () => showSavePresetDialog(context, editor),
-                ),
-              ],
-              if (!editor.presetsTab && editor.filmTypes.length > 1) ...[
-                const SizedBox(width: 6),
-                _FilmTypePicker(
-                  types: editor.filmTypes,
-                  selected: editor.filmType,
-                  onChanged: editor.setFilmType,
-                ),
-              ],
+              const SizedBox(width: 6),
+              if (editor.layout.compact)
+                FilmSettingsButton(editor: editor)
+              // Without a film there are no settings to go back to.
+              else if (editor.edit['stock'] != null)
+                PillButton('Done', variant: ButtonVariant.accent, onPressed: editor.layout.toggleFilms),
             ]),
           ),
-        Expanded(child: editor.presetsTab ? PresetList(editor: editor, open: open) : _list(open)),
+        ),
+        Padding(
+          padding: Metrics.searchPadding,
+          child: Row(children: [
+            Expanded(
+              child: SearchField(
+                controller: _search,
+                placeholder: editor.presetsTab ? 'Search presets' : 'Search films',
+                onChanged: editor.presetsTab ? editor.presets.setSearch : editor.setSearch,
+              ),
+            ),
+            if (editor.presetsTab) ...[
+              const SizedBox(width: 4),
+              QuietButton(
+                icon: 'plus',
+                tooltip: 'Save Preset…',
+                onPressed:
+                    editor.active == null ? null : () => showSavePresetDialog(context, editor),
+              ),
+            ],
+            if (!editor.presetsTab && editor.filmTypes.length > 1) ...[
+              const SizedBox(width: 6),
+              _FilmTypePicker(
+                types: editor.filmTypes,
+                selected: editor.filmType,
+                onChanged: editor.setFilmType,
+              ),
+            ],
+          ]),
+        ),
+        Expanded(
+          child: editor.presetsTab ? PresetList(editor: editor, onApply: _choose) : _list(),
+        ),
       ]),
     );
   }
 
-  Widget _list(bool open) {
+  /// Loads a film or applies a preset, with the list kept open to try the next.
+  void _choose(VoidCallback load) {
+    if (!widget.editor.filmOpen) widget.editor.toggleFilm();
+    load();
+  }
+
+  Widget _list() {
     final editor = widget.editor;
     final films = libraryFilms(widget.editor);
     if (films.isEmpty) return const LibraryEmpty('No matching films.');
@@ -136,7 +141,7 @@ class _FilmLibraryState extends State<FilmLibrary> {
         controller: _scroll,
         // Rows are built as they come into view, which is when their pictures develop.
         scrollCacheExtent: const ScrollCacheExtent.pixels(0),
-        padding: open ? Metrics.stockListPadding : Metrics.stockListCollapsedPadding,
+        padding: Metrics.stockListPadding,
         itemCount: films.length,
         itemBuilder: (context, index) {
           final stock = films[index];
@@ -152,8 +157,9 @@ class _FilmLibraryState extends State<FilmLibrary> {
               kind: stock == null ? 'No film' : 'Film',
               thumbnail: doc?.filmThumbnails[id ?? ''] ?? doc?.importPicture,
               selected: id == selected,
-              compact: !open,
-              onPressed: doc == null ? null : () => editor.chooseStock(id),
+              onPressed: doc == null || editor.exporting
+                  ? null
+                  : () => _choose(() => editor.chooseStock(id)),
             ),
             ),
           );
@@ -343,13 +349,12 @@ class StockRow extends StatefulWidget {
     required this.kind,
     required this.thumbnail,
     required this.selected,
-    required this.compact,
     required this.onPressed,
   });
 
   final String name, kind;
   final ui.Image? thumbnail;
-  final bool selected, compact;
+  final bool selected;
   final VoidCallback? onPressed;
 
   @override
@@ -361,13 +366,12 @@ class _StockRowState extends State<StockRow> with PointerTint {
   Widget build(BuildContext context) {
     final palette = Palette.of(context);
     final fg = widget.selected ? palette.onSelected : palette.text;
-    final thumb = widget.compact ? Metrics.stockThumbCollapsed : Metrics.stockThumb;
-    final row = tinted(
+    return tinted(
       onTap: widget.onPressed,
       selected: widget.selected,
       child: Container(
         constraints: const BoxConstraints(minHeight: Metrics.stockRowMinHeight),
-        padding: widget.compact ? const EdgeInsets.all(3) : Metrics.stockRowPadding,
+        padding: Metrics.stockRowPadding,
         decoration: BoxDecoration(
           color: widget.selected
               ? palette.gray800
@@ -378,8 +382,8 @@ class _StockRowState extends State<StockRow> with PointerTint {
         ),
         child: Row(children: [
           Container(
-            width: thumb.width,
-            height: thumb.height,
+            width: Metrics.stockThumb.width,
+            height: Metrics.stockThumb.height,
             decoration: BoxDecoration(
               color: palette.dark ? const Color(0x08FFFFFF) : const Color(0x07000000),
               borderRadius: BorderRadius.circular(3),
@@ -389,24 +393,21 @@ class _StockRowState extends State<StockRow> with PointerTint {
                 ? EnginePicture(widget.thumbnail!, fit: BoxFit.contain)
                 : const Center(child: AppIcon('film', size: 18, color: Color(0xFF8D9097))),
           ),
-          if (!widget.compact) ...[
-            const SizedBox(width: 8),
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(widget.name,
-                    style: editorText(context, weight: FontWeight.w500, color: fg, height: 1.2)),
-                const SizedBox(height: 1),
-                Text(widget.kind,
-                    style: editorText(context,
-                        size: TextSizes.caption,
-                        color: widget.selected ? fg.withValues(alpha: .55) : palette.muted)),
-              ]),
-            ),
-          ],
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(widget.name,
+                  style: editorText(context, weight: FontWeight.w500, color: fg, height: 1.2)),
+              const SizedBox(height: 1),
+              Text(widget.kind,
+                  style: editorText(context,
+                      size: TextSizes.caption,
+                      color: widget.selected ? fg.withValues(alpha: .55) : palette.muted)),
+            ]),
+          ),
         ]),
       ),
     );
-    return widget.compact ? HoverTip(message: widget.name, child: row) : row;
   }
 }
 

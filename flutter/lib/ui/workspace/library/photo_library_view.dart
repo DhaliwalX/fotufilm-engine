@@ -1,8 +1,8 @@
 // The photo library over the editor's panels: a desk with the photographs laid out on it as prints
 // (desk_view.dart), in rows by month. At its left the photos, the scanned negatives and the
 // library's folders are chosen between; at its right is what the photo clicked says of itself. The
-// desk's place, filters, size, selection and keyboard focus are kept here; the folders, photos and
-// ratings are the model's (PhotoLibrary).
+// desk's filters, size, selection and keyboard focus are kept here; what lies on it, the folders,
+// photos and ratings are the model's (PhotoLibrary).
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -14,7 +14,6 @@ import 'package:flutter/widgets.dart';
 import '../../../app/host_window.dart';
 import '../../../model/desk.dart';
 import '../../../model/editor.dart';
-import '../../../model/library_files.dart';
 import '../../../model/library_model.dart';
 import '../../../model/presets.dart' show pasteTitle;
 import '../../kit/kit.dart';
@@ -48,10 +47,8 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
   PhotoLibrary get library => widget.editor.library;
 
   /// What is on the desk: the photos, the negatives, or a folder.
-  LibraryScope _scope = _photos;
-  static const LibraryScope _photos = (folderId: allFolders, path: ''),
-      _negatives = (folderId: allNegatives, path: '');
-  bool get _inFolder => _scope.folderId != allFolders && _scope.folderId != allNegatives;
+  LibraryScope get _scope => library.scope;
+  bool get _inFolder => _scope != allPhotos && _scope != allNegatives;
   LibraryFilters _filters = noFilters;
 
   /// The desk's prints lie by date, and a folder's in the order they were taken in.
@@ -94,9 +91,17 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
   }
 
   bool _wasOpen = false;
+  late LibraryScope _lay = _scope;
 
   void _changed() {
     if (library.open && !_mounted) _mounted = true;
+    // Another place or folder starts with nothing picked.
+    if (_lay != _scope) {
+      _lay = _scope;
+      _informs = false;
+      _selection = const LibrarySelection();
+      _focusKey = null;
+    }
     setState(() {});
     // Shown, the desk takes the keyboard.
     if (library.open && !_wasOpen) {
@@ -130,35 +135,21 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
   // ── Actions ───────────────────────────────────────────────────────────────────────────────
 
   Future<void> _addFolder({required bool negative}) async {
-    final String? path;
-    try {
-      path = await chooseFolder();
-    } catch (e) {
-      library.showError(fileProblem(e));
-      return;
-    }
-    if (path == null || !mounted) return;
-    final id = library.addFolder(path, negative: negative);
-    if (id != null) _go((folderId: id, path: ''));
+    final id = await chooseLibraryFolder(library, negative: negative);
+    if (id != null && mounted) _go((folderId: id, path: ''));
   }
 
   /// Lays a place's or a folder's photos on the desk.
   void _go(LibraryScope scope) {
-    setState(() {
-      _drawer = false;
-      if (scope == _scope) return;
-      _scope = scope;
-      _informs = false;
-      _selection = const LibrarySelection();
-      _focusKey = null;
-    });
+    setState(() => _drawer = false);
+    if (scope != _scope) library.show(scope);
     _keys.requestFocus();
   }
 
   /// Out of a folder: to the one it is in, or to all that is of its kind.
   void _up() {
     final (:folderId, :path) = _scope;
-    if (path.isEmpty) return _go(library.folderById(folderId)?.negative == true ? _negatives : _photos);
+    if (path.isEmpty) return _go(library.folderById(folderId)?.negative == true ? allNegatives : allPhotos);
     _go((folderId: folderId, path: path.substring(0, math.max(0, path.lastIndexOf('/')))));
   }
 
@@ -266,24 +257,6 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
             {for (final k in _selection.selected) if (!removed.contains(k)) k},
             removed.contains(_selection.anchor) ? null : _selection.anchor)));
       },
-    );
-  }
-
-  void _confirmRemove(LibraryFolder folder) => showConfirmDialog(
-        context,
-        title: 'Remove “${folder.name}”?',
-        body: 'Fotufilm forgets this folder with its ratings and saved edits. '
-            'The files themselves are not changed.',
-        action: 'Remove',
-        onConfirm: () => library.removeFolder(folder.id),
-      );
-
-  void _confirmResetEdits(LibraryFolder folder, String path) {
-    final name = path.isEmpty ? folder.name : path.split('/').last;
-    showResetDirectoryEditsDialog(
-      context,
-      name: name,
-      onConfirm: () => library.resetDirectoryEdits(folder.id, path: path),
     );
   }
 
@@ -440,11 +413,11 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
     // on show.
     final folder = _inFolder ? library.folderById(_scope.folderId) : null;
     if (_inFolder && folder == null) {
-      _scope = _photos;
+      library.scope = allPhotos;
     } else if (folder != null && !LibraryTree.of(folder.photos).nodes.containsKey(_scope.path)) {
-      _scope = (folderId: folder.id, path: '');
+      library.scope = (folderId: folder.id, path: '');
     }
-    final path = _scope.path, negatives = folder?.negative ?? _scope == _negatives;
+    final path = _scope.path, negatives = folder?.negative ?? _scope == allNegatives;
     final filtered = _filters.search.isNotEmpty || _filters.minRating > 0 || _filters.editedOnly;
     final folders = folder != null
         ? [folder]
@@ -559,7 +532,7 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
                     child: GestureDetector(
                         behavior: HitTestBehavior.opaque, onTap: () => setState(() => _drawer = false)),
                   ),
-                _side(left: true, width: _sidebarWidth, child: sidebar ? _folders() : null),
+                _side(left: true, width: _sidebarWidth, child: sidebar ? LibraryFolders(library: library, scope: _scope, onSelect: _go) : null),
                 _side(
                   left: false,
                   width: PhotoInfoPanel.width,
@@ -601,26 +574,6 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
           child: child,
         ),
       );
-
-  Widget _folders() {
-    int count(bool negative) =>
-        library.folders.fold(0, (sum, f) => f.negative == negative ? sum + f.photos.length : sum);
-    return LibraryFolders(
-      desk: library,
-      folders: library.folders,
-      scope: _scope,
-      places: [
-        (id: allFolders, icon: 'library', name: 'Photos', count: count(false)),
-        (id: allNegatives, icon: 'negatives', name: 'Negatives', count: count(true)),
-      ],
-      onSelect: _go,
-      onAdd: _addFolder,
-      onRescan: library.scan,
-      onRemove: _confirmRemove,
-      onMarkNegative: (folder, negative) => library.markNegative(folder.id, negative),
-      onResetEdits: _confirmResetEdits,
-    );
-  }
 
   Widget _pickedBar(List<LibraryPhoto> selected) {
     final ratings = {for (final p in selected) ratingOf(library.records, p.key)};

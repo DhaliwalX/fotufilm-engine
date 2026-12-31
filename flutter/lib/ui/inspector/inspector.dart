@@ -1,9 +1,10 @@
 // The inspector, compact: the edit's tone curve, "Darkroom" and its help, the three stages a
 // photograph is edited in as a segmented control (Capture, Film & Lab, Print; a scanned negative's
 // Negative, Adjust, Print and Roll), and the chosen stage's sections, the Print stage's with Export
-// under them. A canvas tool takes the inspector over: the stages give way to a bar that names the
-// tool, goes back to the stage it was opened from, and has its Done. In the phone's dock it is
-// the sections alone. Collapsed, it is a rail of the stages' buttons.
+// under them. Film & Lab lists the films and presets while one is chosen. A canvas tool takes the
+// inspector over: the stages give way to a bar that names the tool, goes back to the stage it was
+// opened from, and has its Done. In the phone's dock it is the sections alone. Collapsed, it is a
+// rail of the stages' buttons.
 import 'package:flutter/widgets.dart';
 
 import '../../model/editor.dart';
@@ -11,6 +12,7 @@ import '../../model/negative_document.dart' show isNegative;
 import '../../model/panel_layout.dart';
 import '../kit/kit.dart';
 import '../theme/theme.dart';
+import '../workspace/film_library.dart' show FilmLibrary;
 import '../workspace/histogram_panel.dart' show DockedHistogramCard;
 import '../workspace/panel_layout.dart';
 import 'controls.dart';
@@ -108,36 +110,43 @@ class _EditorInspectorState extends State<EditorInspector> {
                   ),
           ),
         Expanded(
-          child: ThinScroll(
-            controller: scroll,
-            child: SingleChildScrollView(
-              controller: scroll,
-              padding: Metrics.inspectorPadding,
-              // The controls wait for a photograph; the panel still scrolls.
-              child: AbsorbPointer(
-                absorbing: editor.active == null || editor.exporting,
-                // Each stage's sections are open or folded as they were left (section_folds.dart).
-                child: SectionFoldScope(
-                  scope: isNegative(editor.edit) ? 'negative.${panel.id}' : panel.id,
-                  isOpen: (id, initially) => editor.folds.isOpen(id, initially: initially),
-                  onFold: (id, open, initially) =>
-                      editor.folds.set(id, open, initially: initially),
-                  child: Column(
-                    // A new panel or film is a new set of controls, not the old ones updated.
-                    key: ValueKey('$panel:${editor.edit['stock']}'),
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: panelSections(panel, InspectorControls(editor)),
-                  ),
-                ),
-              ),
-            ),
-          ),
+          // The films and presets take the film's settings' place while one is chosen. The compact
+          // layout has a dock for them.
+          child: !compact && editor.filmsShown
+              ? FilmLibrary(editor: editor)
+              : _sections(editor, panel, scroll),
         ),
         // The last thing done to a print stays in reach under its sections.
         if (panel == Panel.print) PrintExportBar(editor: editor),
       ]),
     );
   }
+
+  /// The chosen stage's or tool's sections.
+  Widget _sections(EditorModel editor, Panel panel, ScrollController scroll) => ThinScroll(
+      controller: scroll,
+      child: SingleChildScrollView(
+        controller: scroll,
+        padding: Metrics.inspectorPadding,
+        // The controls wait for a photograph; the panel still scrolls.
+        child: AbsorbPointer(
+          absorbing: editor.active == null || editor.exporting,
+          // Each stage's sections are open or folded as they were left (section_folds.dart).
+          child: SectionFoldScope(
+            scope: isNegative(editor.edit) ? 'negative.${panel.id}' : panel.id,
+            isOpen: (id, initially) => editor.folds.isOpen(id, initially: initially),
+            onFold: (id, open, initially) =>
+                editor.folds.set(id, open, initially: initially),
+            child: Column(
+              // A new panel or film is a new set of controls, not the old ones updated.
+              key: ValueKey('$panel:${editor.edit['stock']}'),
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: panelSections(panel, InspectorControls(editor)),
+            ),
+          ),
+        ),
+      ),
+    );
 }
 
 /// A canvas tool's bar, where the stages' tabs are while no tool is open: back to the stage the

@@ -1,4 +1,5 @@
-// The film's panel, the second stage, Film & Lab: the loaded film on a card that changes it, its
+// The film's panel, the second stage, Film & Lab: the loaded film on a card that changes it (the
+// films to change it to take the panel's place, ui/workspace/film_library.dart), its
 // format on a slider and its development, which start open, then its grain, its glow and its
 // colour separation, folded until wanted. A film with a fixed profile has none of its settings.
 // A scanned negative's film is its reading (negative_panel.dart).
@@ -49,28 +50,15 @@ List<Widget> filmPanel(InspectorControls c) => [
     ];
 
 /// The loaded film at the head of its panel: its picture of the photograph, its name, and Change,
-/// which lists the films to load another from here; with none loaded, Choose a Film. Where the
-/// film library is folded away, a button beside it brings the library back.
+/// which lists the films and presets; with none loaded, Choose a Film.
 class LoadedFilmCard extends StatelessWidget {
   const LoadedFilmCard({super.key, required this.editor});
   final EditorModel editor;
 
-  /// The films to change to, Normal first: every film a photograph can be developed on.
-  List<MenuItem> _films() {
-    final loaded = editor.edit['stock'] as String?;
-    MenuItem film(String? id, String name) => MenuItem(
-          label: name,
-          selection: MenuSelection.single,
-          checked: id == loaded,
-          onSelected: () => editor.chooseStock(id),
-        );
-    return [
-      film(null, 'Normal'),
-      const MenuItem.divider(),
-      for (final s in editor.stocks)
-        if (s['negativeOnly'] != true) film(s['id'] as String, s['name'] as String),
-    ];
-  }
+  /// In the compact layout the films are a dock of their own, in this one's place.
+  void _choose() => editor.layout.compact
+      ? editor.layout.choosePanel(Panel.film)
+      : editor.layout.toggleFilms();
 
   @override
   Widget build(BuildContext context) {
@@ -122,24 +110,11 @@ class LoadedFilmCard extends StatelessWidget {
               ]),
             ),
             const SizedBox(width: 6),
-            Builder(builder: (anchor) {
-              final choose = doc == null ? null : () => showMenu(anchor, _films(), alignEnd: true);
-              return stock == null
-                  ? PillButton('Choose a Film…', variant: ButtonVariant.accent, onPressed: choose)
-                  : InlineButton('Change', tooltip: 'Load another film.', onPressed: choose);
-            }),
-            if (!editor.filmOpen)
-              QuietButton(
-                icon: 'sidebar',
-                tooltip: 'Show the film library',
-                // In the compact layout the library is a dock of its own, in this one's place.
-                onPressed: () {
-                  editor.endEdit();
-                  editor.layout.compact
-                      ? editor.layout.choosePanel(Panel.film)
-                      : editor.toggleFilm();
-                },
-              ),
+            if (stock == null)
+              PillButton('Choose a Film…',
+                  variant: ButtonVariant.accent, onPressed: doc == null ? null : _choose)
+            else
+              PillButton('Change', onPressed: doc == null ? null : _choose),
           ]),
         ),
       ),

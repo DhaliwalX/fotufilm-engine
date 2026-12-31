@@ -330,7 +330,7 @@ void main() {
     expect(find.text('Pick Clear Film'), findsOneWidget);
   });
 
-  testWidgets('NegativeFoldersPanel renders library directories without film list',
+  testWidgets('a negative has the library\'s folders beside it, which open there or in the library',
       (tester) async {
     final editor = makeEditor();
     final folder = LibraryFolder(
@@ -351,7 +351,11 @@ void main() {
           negative: true,
         ),
       ];
-    editor.library.folders.add(folder);
+    final trips = LibraryFolder(id: 'f2', path: '/trips', name: 'Trips', added: 2)
+      ..status = 'ready';
+    editor.library
+      ..ensureLoaded()
+      ..folders.addAll([folder, trips]);
 
     await tester.pumpWidget(
       MaterialApp(
@@ -368,10 +372,18 @@ void main() {
       ),
     );
 
-    expect(find.text('Library'), findsOneWidget);
-    expect(find.text('All Photos'), findsOneWidget);
+    expect(find.text('Negatives'), findsOneWidget);
     expect(find.text('test-roll'), findsOneWidget);
     expect(find.text('Films'), findsNothing);
     expect(find.text('Presets'), findsNothing);
+
+    // Photographs open in the library, at the place or the folder chosen.
+    await tester.tap(find.text('Trips'));
+    expect((editor.library.open, editor.library.scope), (true, (folderId: 'f2', path: '')));
+    editor.library.setOpen(false);
+    await tester.tap(find.text('Photos'));
+    expect((editor.library.open, editor.library.scope), (true, allPhotos));
+    editor.library.setOpen(false);
+    await tester.pumpAndSettle();
   });
 }

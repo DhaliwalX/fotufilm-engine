@@ -1,13 +1,14 @@
-// The panels either side of the picture: each as wide as it was left, kept between launches, and
-// given back to the picture as the window narrows. Below 834 points the editor takes the phone's
-// stacked layout: the film list and the inspector become docks under the picture, opened one at a
-// time from the rail.
+// The panels either side of the picture, a scanned negative's folders and the inspector: each as
+// wide as it was left, kept between launches, and given back to the picture as the window narrows.
+// Below 834 points the editor takes the phone's stacked layout: the film list and the inspector
+// become docks under the picture, opened one at a time from the rail.
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
 import '../ui/theme/metrics.dart';
 import 'editor.dart';
+import 'negative_document.dart' show isNegative;
 import 'phone_decks.dart';
 
 /// The widest window that takes the compact layout (`(max-width: 833px)`).
@@ -16,14 +17,16 @@ const compactMaxWidth = 833.0;
 /// How much wider than tall a compact window is before its docks open beside the picture.
 const sideAspect = 1.3;
 
-enum PanelSide { film, inspector }
+/// The left side is the photo library's folders, beside a scanned negative; in the compact layout it
+/// is the dock of films, or of folders for a negative.
+enum PanelSide { library, inspector }
 
 /// A side's initial, least and greatest width.
 ({double initial, double min, double max}) panelBounds(PanelSide side) => switch (side) {
-      PanelSide.film => (
-          initial: Metrics.filmWidth,
-          min: Metrics.filmMin,
-          max: Metrics.filmMax,
+      PanelSide.library => (
+          initial: Metrics.foldersWidth,
+          min: Metrics.foldersMin,
+          max: Metrics.foldersMax,
         ),
       PanelSide.inspector => (
           initial: Metrics.inspectorWidth,
@@ -43,23 +46,23 @@ double clampedWidth(PanelSide side, double? width, double other, double? window)
 }
 
 /// The widths shown for the widths asked for: a narrow window takes room back for the picture
-/// from the inspector first, then the film list.
-({double film, double inspector}) shownWidths(
-    ({double film, double inspector}) preferred, double? window) {
-  final inspector = clampedWidth(PanelSide.inspector, preferred.inspector, preferred.film, window);
-  final film = clampedWidth(PanelSide.film, preferred.film, inspector, window);
-  return (film: film, inspector: inspector);
+/// from the inspector first, then the folders.
+({double library, double inspector}) shownWidths(
+    ({double library, double inspector}) preferred, double? window) {
+  final inspector = clampedWidth(PanelSide.inspector, preferred.inspector, preferred.library, window);
+  final library = clampedWidth(PanelSide.library, preferred.library, inspector, window);
+  return (library: library, inspector: inspector);
 }
 
 /// The widths kept from the last visit, each inside its bounds; the defaults otherwise.
-({double film, double inspector}) keptWidths(Object? kept) {
+({double library, double inspector}) keptWidths(Object? kept) {
   double side(PanelSide s) {
     final b = panelBounds(s);
     final width = kept is Map ? kept[s.name] : null;
     return width is num && width.isFinite ? width.toDouble().clamp(b.min, b.max) : b.initial;
   }
 
-  return (film: side(PanelSide.film), inspector: side(PanelSide.inspector));
+  return (library: side(PanelSide.library), inspector: side(PanelSide.inspector));
 }
 
 class PanelLayout extends ChangeNotifier {
@@ -73,7 +76,7 @@ class PanelLayout extends ChangeNotifier {
   static const key = 'panelWidths';
 
   /// The widths asked for, which a window too narrow for them only hides until it widens again.
-  ({double film, double inspector}) preferred;
+  ({double library, double inspector}) preferred;
 
   /// The window's width, as the workspace last laid it out.
   double? window;
@@ -103,13 +106,23 @@ class PanelLayout extends ChangeNotifier {
     notifyListeners();
   }
 
-  ({double film, double inspector}) get widths => shownWidths(preferred, window);
+  /// The widths on show; without the folders the inspector has their room.
+  ({double library, double inspector}) get widths => editor.foldersShown
+      ? shownWidths(preferred, window)
+      : (
+          library: 0,
+          inspector: clampedWidth(PanelSide.inspector, preferred.inspector, 0, window),
+        );
 
   /// In the compact layout, whether the docks open beside the picture rather than under it: a
   /// phone held sideways, too short for a dock under the picture.
   bool side = false;
 
-  /// The workspace's size changed: a window narrowed into the compact layout closes both docks.
+  /// Whether the inspector was open before the window narrowed into the compact layout.
+  bool _inspected = true;
+
+  /// The workspace's size changed: a window narrowed into the compact layout closes both docks,
+  /// and widened again it has its inspector back.
   void layOut(double width, [double? height]) {
     window = width;
     final next = width <= compactMaxWidth;
@@ -120,10 +133,9 @@ class PanelLayout extends ChangeNotifier {
     }
     if (next == compact) return;
     compact = next;
-    if (compact) {
-      if (editor.filmOpen) editor.toggleFilm();
-      if (editor.inspectorOpen) editor.toggleInspector();
-    }
+    if (compact) _inspected = editor.inspectorOpen;
+    if (editor.filmOpen) editor.toggleFilm();
+    if (editor.inspectorOpen != (!compact && _inspected)) editor.toggleInspector();
     notifyListeners();
   }
 
@@ -131,17 +143,17 @@ class PanelLayout extends ChangeNotifier {
   /// as a drag's end does.
   void setWidth(PanelSide side, double width, {bool keep = false}) {
     final shown = widths;
-    final other = side == PanelSide.film ? shown.inspector : shown.film;
+    final other = side == PanelSide.library ? shown.inspector : shown.library;
     final next = clampedWidth(side, width, other, window);
-    preferred = side == PanelSide.film
-        ? (film: next, inspector: preferred.inspector)
-        : (film: preferred.film, inspector: next);
+    preferred = side == PanelSide.library
+        ? (library: next, inspector: preferred.inspector)
+        : (library: preferred.library, inspector: next);
     if (keep) keepWidths();
     notifyListeners();
   }
 
   void keepWidths() =>
-      editor.settings.set(key, {'film': preferred.film, 'inspector': preferred.inspector});
+      editor.settings.set(key, {'library': preferred.library, 'inspector': preferred.inspector});
 
   /// A panel chosen from the rail: in the compact layout the Film panel is the film list's dock,
   /// and the other panels the inspector's.
@@ -154,6 +166,17 @@ class PanelLayout extends ChangeNotifier {
     if (editor.filmOpen != films) editor.toggleFilm();
   }
 
+  /// Lists the films and presets, or puts them away: in the Film & Lab stage, or in the compact
+  /// layout's dock. For a scanned negative it is the folders beside it.
+  void toggleFilms() {
+    if (compact) return railPressed(Panel.film);
+    editor.endEdit();
+    if (isNegative(editor.edit)) return editor.toggleFolders();
+    final shown = editor.filmsShown;
+    if (!shown) editor.setPanel(Panel.film);
+    if (editor.filmOpen == shown) editor.toggleFilm();
+  }
+
   /// The compact rail's dock showing: the film list or the Film settings for the Film button, the
   /// inspector for the others.
   bool railShowing(Panel panel) =>
@@ -164,13 +187,13 @@ class PanelLayout extends ChangeNotifier {
   void railPressed(Panel panel) {
     if (!compact) return choosePanel(panel);
     if (!railShowing(panel)) return choosePanel(panel);
-    dismiss(editor.filmOpen ? PanelSide.film : PanelSide.inspector);
+    dismiss(editor.filmOpen ? PanelSide.library : PanelSide.inspector);
   }
 
   /// A dock's close button.
   void dismiss(PanelSide side) {
     editor.endEdit();
-    if (side == PanelSide.film && editor.filmOpen) editor.toggleFilm();
+    if (side == PanelSide.library && editor.filmOpen) editor.toggleFilm();
     if (side == PanelSide.inspector && editor.inspectorOpen) editor.toggleInspector();
   }
 

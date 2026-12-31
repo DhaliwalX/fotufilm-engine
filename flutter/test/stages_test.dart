@@ -20,6 +20,7 @@ import 'package:fotufilm_flutter/ui/inspector/negative_panel.dart';
 import 'package:fotufilm_flutter/ui/inspector/panels.dart';
 import 'package:fotufilm_flutter/ui/kit/kit.dart';
 import 'package:fotufilm_flutter/ui/theme/theme.dart';
+import 'package:fotufilm_flutter/ui/workspace/film_library.dart';
 
 /// An engine with one film, which has what the stages' sections are made of: its development,
 /// its grain and its halation.
@@ -198,6 +199,81 @@ void main() {
       // Leaving is not for a stage, which stays where it is.
       editor.leaveTool();
       expect(editor.panel, Panel.print);
+    });
+  });
+
+  group('the films and presets', () {
+    test('are listed in Film & Lab for the asking, and put away by another stage', () async {
+      final editor = await showing(onFilm);
+      final layout = editor.layout..layOut(1400);
+      expect((editor.panel, editor.filmsShown), (Panel.film, false));
+      layout.toggleFilms();
+      expect(editor.filmsShown, isTrue);
+      editor.setPanel(Panel.print);
+      expect((editor.filmsShown, editor.filmOpen), (false, false));
+
+      // From another stage, and with the inspector folded away, they come up at once.
+      layout.toggleFilms();
+      expect((editor.panel, editor.filmsShown), (Panel.film, true));
+      layout.toggleInspector();
+      expect(editor.filmsShown, isFalse);
+      layout.toggleFilms();
+      expect((editor.inspectorOpen, editor.filmsShown), (true, true));
+      layout.toggleFilms();
+      expect((editor.inspectorOpen, editor.filmsShown), (true, false));
+    });
+
+    testWidgets('Change lists them, a choice keeps them open, and Done goes back', (tester) async {
+      final editor = (await tester.runAsync(() => showing(onFilm)))!;
+      editor.layout.layOut(1400);
+      await pumpInspector(tester, editor);
+      expect(find.byType(FilmLibrary), findsNothing);
+      await tester.tap(find.text('Change'));
+      await tester.pumpAndSettle();
+      expect(find.byType(FilmLibrary), findsOneWidget);
+      expect(find.text('Film Format'), findsNothing);
+
+      // Without a film they are all the stage shows, so there is nothing to go back to.
+      await tester.tap(find.text('Normal'));
+      await tester.pumpAndSettle();
+      expect(editor.edit['stock'], isNull);
+      expect(find.byType(FilmLibrary), findsOneWidget);
+      expect(find.text('Done'), findsNothing);
+      await tester.tap(find.text('Kodak Gold 200'));
+      await tester.pumpAndSettle();
+      expect(editor.edit['stock'], 'gold200');
+      expect(find.byType(FilmLibrary), findsOneWidget);
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+      expect(find.byType(FilmLibrary), findsNothing);
+      expect(find.text('Film Format'), findsOneWidget);
+    });
+
+    testWidgets('a search is still in its field when they are listed again', (tester) async {
+      final editor = (await tester.runAsync(() => showing(onFilm)))!;
+      editor.layout.layOut(1400);
+      await pumpInspector(tester, editor);
+      editor.layout.toggleFilms();
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(EditableText), 'portra');
+      await tester.pumpAndSettle();
+      expect(find.text('No matching films.'), findsOneWidget);
+      editor.layout.toggleFilms();
+      await tester.pumpAndSettle();
+      editor.layout.toggleFilms();
+      await tester.pumpAndSettle();
+      expect(tester.widget<EditableText>(find.byType(EditableText)).controller.text, 'portra');
+    });
+
+    test('a scanned negative has folders beside it instead', () async {
+      final editor = await showing(scanned);
+      final layout = editor.layout..layOut(1000);
+      expect((editor.filmsShown, editor.foldersShown), (false, true));
+      expect(layout.widths, (library: 250.0, inspector: 320.0));
+      layout.toggleFilms();
+      expect((editor.filmsShown, editor.foldersShown), (false, false));
+      expect(layout.widths.library, 0);
+      expect((await showing(onFilm)).foldersShown, isFalse);
     });
   });
 
@@ -483,15 +559,18 @@ void main() {
       expect(find.text('Film & Lab'), findsOneWidget);
     });
 
-    testWidgets('the loaded film\'s card changes the film, and offers one where there is none',
+    testWidgets('in the compact dock the film\'s card stands without a film too, and leads to the films',
         (tester) async {
-      final editor = (await showing((e) => e))..setPanel(Panel.film);
+      final editor = (await showing((e) => e))..layout.layOut(390);
+      editor.layout.filmSettings();
       await pumpInspector(tester, editor);
-      expect(find.text('Choose a Film…'), findsOneWidget);
       expect(find.text('Film Format'), findsNothing);
-      editor.chooseStock('gold200');
+      await tester.tap(find.text('Choose a Film…'));
       await tester.pumpAndSettle();
-      expect(find.text('Choose a Film…'), findsNothing);
+      expect((editor.filmsShown, editor.inspectorOpen), (true, false));
+      editor.chooseStock('gold200');
+      editor.layout.filmSettings();
+      await tester.pumpAndSettle();
       expect(find.text('Change'), findsOneWidget);
       expect(find.text('Film Format'), findsOneWidget);
     });

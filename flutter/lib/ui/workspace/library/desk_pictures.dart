@@ -31,10 +31,14 @@ class DeskPicture {
 }
 
 class DeskPictures extends ChangeNotifier {
-  DeskPictures(this.library) {
+  DeskPictures(this.library, {this.beside = false}) {
     _frames.changes.addListener(_developed);
   }
   final PhotoLibrary library;
+
+  /// Whether they show beside the editor, and not only while the library is open.
+  final bool beside;
+  bool get _shows => beside || library.open;
   StripFrames get _frames => library.editor.strip.frames;
 
   final _held = <String, DeskPicture>{};
@@ -132,7 +136,7 @@ class DeskPictures extends ChangeNotifier {
     if (!_asked.add((photo.key, edge))) return thumbnails.hurry(photo.file, edge, stamp);
     bool wanted() {
       final now = _wanted[photo.key]?.$2;
-      return library.open && now != null && (now == edge || (edge < now && _held[photo.key]?.image == null));
+      return _shows && now != null && (now == edge || (edge < now && _held[photo.key]?.image == null));
     }
 
     thumbnails.request(photo.file, maxEdge: edge, stamp: stamp, wanted: wanted).then((image) {
@@ -175,7 +179,7 @@ class DeskPictures extends ChangeNotifier {
         return true;
       }
     }
-    final image = _frames.picture(file, edge: edge, wanted: () => library.open && _wanted.containsKey(photo.key));
+    final image = _frames.picture(file, edge: edge, wanted: () => _shows && _wanted.containsKey(photo.key));
     if (image == null) return held.positive;
     if (!held.positive || !identical(held.image, image)) {
       _take(photo, held, image, edge, fresh: held.image == null, positive: true);
@@ -203,7 +207,7 @@ class DeskPictures extends ChangeNotifier {
 
   /// A frame was read or its picture came.
   void _developed() {
-    if (!library.open) return;
+    if (!_shows) return;
     var changed = false;
     for (final (photo, edge) in _wanted.values) {
       if (!_develops(photo)) continue;

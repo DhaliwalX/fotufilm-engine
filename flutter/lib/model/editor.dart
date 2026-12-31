@@ -280,7 +280,13 @@ class EditorModel extends ChangeNotifier implements RenderHost {
 
   /// Which of the inspector's sections are folded (section_folds.dart).
   late final folds = SectionFolds(settings);
-  bool filmOpen = true;
+
+  /// Whether the films and presets are listed: in the Film & Lab stage, or in the compact layout
+  /// in a dock of their own.
+  bool filmOpen = false;
+
+  /// Whether a scanned negative has the library's folders beside it.
+  bool foldersOpen = true;
   bool inspectorOpen = true;
   bool histogramOpen = false;
 
@@ -480,7 +486,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   /// The Presets tab's rows, while it is shown: each preset pasted onto the photograph.
   @override
   Map<String, Json> presetEdits(PhotoDocument doc) => {
-        if (filmOpen && presetsTab)
+        if (filmsShown && presetsTab)
           for (final preset in presets.visible)
             preset.id: ?presets.shownWith(preset, doc.edit),
       };
@@ -1145,6 +1151,8 @@ class EditorModel extends ChangeNotifier implements RenderHost {
       if (!panel.isTool) _lastTab = panel;
       panel = next;
       inspectorOpen = true;
+      // Another stage puts the films away. The compact layout's docks follow its rail.
+      if (!layout.compact && next != Panel.film) filmOpen = false;
     });
     // A tool changes what the shown picture is developed with.
     if (leaving.isTool || next.isTool) renderer?.schedule();
@@ -1162,7 +1170,25 @@ class EditorModel extends ChangeNotifier implements RenderHost {
 
   /// The stage a canvas tool goes back to.
   Panel get toolReturnsTo => _lastTab;
-  void toggleFilm() => _set(() => filmOpen = !filmOpen);
+
+  /// Whether the films and presets are on show. With no film loaded the Film & Lab stage has only
+  /// them to show; a scanned negative's film is chosen in its reading.
+  bool get filmsShown =>
+      !isNegative(edit) &&
+      (layout.compact
+          ? filmOpen
+          : inspectorOpen && panel == Panel.film && (filmOpen || edit['stock'] == null));
+
+  /// Whether a scanned negative's folders are on show beside it.
+  bool get foldersShown => !layout.compact && isNegative(edit) && foldersOpen;
+
+  void toggleFilm() {
+    _set(() => filmOpen = !filmOpen);
+    // The preset rows' pictures develop in the background.
+    if (filmOpen && presetsTab) renderer?.schedule();
+  }
+
+  void toggleFolders() => _set(() => foldersOpen = !foldersOpen);
   void toggleInspector() {
     _set(() => inspectorOpen = !inspectorOpen);
     // A tool shows its picture only while the inspector does.

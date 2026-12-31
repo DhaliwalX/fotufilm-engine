@@ -11,7 +11,6 @@ import 'package:fotufilm_flutter/model/library_model.dart';
 import 'package:fotufilm_flutter/model/negative_document.dart';
 import 'package:fotufilm_flutter/ui/kit/icons.dart';
 import 'package:fotufilm_flutter/ui/theme/theme.dart';
-import 'package:fotufilm_flutter/ui/workspace/library/library_dialogs.dart';
 import 'package:fotufilm_flutter/ui/workspace/library/library_folders.dart';
 
 class _ResetEngine implements EngineConnection {
@@ -63,6 +62,16 @@ class _ResetEngine implements EngineConnection {
   bool get picturesAreDisplayP3 => true;
   @override
   bool get opensPaths => true;
+}
+
+/// A library that notes which folders' edits it was asked to reset.
+class _Library extends PhotoLibrary {
+  _Library(super.editor);
+  final resets = <(String, String)>[];
+
+  @override
+  Future<void> resetDirectoryEdits(String folderId, {String path = ''}) async =>
+      resets.add((folderId, path));
 }
 
 LibraryPhoto _photo(LibraryFolder folder, String relPath) => LibraryPhoto(
@@ -213,7 +222,8 @@ void main() {
       ..status = 'ready';
     folder.photos = [_photo(folder, 'test-scan3/001.nef')];
 
-    final resets = <(String, String)>[];
+    final library = _Library(EditorModel(catalogue))..folders.add(folder);
+    final resets = library.resets;
 
     await tester.pumpWidget(
       Directionality(
@@ -227,19 +237,9 @@ void main() {
                   width: 260,
                   height: 400,
                   child: LibraryFolders(
-                    folders: [folder],
+                    library: library,
                     scope: (folderId: 'f1', path: ''),
-                    places: const [],
                     onSelect: (_) {},
-                    onAdd: ({required negative}) {},
-                    onRescan: (_) {},
-                    onRemove: (_) {},
-                    onMarkNegative: (_, _) {},
-                    onResetEdits: (f, p) => showResetDirectoryEditsDialog(
-                      context,
-                      name: p.isEmpty ? f.name : p.split('/').last,
-                      onConfirm: () => resets.add((f.id, p)),
-                    ),
                   ),
                 ),
               ),

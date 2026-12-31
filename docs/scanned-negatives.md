@@ -344,8 +344,8 @@ in one place (`WebNativeEdit.Negative.balance`, `.plain` and `.strayLight`):
   balance solutions (`HostDeveloper+Vogel.swift`) while bypassing multi-octave density denoising on
   non-noise interactive `draft` frames and snapping to full quality and resolution on release. The
   Darkroom inspector also charts a live RGB tone curve and output histogram (`toneCurve` /
-  `ToneCurveChart`) matching film simulation mode, while the left sidebar shows library directories
-  directly (`NegativeFoldersPanel`) and film selection lives in the **Negative** inspector section.
+  `ToneCurveChart`) matching film simulation mode, while the library's folders lie beside the
+  picture (`NegativeFoldersPanel`) and film selection lives in the **Negative** inspector section.
 - **Backlight anchoring & per-channel RGB flare.** Setting `borderAnchor` to `backlight` allows
   sampling unobstructed bare lamp light (an empty carrier or sprocket hole) when no clear film
   rebate is visible; the chosen stock's modelled base+mask transmittance under the active scan
@@ -477,7 +477,7 @@ scans: automatic levels, local contrast, clipping and prior inversion cannot be 
 same for a scan already open as a photograph, and goes back. The two decode differently, so the
 file is imported again in place; its crop, orientation and lens correction stay.
 
-The film chosen in the film library is the film the scan is read as; only negative films
+The film chosen under **Negative** is the film the scan is read as; only negative films
 are offered. A black-and-white scan starts on a black-and-white film. Any other starts on the
 film already chosen, else on Portra 400, with the films its clear base looks like suggested
 beside it. The scan is measured against its clear film base: estimated from the thinnest film of the scan, or

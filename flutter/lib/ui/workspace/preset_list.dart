@@ -10,9 +10,11 @@ import '../theme/theme.dart';
 import 'film_library.dart';
 
 class PresetList extends StatefulWidget {
-  const PresetList({super.key, required this.editor, required this.open});
+  const PresetList({super.key, required this.editor, required this.onApply});
   final EditorModel editor;
-  final bool open;
+
+  /// Applies the preset chosen.
+  final ValueChanged<VoidCallback> onApply;
 
   @override
   State<PresetList> createState() => _PresetListState();
@@ -31,7 +33,7 @@ class _PresetListState extends State<PresetList> {
   Widget build(BuildContext context) {
     final editor = widget.editor;
     final presets = editor.presets;
-    if (presets.list.isEmpty) return LibraryEmpty(widget.open ? 'No presets yet.' : '');
+    if (presets.list.isEmpty) return const LibraryEmpty('No presets yet.');
     final visible = presets.visible;
     if (visible.isEmpty) return const LibraryEmpty('No matching presets.');
     final doc = editor.active;
@@ -39,7 +41,7 @@ class _PresetListState extends State<PresetList> {
       controller: _scroll,
       child: ListView.builder(
         controller: _scroll,
-        padding: widget.open ? Metrics.stockListPadding : Metrics.stockListCollapsedPadding,
+        padding: Metrics.stockListPadding,
         itemCount: visible.length,
         itemBuilder: (context, index) {
           final preset = visible[index];
@@ -50,10 +52,9 @@ class _PresetListState extends State<PresetList> {
               kind: presets.kind(preset),
               thumbnail: doc?.presetThumbnails[preset.id],
               selected: presets.standing(preset),
-              compact: !widget.open,
               onPressed: doc == null || editor.exporting
                   ? null
-                  : () => presets.applyPreset(preset.id),
+                  : () => widget.onApply(() => presets.applyPreset(preset.id)),
             ),
           );
         },

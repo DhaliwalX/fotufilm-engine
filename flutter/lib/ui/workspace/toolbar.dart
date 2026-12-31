@@ -53,6 +53,13 @@ class EditorToolbar extends StatelessWidget {
             const SizedBox(width: 8),
             // A browser reads no folders, so it has no library.
             if (libraryFilesAvailable) _LibraryButton(editor: editor),
+            if (libraryFilesAvailable && isNegative(editor.edit) && !editor.library.open)
+              QuietButton(
+                icon: 'sidebar',
+                tooltip: editor.foldersOpen ? 'Hide Folders' : 'Show Folders',
+                expanded: editor.foldersOpen,
+                onPressed: editor.layout.toggleFilms,
+              ),
             ImportMenu(editor: editor, onImage: commands.actions.open),
           ]),
         ),

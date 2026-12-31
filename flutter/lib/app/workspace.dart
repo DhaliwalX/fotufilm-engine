@@ -1,7 +1,7 @@
-// The editor's window: the toolbar over the film library, the viewer and the inspector, with the
-// panels' resizers, dropped files, the commands and their menus, and the keyboard. A phone has its
-// own editor in their place (ui/phone/phone_editor.dart), under its gallery where it keeps one
-// (ui/phone/phone_gallery.dart).
+// The editor's window: the toolbar over the viewer and the inspector, with the library's folders
+// beside a scanned negative, the panels' resizers, dropped files, the commands and their menus,
+// and the keyboard. A phone has its own editor in their place (ui/phone/phone_editor.dart), under
+// its gallery where it keeps one (ui/phone/phone_gallery.dart).
 import 'dart:math' as math;
 
 import 'package:desktop_drop/desktop_drop.dart';
@@ -317,33 +317,33 @@ class _WorkspaceState extends State<Workspace> {
     return PhoneEditor(commands: commands, dropping: _dropping);
   }
 
-  /// The panels, the inspector giving way first and then the film library, so the picture keeps
-  /// its minimum width.
+  /// The panels, the inspector giving way first and then a negative's folders, so the picture
+  /// keeps its minimum width.
   Widget _panels(BuildContext context, BoxConstraints constraints) {
     final total = constraints.maxWidth;
     final layout = editor.layout;
     _layOut(constraints);
     if (total <= compactMaxWidth) return _compactPanels(context, constraints);
+    final beside = isNegative(editor.edit) && editor.foldersOpen;
     final preferred = layout.preferred;
-    var film = editor.filmOpen ? preferred.film : Metrics.filmCollapsed;
+    var folders = beside ? preferred.library : 0.0;
     var inspector = editor.inspectorOpen ? preferred.inspector : Metrics.railWidth;
-    final excess = film + inspector + Metrics.pictureMin - total;
+    final excess = folders + inspector + Metrics.pictureMin - total;
     if (excess > 0 && editor.inspectorOpen) {
       inspector = math.max(Metrics.inspectorMin, inspector - excess);
     }
-    final still = film + inspector + Metrics.pictureMin - total;
-    if (still > 0 && editor.filmOpen) film = math.max(Metrics.filmMin, film - still);
+    final still = folders + inspector + Metrics.pictureMin - total;
+    if (still > 0 && beside) folders = math.max(Metrics.foldersMin, folders - still);
     // The resizers straddle the panels' edges, over the panels.
     const hit = Metrics.resizerHit;
     return Stack(children: [
       Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        SizedBox(
-          width: film,
-          child: isNegative(editor.edit)
-              ? NegativeFoldersPanel(editor: editor)
-              : FilmLibrary(editor: editor),
+        if (beside) SizedBox(width: folders, child: NegativeFoldersPanel(editor: editor)),
+        Expanded(
+          // The picture's own state stays as the folders come and go.
+          key: const ValueKey('viewer'),
+          child: EditorViewer(editor: editor, onOpen: _open, dropping: _dropping),
         ),
-        Expanded(child: EditorViewer(editor: editor, onOpen: _open, dropping: _dropping)),
         SizedBox(
           width: inspector,
           child: editor.inspectorOpen
@@ -351,21 +351,23 @@ class _WorkspaceState extends State<Workspace> {
               : InspectorRail(editor: editor),
         ),
       ]),
-      if (editor.filmOpen)
+      if (beside)
         Positioned(
-          left: film - hit / 2,
+          key: const ValueKey('folders edge'),
+          left: folders - hit / 2,
           top: 0,
           bottom: 0,
           width: hit,
           child: _Resizer(
-            label: 'Resize film list',
-            onDrag: (dx) => layout.setWidth(PanelSide.film, layout.widths.film + dx),
+            label: 'Resize folders',
+            onDrag: (dx) => layout.setWidth(PanelSide.library, layout.widths.library + dx),
             onEnd: layout.keepWidths,
-            onReset: () => layout.setWidth(PanelSide.film, Metrics.filmWidth, keep: true),
+            onReset: () => layout.setWidth(PanelSide.library, Metrics.foldersWidth, keep: true),
           ),
         ),
       if (editor.inspectorOpen)
         Positioned(
+          key: const ValueKey('inspector edge'),
           right: inspector - hit / 2,
           top: 0,
           bottom: 0,
@@ -459,11 +461,11 @@ class _WorkspaceState extends State<Workspace> {
                         : layout.dragDock(dock - dy, tallest),
                     onEnd: (velocity) {
                       if (!strip) return layout.releaseDock(velocity, before: dock);
-                      if (_stripPull > 40 || velocity > 700) layout.dismiss(PanelSide.film);
+                      if (_stripPull > 40 || velocity > 700) layout.dismiss(PanelSide.library);
                       _stripPull = 0;
                     },
                     onTap: () => layout.dismiss(
-                        editor.filmOpen ? PanelSide.film : PanelSide.inspector),
+                        editor.filmOpen ? PanelSide.library : PanelSide.inspector),
                   ),
                   Expanded(child: docked),
                 ]),
