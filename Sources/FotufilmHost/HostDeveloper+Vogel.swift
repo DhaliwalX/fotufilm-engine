@@ -2696,6 +2696,8 @@ final class VogelDeveloper: HostDeveloper {
             return try requirePrint("exr-5386", ctx: ctx)
         case .agfaCP30:
             return try requirePrint("agfa-cp30", ctx: ctx)
+        case .kodak2302:
+            return try requirePrint("kodak-2302", ctx: ctx)
         case .ektacolorEdge:
             if stock.isMonochrome {
                 return try requireVCPaper("vc_bw_multigrade", ctx: ctx)

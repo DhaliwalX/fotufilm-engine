@@ -171,6 +171,21 @@ Spectrum81 resolveTransmissionPrinterLamp(const FilmMaterial& source_mat,
         return lamp;
     }
 
+    const std::array<double, 3> beamGain = {
+        std::pow(10.0, static_cast<double>(cfg.printer_lights_rgb[0] - 25.0f) * 0.025),
+        std::pow(10.0, static_cast<double>(cfg.printer_lights_rgb[1] - 25.0f) * 0.025),
+        std::pow(10.0, static_cast<double>(cfg.printer_lights_rgb[2] - 25.0f) * 0.025)
+    };
+    if (!print_stock.has_lad_aim && !print_stock.is_intermediate) {
+        // A silver print states no LAD aim to balance the beams to: its one record is exposed at
+        // equal settings, and the timing offset puts the negative's mid-grey at logH = 0.
+        if (out_reference_timing_offset) {
+            *out_reference_timing_offset = computeSourceToPrintTimingOffset(
+                source_mat, print_stock, fixedReleasePrinterLamp({1.0, 1.0, 1.0}), cfg.callier_blend);
+        }
+        return fixedReleasePrinterLamp(beamGain);
+    }
+
     Spectrum81 mgTrans{};
     const int kMax = (source_mat.layout == DensityLayout::MonoSilver) ? 1 : 3;
     for (size_t w = 0; w < kSpectralBands; ++w) {
@@ -226,11 +241,6 @@ Spectrum81 resolveTransmissionPrinterLamp(const FilmMaterial& source_mat,
             }
         }
     }
-    const std::array<double, 3> beamGain = {
-        std::pow(10.0, static_cast<double>(cfg.printer_lights_rgb[0] - 25.0f) * 0.025),
-        std::pow(10.0, static_cast<double>(cfg.printer_lights_rgb[1] - 25.0f) * 0.025),
-        std::pow(10.0, static_cast<double>(cfg.printer_lights_rgb[2] - 25.0f) * 0.025)
-    };
     double untimedPeak = 1.0;
     auto lamp = solveAdditiveReleasePrinterLamp(mgTrans, print_stock.spectral_sensitivities,
                                                 targetRelE, beamGain, &untimedPeak);

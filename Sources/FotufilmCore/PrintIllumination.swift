@@ -4,6 +4,8 @@ extension SpectralRuntime {
     /// The timed spectrum and energy-axis reference used by both the renderer and analytic
     /// mirrors. For release film only one common exposure scale is removed. If a non-negative
     /// head cannot reach an aim, its residual must survive, not be divided away per record.
+    /// Silver print film states no aim to solve for: its one record is exposed by the beams at
+    /// equal settings, and its energy axis is referenced to what they give.
     /// `lights` re-times a release print from its aim setup: the beams move and the reference
     /// stays where the aim setup put it, so the print shifts by the points the lights moved.
     static func printingIllumination(stock: FilmStock, paper: PrintPaper,
@@ -21,6 +23,21 @@ extension SpectralRuntime {
             return (lamp, paperExposure(density: density, dyes: dyes, lamp: lamp,
                 paperSensitivity: paper.sensitivity(bands: receiverBands),
                 neutralDensity: neutralDensity, densityOffset: offset))
+        }
+        guard paper.printProcess?.isTimedToLAD == true else {
+            func lamp(_ gain: SIMD3<Float>) -> [Float] {
+                (0..<SpectralGrid.count).map { i in
+                    (0..<3).reduce(Float(0)) {
+                        $0 + SpectralGrid.releasePrinterBeams[$1][i] * gain[$1]
+                    }
+                }
+            }
+            let balanced = lamp(.one)
+            let gain = PrinterLights.resolved(lights, stock: stock, paper: paper)?.beamGain
+            return (gain.map(lamp) ?? balanced,
+                    paperExposure(density: density, dyes: dyes, lamp: balanced,
+                                  paperSensitivity: paper.sensitivity,
+                                  neutralDensity: neutralDensity, densityOffset: offset))
         }
         let aim = paper.printingAim(for: stock)
         let raw = releasePrinterLamp(density: density, dyes: dyes,
