@@ -53,6 +53,20 @@ final class HostCaptureSummaryTests: XCTestCase {
         XCTAssertNil(try CoreImageDecoder().decode(url).descriptor["capture"])
     }
 
+    func testTheSpeedIsReadWhereTheRatingDoesNotSayIt() {
+        func iso(_ exif: [CFString: Any]) -> Double? {
+            HostCaptureSummary([kCGImagePropertyExifDictionary as String:
+                Dictionary(uniqueKeysWithValues: exif.map { ($0.key as String, $0.value) })]).iso
+        }
+        XCTAssertEqual(iso([kCGImagePropertyExifISOSpeedRatings: [200],
+                            kCGImagePropertyExifRecommendedExposureIndex: 100]), 200)
+        XCTAssertEqual(iso([kCGImagePropertyExifRecommendedExposureIndex: 100]), 100)
+        XCTAssertEqual(iso([kCGImagePropertyExifISOSpeed: 800]), 800)
+        XCTAssertEqual(iso([kCGImagePropertyExifISOSpeedRatings: [65535],
+                            kCGImagePropertyExifRecommendedExposureIndex: 102_400]), 102_400)
+        XCTAssertNil(iso([:]))
+    }
+
     /// What the library says of a photo that is not open, read by ImageIO and from Exif itself.
     func testTheLibraryReadsWhatAFileSays() throws {
         var properties = taken

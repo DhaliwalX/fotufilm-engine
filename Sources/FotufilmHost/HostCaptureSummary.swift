@@ -44,7 +44,12 @@ extension HostCaptureSummary {
         focalLength35 = number(kCGImagePropertyExifFocalLenIn35mmFilm)
         fNumber = number(kCGImagePropertyExifFNumber)
         exposureTime = number(kCGImagePropertyExifExposureTime)
-        iso = (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first?.doubleValue
+        // The rating is 65535 where the speed is above what it can state, and ImageIO reads none of
+        // a CR3's; the speed is then in the records Exif 2.3 added.
+        let rating = (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first
+        iso = rating.map(\.doubleValue).flatMap { $0 < 65535 ? $0 : nil }
+            ?? number(kCGImagePropertyExifRecommendedExposureIndex)
+            ?? number(kCGImagePropertyExifISOSpeed)
     }
 }
 #endif

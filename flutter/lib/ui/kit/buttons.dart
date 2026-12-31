@@ -97,7 +97,11 @@ class QuietButton extends StatefulWidget {
     this.busy = false,
     this.color,
     this.fill,
+    this.radius,
   });
+
+  /// Its corners', where it lies in something rounder than a bar.
+  final double? radius;
 
   final String? icon, label, tooltip;
   final VoidCallback? onPressed;
@@ -148,7 +152,8 @@ class _QuietButtonState extends State<QuietButton> with PointerTint {
         : fill == null || tint == null
             ? tint ?? fill
             : Color.alphaBlend(tint, fill);
-    final radius = fill == null ? Metrics.radius : widget.size * Metrics.squircle;
+    final radius =
+        widget.radius ?? (fill == null ? Metrics.radius : widget.size * Metrics.squircle);
     return HoverTip(
       message: widget.tooltip,
       child: tinted(

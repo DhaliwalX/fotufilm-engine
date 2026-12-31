@@ -4,7 +4,7 @@
 import 'package:flutter/foundation.dart' show immutable;
 
 import 'catalogue.dart';
-import 'photo_captures.dart' show CaptureChoice, CaptureFacet;
+import 'photo_captures.dart' show CaptureChoice, CaptureFacet, notRecorded;
 
 /// Camera RAW extensions (media-types.js `RAW_EXTENSIONS`).
 const rawExtensions = [
@@ -156,6 +156,26 @@ class LibraryFilters {
           editedOnly: editedOnly ?? this.editedOnly,
           rawOnly: rawOnly ?? this.rawOnly,
           captures: captures ?? this.captures);
+
+  /// Each of the menu's filters: its name, short, or null while it is off, and these without it.
+  Map<String, (String?, LibraryFilters)> get each => {
+        'rating': (
+          minRating == 0 ? null : '${'★' * minRating}${minRating < 5 ? '+' : ''}',
+          but(minRating: 0),
+        ),
+        'edited': (editedOnly ? 'Edited' : null, but(editedOnly: false)),
+        'raw': (rawOnly ? 'RAW' : null, but(rawOnly: false)),
+        for (final facet in CaptureFacet.values)
+          facet.name: (
+            switch (captures[facet]?.toList()) {
+              null => null,
+              [final value] when value != notRecorded => value,
+              [final value] => '${facet.label}: $value',
+              final values => '${facet.label}: ${values.length}',
+            },
+            without(facet),
+          ),
+      };
 
   /// With nothing chosen of `facet`.
   LibraryFilters without(CaptureFacet facet) => but(captures: {

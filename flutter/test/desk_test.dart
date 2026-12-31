@@ -13,6 +13,7 @@ import 'package:fotufilm_flutter/model/edit.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/host_thumbnails.dart';
 import 'package:fotufilm_flutter/model/library_model.dart';
+import 'package:fotufilm_flutter/model/photo_captures.dart';
 import 'package:fotufilm_flutter/model/photo_info.dart';
 import 'package:fotufilm_flutter/model/photo_shapes.dart';
 import 'package:fotufilm_flutter/ui/kit/buttons.dart';
@@ -401,6 +402,9 @@ void main() {
       await tester.tap(find.text('RAW only'));
       await tester.pumpAndSettle();
       expect([for (final p in layout(tester).photos) p.name], ['5.nef']);
+      // The bar names what is on.
+      final named = find.descendant(of: find.byType(LibraryBar), matching: find.text('RAW'));
+      expect(named, findsOneWidget);
       // The cameras are counted among the photos the other filters leave.
       await tester.tap(find.text('Camera'));
       await tester.pumpAndSettle();
@@ -421,6 +425,59 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('RAW only'), findsNothing);
       expect(layout(tester).photos, hasLength(41));
+      expect(named, findsNothing);
+    });
+
+    testWidgets('the bar names the filters that are on, and a press takes one off', (tester) async {
+      var filters = const LibraryFilters(minRating: 3, editedOnly: true, rawOnly: true, captures: {
+        CaptureFacet.camera: {'NIKON Z5_2', 'Sony ILCE-7M3'},
+        CaptureFacet.iso: {'ISO 101–400'},
+      });
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      Future<void> show(double width) async {
+        tester.view.physicalSize = Size(width, 200);
+        await tester.pumpWidget(MaterialApp(
+          home: PaletteScope(
+            palette: Palette.light,
+            child: Material(
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: StatefulBuilder(
+                  builder: (context, setState) => LibraryBar(
+                    sidebar: true, onSidebar: () {}, sort: 'name', onSort: (_) {}, //
+                    size: DeskSize.medium, photos: (_) => const [], onStep: ({required larger}) {},
+                    filters: filters, onFilters: (f) => setState(() => filters = f),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      }
+
+      await show(1200);
+      for (final text in ['★★★+', 'Edited', 'RAW', '+2']) {
+        expect(find.text(text), findsOneWidget);
+      }
+      await show(460);
+      expect(find.text('+4'), findsOneWidget);
+      await show(1200);
+      await tester.tap(find.text('Edited'));
+      await tester.pumpAndSettle();
+      expect((filters.editedOnly, filters.rawOnly, filters.minRating), (false, true, 3));
+      expect(find.text('Camera: 2'), findsOneWidget);
+      expect(find.text('+1'), findsOneWidget);
+      await tester.tap(find.text('Camera: 2'));
+      await tester.pumpAndSettle();
+      expect(find.text('ISO 101–400'), findsOneWidget);
+      for (final text in ['RAW', '★★★+', 'ISO 101–400']) {
+        await tester.tap(find.text(text));
+        await tester.pumpAndSettle();
+      }
+      expect(filters.chosen, isFalse);
     });
 
     testWidgets('a folder open in the sidebar can be folded, and stays so', (tester) async {

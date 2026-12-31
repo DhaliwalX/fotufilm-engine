@@ -73,7 +73,7 @@ class PhotoCaptures extends ChangeNotifier {
 
   /// What a photo's file says of itself; null where it could not be read.
   final Future<PhotoInfo?> Function(LibraryPhoto photo) _read;
-  static const _key = 'library.captures', _together = 4;
+  static const _key = 'library.taken', _together = 4;
 
   /// By photoKey: the size and date of the file that was read, and what it said.
   late final Map<String, (int, int, CaptureValues)> _known = _kept();

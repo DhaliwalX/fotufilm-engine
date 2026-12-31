@@ -1,6 +1,8 @@
 // The controls that lie on the library's desk: the bar along its top, which shows and hides the
 // folders at its side, and searches, sorts, filters and zooms; and the bar at its foot while photos
 // are picked, for what is done to them.
+import 'dart:math' show max;
+
 import 'package:flutter/widgets.dart';
 
 import '../../../model/desk.dart';
@@ -74,85 +76,179 @@ class _LibraryBarState extends State<LibraryBar> {
         width: 250,
       );
 
+  static const _tall = 28.0;
+
+  /// The names of the filters that are on, each of which takes its filter off, and how many more
+  /// there are than the bar's `width` has room for.
+  List<Widget> _named(BuildContext context, double width) {
+    final filters = widget.filters.each;
+    final room = width < 620 ? 1 : (width < 900 ? 2 : 3);
+    final on = [for (final e in filters.entries) if (e.value.$1 != null) e.key];
+    final more = on.length - room;
+    return [
+      for (final MapEntry(key: id, value: (name, without)) in filters.entries)
+        SpringSlot(
+          key: ValueKey(id),
+          child: name == null || on.indexOf(id) >= room
+              ? null
+              : _FilterName(name, onRemove: () => widget.onFilters(without)),
+        ),
+      SpringSlot(
+        child: more <= 0
+            ? null
+            : Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Text('+$more',
+                    style: editorText(context, color: DeskColors.of(context).faint)),
+              ),
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = DeskColors.of(context);
     final f = widget.filters, step = widget.onStep;
-    const tall = 28.0;
     Widget group(List<Widget> children) => Container(
-          height: tall,
+          height: _tall,
           padding: const EdgeInsets.symmetric(horizontal: 2),
           decoration:
-              BoxDecoration(color: colors.bar, borderRadius: BorderRadius.circular(tall / 2)),
+              BoxDecoration(color: colors.bar, borderRadius: BorderRadius.circular(_tall / 2)),
           child: Row(mainAxisSize: MainAxisSize.min, children: children),
         );
+    const round = Metrics.control / 2;
     return Container(
       height: 48,
       color: colors.surface,
       padding: const EdgeInsets.symmetric(horizontal: 14),
-      child: Row(children: [
-        group([
-          QuietButton(
-              icon: 'sidebar',
-              tooltip: widget.sidebar ? 'Hide Folders' : 'Show Folders',
-              expanded: widget.sidebar,
-              onPressed: widget.onSidebar),
-        ]),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-          // The search gives way first in a narrow window.
-          Flexible(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 176),
-              child: Container(
-                height: tall,
-                decoration:
-                    BoxDecoration(color: colors.bar, borderRadius: BorderRadius.circular(tall / 2)),
-                alignment: Alignment.center,
-                child: SearchField(
-                  controller: _search,
-                  onChanged: (search) => widget.onFilters(f.but(search: search)),
+      child: LayoutBuilder(
+        builder: (context, constraints) => Row(children: [
+          group([
+            QuietButton(
+                icon: 'sidebar',
+                radius: round,
+                tooltip: widget.sidebar ? 'Hide Folders' : 'Show Folders',
+                expanded: widget.sidebar,
+                onPressed: widget.onSidebar),
+          ]),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+              // The search gives way first in a narrow window.
+              Flexible(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 176),
+                  child: Container(
+                    height: _tall,
+                    decoration: BoxDecoration(
+                        color: colors.bar, borderRadius: BorderRadius.circular(_tall / 2)),
+                    alignment: Alignment.center,
+                    child: SearchField(
+                      controller: _search,
+                      onChanged: (search) => widget.onFilters(f.but(search: search)),
+                    ),
+                  ),
                 ),
               ),
-            ),
-          ),
-          SpringSlot(
-            child: step == null
-                ? null
-                : Padding(
-                    padding: const EdgeInsets.only(left: 8),
-                    child: group([
-                      QuietButton(
-                          icon: 'minus',
-                          tooltip: 'Smaller prints',
-                          onPressed: widget.size.stepped(larger: false) == null
-                              ? null
-                              : () => step(larger: false)),
-                      QuietButton(
-                          icon: 'plus',
-                          tooltip: 'Larger prints',
-                          onPressed: widget.size.stepped(larger: true) == null
-                              ? null
-                              : () => step(larger: true)),
-                    ]),
-                  ),
-          ),
-          const SizedBox(width: 8),
-          group([
-            Builder(
-              builder: (anchor) => QuietButton(
-                icon: 'filter',
-                tooltip: 'Sort and filter',
-                opensMenu: true,
-                selected: f.chosen,
-                onPressed: () => _openFilters(anchor),
+              SpringSlot(
+                child: step == null
+                    ? null
+                    : Padding(
+                        padding: const EdgeInsets.only(left: 8),
+                        child: group([
+                          QuietButton(
+                              icon: 'minus',
+                              radius: round,
+                              tooltip: 'Smaller prints',
+                              onPressed: widget.size.stepped(larger: false) == null
+                                  ? null
+                                  : () => step(larger: false)),
+                          QuietButton(
+                              icon: 'plus',
+                              radius: round,
+                              tooltip: 'Larger prints',
+                              onPressed: widget.size.stepped(larger: true) == null
+                                  ? null
+                                  : () => step(larger: true)),
+                        ]),
+                      ),
               ),
+              const SizedBox(width: 8),
+              // What the other controls leave, which the names pass while the bar is made narrower.
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: max(0, constraints.maxWidth - 112)),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: group([
+                    ..._named(context, constraints.maxWidth),
+                    Builder(
+                      builder: (anchor) => QuietButton(
+                        icon: 'filter',
+                        radius: round,
+                        tooltip: 'Sort and filter',
+                        opensMenu: true,
+                        selected: f.chosen,
+                        onPressed: () => _openFilters(anchor),
+                      ),
+                    ),
+                  ]),
+                ),
+              ),
+            ]),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// A filter that is on, by name; pressed, it is taken off.
+class _FilterName extends StatefulWidget {
+  const _FilterName(this.name, {required this.onRemove});
+  final String name;
+  final VoidCallback onRemove;
+
+  @override
+  State<_FilterName> createState() => _FilterNameState();
+}
+
+class _FilterNameState extends State<_FilterName> with PointerTint {
+  @override
+  Widget build(BuildContext context) {
+    final ink = DeskColors.of(context).ink;
+    return Padding(
+      padding: const EdgeInsets.only(right: 3),
+      child: HoverTip(
+        message: 'Remove ${widget.name}',
+        child: tinted(
+          onTap: widget.onRemove,
+          label: 'Remove ${widget.name}',
+          radius: Metrics.control / 2,
+          child: SpringColor(
+            color: ink.withValues(alpha: pressed ? .2 : (hovered ? .14 : .08)),
+            builder: (context, fill, child) => Container(
+              height: Metrics.control,
+              padding: const EdgeInsets.only(left: 10, right: 7),
+              decoration: BoxDecoration(
+                  color: fill, borderRadius: BorderRadius.circular(Metrics.control / 2)),
+              child: child,
             ),
-          ]),
-          ]),
+            child: Row(mainAxisSize: MainAxisSize.min, spacing: 4, children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 140),
+                child: SpringSize(
+                  alignment: Alignment.centerLeft,
+                  child: Text(widget.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: editorText(context, color: ink)),
+                ),
+              ),
+              AppIcon('close', size: 11, color: ink.withValues(alpha: .6)),
+            ]),
+          ),
         ),
-      ]),
+      ),
     );
   }
 }
