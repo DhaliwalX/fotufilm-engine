@@ -1899,9 +1899,21 @@ struct PhotoSource: @unchecked Sendable {
 
     /// What the app's own decoder (`RawDecode.developer`) made of this RAW, kept across copies: the
     /// last picture for previews, and the last for finished prints.
-    private let developed = Developed()
+    private var developed = Developed()
+
+    #if DEBUG || FOTUFILM_LOCAL_BUILD
+    /// The same photograph with `developer` as the app's own decoder, a ProRAW included, or with
+    /// none, so that Core Image opens it. For comparing decoders, in builds that stay on one's own device.
+    func opened(by developer: RawDecode.Developer?) -> PhotoSource {
+        var source = self
+        source.developed = Developed(only: .some(developer))
+        return source
+    }
+    #endif
 
     private final class Developed: @unchecked Sendable {
+        /// The decoder to use whatever the app's own is; the inner nil is for none.
+        private let only: RawDecode.Developer??
         private let lock = NSLock()
         private var developments: [(correctsLens: Bool?, value: RawDecode.Development?)] = []
         private var pictures: [(development: RawDecode.Development, made: RawDecode.Picture?)] = []
@@ -1910,6 +1922,8 @@ struct PhotoSource: @unchecked Sendable {
         private var developedProRAW = true
         private let noteLock = NSLock()
         private var ownDecoderWasUsed: Bool?
+
+        init(only: RawDecode.Developer?? = nil) { self.only = only }
 
         var cameraMatrix: [Float]? { lock.withLock { matrix } }
 
@@ -1930,7 +1944,7 @@ struct PhotoSource: @unchecked Sendable {
                    rebuildsHighlights: Bool?, developsProRAW: Bool?,
                    noiseRemoval: Float, isBrightened: Bool,
                    isFinal: Bool) -> RawDecode.Picture? {
-            guard let developer = RawDecode.developer else { return nil }
+            guard let developer = only ?? RawDecode.developer else { return nil }
             lock.lock()
             defer { lock.unlock() }
             let known: RawDecode.Development?
@@ -1941,7 +1955,7 @@ struct PhotoSource: @unchecked Sendable {
                                               recipe: .init(correctsLens: correctsLens))
                 developments.append((correctsLens, known))
             }
-            developedProRAW = developsProRAW ?? developedProRAW
+            developedProRAW = only != nil || developsProRAW ?? developedProRAW
             guard var wanted = known, developedProRAW || !wanted.isProcessed else { return nil }
             wanted.isFinal = isFinal
             rebuiltHighlights = rebuildsHighlights ?? rebuiltHighlights
