@@ -11982,6 +11982,22 @@
       "sources": [
         "https://www.kodak.com/content/products-brochures/Film/post-production-35mm-keykode-diagram.pdf"
       ]
+    },
+    {
+      "formatID": "16mm",
+      "marks": [
+        {
+          "heightMM": 0.8,
+          "text": "KM",
+          "widthMM": 1.35,
+          "xMM": 1.3,
+          "yMM": 14.2
+        }
+      ],
+      "sources": [
+        "https://evertz.com/resources/FilmID.pdf",
+        "https://www.kodak.com/content/products-brochures/Film/post-production-16mm-keykode-diagram.pdf"
+      ]
     }
   ],
   "emulsionDiffusionMM": [

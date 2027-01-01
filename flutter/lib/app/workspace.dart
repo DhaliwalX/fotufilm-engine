@@ -1,7 +1,7 @@
-// The editor's window: the toolbar over the film library, the viewer and the inspector, with the
-// panels' resizers, dropped files, the commands and their menus, and the keyboard. A phone has its
-// own editor in their place (ui/phone/phone_editor.dart), under its gallery where it keeps one
-// (ui/phone/phone_gallery.dart).
+// The editor's window: the toolbar over the viewer and the inspector, with the library's folders
+// beside a scanned negative, the panels' resizers, dropped files, the commands and their menus,
+// and the keyboard. A phone has its own editor in their place (ui/phone/phone_editor.dart), under
+// its gallery where it keeps one (ui/phone/phone_gallery.dart).
 import 'dart:math' as math;
 
 import 'package:desktop_drop/desktop_drop.dart';
@@ -14,6 +14,7 @@ import '../model/editor.dart';
 import '../model/file_paths.dart';
 import '../model/file_types.dart';
 import '../model/film_packs.dart';
+import '../model/library_model.dart' show imageExtensions, libraryMediaKind, rawExtensions;
 import '../model/negative_document.dart' show isNegative;
 import '../model/panel_layout.dart';
 import '../ui/inspector/inspector.dart';
@@ -29,6 +30,7 @@ import '../ui/workspace/editing_dialogs.dart';
 import '../ui/workspace/export_dialog.dart';
 import '../ui/workspace/film_library.dart';
 import '../ui/workspace/library/library_handoff.dart';
+import '../ui/workspace/library/library_settings.dart';
 import '../ui/workspace/library/negative_folders_panel.dart';
 import '../ui/workspace/library/photo_library_view.dart';
 import '../ui/workspace/panel_layout.dart';
@@ -41,11 +43,6 @@ import 'commands.dart';
 import 'editor_shortcuts.dart';
 import 'host_window.dart';
 import 'native_menu.dart';
-
-const imageExtensions = [
-  'jpg', 'jpeg', 'png', 'tif', 'tiff', 'heic', 'heif', 'avif', 'exr', 'webp', //
-  'dng', 'cr2', 'cr3', 'nef', 'nrw', 'arw', 'raf', 'orf', 'rw2', 'pef', 'srw', '3fr', 'iiq',
-];
 
 class Workspace extends StatefulWidget {
   const Workspace({super.key, required this.editor, this.phone = false});
@@ -70,7 +67,10 @@ class _WorkspaceState extends State<Workspace> {
     CommandActions(
       open: _open,
       export: _export,
-      copySettings: () => showCopySettingsDialog(context, editor),
+      copySettings: () => editor.library.open
+          ? copyLibrarySettings(context, editor, editor.library.picked.value.single)
+          : showCopySettingsDialog(context, editor),
+      pasteInLibrary: () => pasteLibrarySettings(context, editor, editor.library.picked.value),
       savePreset: () => showSavePresetDialog(context, editor),
       managePresets: () => showPresetsDialog(context, editor),
       importLooks: () => importLooks(context, editor),
@@ -91,7 +91,10 @@ class _WorkspaceState extends State<Workspace> {
     openOverlays.addListener(_changed);
     // The window put behind ends the comparison and a slider's drag, and what was edited is kept
     // in the gallery.
-    _lifecycle = AppLifecycleListener(onInactive: () {
+    // Files may have come or gone while another app was in front.
+    _lifecycle = AppLifecycleListener(onResume: () {
+      if (editor.library.open) editor.library.refresh();
+    }, onInactive: () {
       editor.setComparing(false);
       editor.endEdit();
       editor.gallery.keep();
@@ -114,7 +117,8 @@ class _WorkspaceState extends State<Workspace> {
         };
     if (!lost()) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && lost()) _focus.requestFocus();
+      // A menu opened meanwhile, by a right-click out of a text field, is about to take them.
+      if (mounted && lost() && openOverlays.value == 0) _focus.requestFocus();
     });
   }
 
@@ -165,7 +169,7 @@ class _WorkspaceState extends State<Workspace> {
     if (!editor.ready) return;
     // A phone's gallery opens one photograph at a time: its editor has no strip of the others.
     final files = await chooseFiles([
-      fileType('Images', imageExtensions),
+      fileType('Images', const [...imageExtensions, ...rawExtensions]),
       fileType('Videos', videoExtensions),
     ], android: const ['image/*'], photos: true, single: editor.gallery.available);
     if (!kIsWeb && files.isNotEmpty) HostWindow.noteRecent([for (final f in files) f.path]);
@@ -181,10 +185,16 @@ class _WorkspaceState extends State<Workspace> {
     if (editor.active != null) showExportDialog(context, editor);
   }
 
+  /// The movie viewer, while it has the keys.
+  BuildContext? _viewerKeys() {
+    final at = FocusManager.instance.primaryFocus?.context;
+    return at?.findAncestorWidgetOfExactType<VideoKeys>() == null ? null : at;
+  }
+
   /// A click outside the viewer gives the keys back to the editor.
   void _pointerDown(PointerDownEvent event) {
-    final viewer = FocusManager.instance.primaryFocus?.context;
-    if (viewer == null || viewer.findAncestorWidgetOfExactType<VideoKeys>() == null) return;
+    final viewer = _viewerKeys();
+    if (viewer == null) return;
     final box = viewer.findRenderObject();
     if (box is! RenderBox || !box.attached) return;
     if (!(box.localToGlobal(Offset.zero) & box.size).contains(event.position)) {
@@ -199,11 +209,11 @@ class _WorkspaceState extends State<Workspace> {
     if (packs.isNotEmpty) editor.filmPacks.importPaths(packs);
     final photos = [
       for (final f in detail.files)
-        if (imageExtensions.contains(f.name.split('.').last.toLowerCase()) || isVideoName(f.name)) f,
+        if (libraryMediaKind(f.name) != null) f,
     ];
     // Dropped photographs join Open Recent too.
     if (!kIsWeb && photos.isNotEmpty) HostWindow.noteRecent([for (final f in photos) editorPath(f.path)]);
-    editor.openFiles([for (final f in photos) _photo(f)]);
+    editor.strip.open([for (final f in photos) _photo(f)]);
   }
 
   /// Whether a phone's Back has something to close before it leaves the app: a menu or a
@@ -242,7 +252,8 @@ class _WorkspaceState extends State<Workspace> {
       child: Focus(
         focusNode: _focus,
         autofocus: true,
-        onKeyEvent: (node, event) => _shortcuts.handle(event),
+        onKeyEvent: (node, event) => _shortcuts.handle(event,
+            onControl: !node.hasPrimaryFocus && _viewerKeys() == null),
         child: Listener(
           onPointerDown: _pointerDown,
           child: DropTarget(
@@ -317,55 +328,76 @@ class _WorkspaceState extends State<Workspace> {
     return PhoneEditor(commands: commands, dropping: _dropping);
   }
 
-  /// The panels, the inspector giving way first and then the film library, so the picture keeps
-  /// its minimum width.
+  /// The panels, the inspector giving way first and then the sidebar, so the picture
+  /// keeps its minimum width.
   Widget _panels(BuildContext context, BoxConstraints constraints) {
     final total = constraints.maxWidth;
     final layout = editor.layout;
     _layOut(constraints);
     if (total <= compactMaxWidth) return _compactPanels(context, constraints);
+    final shown = editor.inspectorShown;
+    final beside = editor.sidebarShown, negative = isNegative(editor.edit);
     final preferred = layout.preferred;
-    var film = editor.filmOpen ? preferred.film : Metrics.filmCollapsed;
-    var inspector = editor.inspectorOpen ? preferred.inspector : Metrics.railWidth;
-    final excess = film + inspector + Metrics.pictureMin - total;
-    if (excess > 0 && editor.inspectorOpen) {
-      inspector = math.max(Metrics.inspectorMin, inspector - excess);
-    }
-    final still = film + inspector + Metrics.pictureMin - total;
-    if (still > 0 && editor.filmOpen) film = math.max(Metrics.filmMin, film - still);
+    var folders = preferred.library, inspector = preferred.inspector;
+    final room = total - Metrics.pictureMin - (beside ? folders : 0);
+    if (inspector > room) inspector = math.max(Metrics.inspectorMin, room);
+    final left = total - Metrics.pictureMin - (shown ? inspector : Metrics.railWidth);
+    if (folders > left) folders = math.max(Metrics.foldersMin, left);
     // The resizers straddle the panels' edges, over the panels.
     const hit = Metrics.resizerHit;
     return Stack(children: [
       Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        SizedBox(
-          width: film,
-          child: isNegative(editor.edit)
-              ? NegativeFoldersPanel(editor: editor)
-              : FilmLibrary(editor: editor),
+        SpringPresence(
+          arriving: Springs.smooth,
+          builder: (context, shown, child) => SpringEdge(
+              shown: shown, side: AxisDirection.left, child: SizedBox(width: folders, child: child)),
+          child: !beside
+              ? null
+              : negative
+                  ? NegativeFoldersPanel(editor: editor)
+                  : FilmLibrary(editor: editor),
         ),
-        Expanded(child: EditorViewer(editor: editor, onOpen: _open, dropping: _dropping)),
-        SizedBox(
-          width: inspector,
-          child: editor.inspectorOpen
-              ? EditorInspector(editor: editor)
-              : InspectorRail(editor: editor),
+        Expanded(
+          // The picture's own state stays as the folders come and go.
+          key: const ValueKey('viewer'),
+          child: EditorViewer(editor: editor, onOpen: _open, dropping: _dropping),
+        ),
+        SpringBuilder(
+          // Put away with every panel, its rail goes too: no width is left (_InspectorSide).
+          value: shown
+              ? 1
+              : editor.panelsHidden
+                  ? -Metrics.railWidth / (inspector - Metrics.railWidth)
+                  : 0,
+          builder: (context, shown, child) => _InspectorSide(
+              shown: shown, width: inspector,
+              rail: ExcludeFocus(
+                  excluding: editor.panelsHidden, child: InspectorRail(editor: editor)),
+              child: child!),
+          child: IgnorePointer(
+            ignoring: !shown,
+            child: ExcludeFocus(
+                excluding: !shown, child: EditorInspector(editor: editor)),
+          ),
         ),
       ]),
-      if (editor.filmOpen)
+      if (beside)
         Positioned(
-          left: film - hit / 2,
+          key: const ValueKey('folders edge'),
+          left: folders - hit / 2,
           top: 0,
           bottom: 0,
           width: hit,
           child: _Resizer(
-            label: 'Resize film list',
-            onDrag: (dx) => layout.setWidth(PanelSide.film, layout.widths.film + dx),
+            label: negative ? 'Resize folders' : 'Resize films',
+            onDrag: (dx) => layout.setWidth(PanelSide.library, layout.widths.library + dx),
             onEnd: layout.keepWidths,
-            onReset: () => layout.setWidth(PanelSide.film, Metrics.filmWidth, keep: true),
+            onReset: () => layout.setWidth(PanelSide.library, Metrics.foldersWidth, keep: true),
           ),
         ),
-      if (editor.inspectorOpen)
+      if (shown)
         Positioned(
+          key: const ValueKey('inspector edge'),
           right: inspector - hit / 2,
           top: 0,
           bottom: 0,
@@ -403,7 +435,8 @@ class _WorkspaceState extends State<Workspace> {
         constraints.maxHeight - Metrics.compactRail - bottom - Metrics.compactPictureMin;
     final dock =
         math.min(layout.dockHeight ?? fallback, math.max(tallest, Metrics.compactDockMin * .5));
-    final open = editor.filmOpen || editor.inspectorOpen;
+    final hidden = editor.panelsHidden;
+    final open = !hidden && (editor.filmOpen || editor.inspectorOpen);
     final negative = isNegative(editor.edit);
     // The strip of films keeps its own height; its grabber only closes it.
     final strip = editor.filmOpen && !editor.presetsTab && !negative;
@@ -426,17 +459,23 @@ class _WorkspaceState extends State<Workspace> {
         Expanded(
           child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Expanded(child: EditorViewer(editor: editor, onOpen: _open, dropping: _dropping)),
-            if (open)
-              SizedBox(
-                width: width,
-                child: ClipRRect(
-                  borderRadius: const BorderRadius.only(topLeft: Radius.circular(18)),
-                  child: ColoredBox(color: palette.panel, child: docked),
-                ),
-              ),
+            SpringPresence(
+              arriving: Springs.smooth,
+              builder: (context, shown, child) =>
+                  SpringEdge(shown: shown, side: AxisDirection.right, child: child),
+              child: !open
+                  ? null
+                  : SizedBox(
+                      width: width,
+                      child: ClipRRect(
+                        borderRadius: const BorderRadius.only(topLeft: Radius.circular(18)),
+                        child: ColoredBox(color: palette.panel, child: docked),
+                      ),
+                    ),
+            ),
           ]),
         ),
-        rail,
+        if (!hidden) rail,
       ]);
     }
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -459,11 +498,11 @@ class _WorkspaceState extends State<Workspace> {
                         : layout.dragDock(dock - dy, tallest),
                     onEnd: (velocity) {
                       if (!strip) return layout.releaseDock(velocity, before: dock);
-                      if (_stripPull > 40 || velocity > 700) layout.dismiss(PanelSide.film);
+                      if (_stripPull > 40 || velocity > 700) layout.dismiss(PanelSide.library);
                       _stripPull = 0;
                     },
                     onTap: () => layout.dismiss(
-                        editor.filmOpen ? PanelSide.film : PanelSide.inspector),
+                        editor.filmOpen ? PanelSide.library : PanelSide.inspector),
                   ),
                   Expanded(child: docked),
                 ]),
@@ -471,9 +510,39 @@ class _WorkspaceState extends State<Workspace> {
             ),
           ),
         ),
-      rail,
+      if (!hidden) rail,
     ]);
   }
+}
+
+/// The inspector by how far out it is, over the rail that is there while it is closed.
+class _InspectorSide extends StatelessWidget {
+  const _InspectorSide(
+      {required this.shown, required this.width, required this.rail, required this.child});
+  final double shown, width;
+  final Widget rail, child;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: math.max(0, Metrics.railWidth + (width - Metrics.railWidth) * shown),
+        child: ClipRect(
+          child: Stack(children: [
+            // It keeps its width on the way, so nothing in it is laid out again.
+            if (shown > 0) Positioned(left: 0, top: 0, bottom: 0, width: width, child: child),
+            if (shown < 1)
+              Positioned(
+                right: 0,
+                top: 0,
+                bottom: 0,
+                width: Metrics.railWidth,
+                child: IgnorePointer(
+                  ignoring: shown > .5,
+                  child: Opacity(opacity: (1 - shown).clamp(0.0, 1.0), child: rail),
+                ),
+              ),
+          ]),
+        ),
+      );
 }
 
 /// The compact dock's grabber: dragged, it sets the dock's height, and pulled down or tapped, it

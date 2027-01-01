@@ -1,5 +1,6 @@
 // The viewport's motion: a pinch follows the view alone, the zoom commands glide, a magnified
 // photograph follows a slider, and an opened photo's picture lands on its photograph.
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
@@ -25,11 +26,15 @@ class _Engine implements EngineConnection {
   final requests = <Map<String, dynamic>>[];
   int _frame = 0;
 
+  /// Develops answer once this is done.
+  Future<void>? held;
+
   @override
   Future<EngineReply> call(String method,
       [Map<String, dynamic> params = const {}, Uint8List? payload]) async {
     if (method != 'render') return EngineReply(const {}, null);
     requests.add(params);
+    await held;
     final edge = (params['maxEdge'] as int?) ?? 2400;
     return EngineReply({
       'width': edge,
@@ -43,6 +48,8 @@ class _Engine implements EngineConnection {
   Map<String, dynamic> get capabilities => const {};
   @override
   int? get address => 1;
+  @override
+  bool get opensPaths => true;
   @override
   void cancel() {}
   @override
@@ -91,9 +98,10 @@ void main() {
     return (editor, engine);
   }
 
-  Widget window(EditorModel editor, {double height = 600, bool still = false}) => MediaQuery(
+  Widget window(EditorModel editor,
+          {double height = 600, bool still = false, double pixelRatio = 1}) => MediaQuery(
         data: MediaQueryData(
-            size: const Size(800, 600), devicePixelRatio: 1, disableAnimations: still),
+            size: const Size(800, 600), devicePixelRatio: pixelRatio, disableAnimations: still),
         child: Directionality(
           textDirection: TextDirection.ltr,
           child: PaletteScope(
@@ -152,6 +160,58 @@ void main() {
     await tester.pump(const Duration(milliseconds: 130));
     expect(told, greaterThan(0));
     await rest(tester);
+  });
+
+  testWidgets('a photograph slow to develop says so until it is on show', (tester) async {
+    final (editor, engine) = await open(photo('/a.nef', 1));
+    final develop = Completer<void>();
+    engine.held = develop.future;
+    final word = find.text('Developing a.nef…');
+    await tester.pumpWidget(window(editor));
+    editor.renderer!.schedule();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(word, findsNothing, reason: 'most are done by now');
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(word, findsOneWidget);
+
+    develop.complete();
+    await rest(tester);
+    expect(word, findsNothing);
+    // From here on the photograph is there to look at while it develops again.
+    final again = Completer<void>();
+    engine.held = again.future;
+    editor.renderer!.schedule();
+    editor.tryEdit(copyEdit(editor.active!.edit)..['stock'] = 'velvia50');
+    await tester.pump(const Duration(seconds: 1));
+    expect(word, findsNothing);
+    again.complete();
+    await rest(tester);
+  });
+
+  testWidgets('a film pointed to shows smaller first where the whole picture takes a while',
+      (tester) async {
+    final (editor, engine) = await open(photo('/a.nef', 1, width: 6000, height: 4000));
+    await tester.pumpWidget(window(editor));
+    await rest(tester);
+    Future<List<Object?>> edges(String? film) async {
+      engine.requests.clear();
+      editor.tryEdit(film == null ? null : (copyEdit(editor.active!.edit)..['stock'] = film));
+      await rest(tester);
+      return [for (final r in engine.requests) r['maxEdge']];
+    }
+
+    final small = await edges('velvia50');
+    expect(small, hasLength(1));
+    expect(small.single as int, lessThan(Renderer.glanceEdge));
+
+    await tester.pumpWidget(window(editor, pixelRatio: 4));
+    await edges(null);
+    final large = await edges('velvia50');
+    expect(large.first, Renderer.glanceEdge);
+    expect(large.last as int, greaterThan(2000));
+    expect(large, hasLength(2));
+    await edges(null);
   });
 
   testWidgets('a zoom step glides, steps on from its end, and a hand takes it over', (tester) async {
@@ -283,6 +343,37 @@ void main() {
     expect(editor.library.handoff, isNull);
     expect(shown(), 1);
     await rest(tester);
+  });
+
+  testWidgets('what a slow opening says is over the picture from the library', (tester) async {
+    final (editor, _) = await open(photo('/roll/before.nef', 1));
+    await tester.pumpWidget(window(editor));
+    editor.renderer!.schedule();
+    await tester.pumpAndSettle(const Duration(milliseconds: 150));
+    editor.status = 'Opening opened.nef…';
+    editor.library.beginHandoff(LibraryHandoff(
+        image: tile, rect: const Rect.fromLTWH(20, 20, 60, 40), path: '/roll/opened.nef'));
+    await tester.pump();
+    expect(find.text('Opening opened.nef…'), findsNothing, reason: 'most open at once');
+    for (var i = 0; i < 60; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    final said = find.text('Opening opened.nef…');
+    expect(said.hitTestable(), findsOneWidget);
+    expect(find.ancestor(of: said, matching: find.byType(LibraryHandoffLayer)), findsOneWidget);
+    // It goes on in the viewer once the picture is gone.
+    editor.library.endHandoff();
+    await tester.pump();
+    expect(said.hitTestable(), findsOneWidget);
+    expect(find.ancestor(of: said, matching: find.byType(LibraryHandoffLayer)), findsNothing);
+
+    editor.library.beginHandoff(LibraryHandoff(
+        image: tile, rect: const Rect.fromLTWH(20, 20, 60, 40), path: '/roll/opened.nef'));
+    await tester.pump();
+    editor.cancelImport();
+    await rest(tester);
+    expect(said, findsNothing);
+    expect(editor.library.handoff, isNull, reason: 'no photograph is on its way to land under');
   });
 
   testWidgets('the closed library is not built again as the editor is', (tester) async {

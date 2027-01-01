@@ -35,6 +35,23 @@ public final class MappedBuffer: @unchecked Sendable {
     public let baseAddress: UnsafeMutableRawPointer
     /// The backing file, kept open for `write`; -1 when not mapped, and always on Windows.
     private let descriptor: Int32
+    /// Whether the memory is whole pages from the kernel and not the allocator's.
+    private let isPaged: Bool
+    /// From here on, anonymous memory is taken from the kernel. The allocator may keep a large block
+    /// for its next user, where it still counts against the app.
+    static let pagedThreshold = 1 << 20
+
+    /// The bytes that are this buffer's own from `baseAddress`: whole pages of a mapping, and for an
+    /// allocator's block no more than were asked for.
+    public var ownedByteCount: Int {
+        #if canImport(Darwin)
+        guard isMapped || isPaged else { return byteCount }
+        let page = Int(getpagesize())
+        return (byteCount + page - 1) / page * page
+        #else
+        return byteCount
+        #endif
+    }
 
     /// Allocates `byteCount` bytes using the requested per-allocation storage policy.
     public convenience init?(byteCount: Int, storage: StoragePreference = .automatic) {
@@ -46,6 +63,8 @@ public final class MappedBuffer: @unchecked Sendable {
     struct Allocation {
         var memory: (Int) -> UnsafeMutableRawPointer?
         var file: (Int) -> (UnsafeMutableRawPointer, Int32)?
+        /// Zeroed whole pages, which `munmap` gives back; nil where there are none to have.
+        var pages: (Int) -> UnsafeMutableRawPointer? = MappedBuffer.pages
 
         static var system: Self {
             Self(memory: { malloc($0) }, file: MappedBuffer.map)
@@ -71,21 +90,31 @@ public final class MappedBuffer: @unchecked Sendable {
                 baseAddress = mapped
                 self.descriptor = descriptor
                 isMapped = true
+                isPaged = false
                 return
             }
             guard !requiresMapping else { return nil }
+        }
+        if byteCount >= Self.pagedThreshold, let paged = allocation.pages(byteCount) {
+            baseAddress = paged
+            descriptor = -1
+            isMapped = false
+            isPaged = true
+            return
         }
         guard let memory = allocation.memory(byteCount) else {
             guard prefersMemory, let (mapped, descriptor) = allocation.file(byteCount) else { return nil }
             baseAddress = mapped
             self.descriptor = descriptor
             isMapped = true
+            isPaged = false
             return
         }
         memory.initializeMemory(as: UInt8.self, repeating: 0, count: byteCount)
         baseAddress = memory
         descriptor = -1
         isMapped = false
+        isPaged = false
     }
 
     deinit {
@@ -96,9 +125,22 @@ public final class MappedBuffer: @unchecked Sendable {
             munmap(baseAddress, byteCount)
             close(descriptor)
             #endif
+        } else if isPaged {
+            #if canImport(Darwin)
+            munmap(baseAddress, byteCount)
+            #endif
         } else {
             free(baseAddress)
         }
+    }
+
+    private static func pages(byteCount: Int) -> UnsafeMutableRawPointer? {
+        #if canImport(Darwin)
+        let memory = mmap(nil, byteCount, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0)
+        return memory == MAP_FAILED ? nil : memory
+        #else
+        return nil
+        #endif
     }
 
     /// Maps a temporary file, or nil if any step of it fails.

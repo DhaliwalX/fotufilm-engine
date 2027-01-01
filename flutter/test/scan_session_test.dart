@@ -971,7 +971,7 @@ void main() {
       // A frame turned keeps the area on its picture, and takes a new one as it is turned.
       scan.move(first, FrameMove.left);
       await settle();
-      expect(measured(), cropJson(rotatedCrop(picked)));
+      expect(measured(), cropJson(FrameMove.left.corners(picked)));
       final wider = rectangleCrop(.12, .15, .8, .85);
       scan.setArea(wider);
       await settle();
@@ -2438,20 +2438,28 @@ void main() {
       expect((scan.open, scan.editing, editor.library.open), (true, true, false));
       expect(scan.shown, isNull);
       expect(find.text('Done'), findsNothing, reason: 'the session is out of sight');
+      // Once the bars have changed over.
+      Future<void> settled() async {
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pump();
+      }
+
+      await settled();
       expect(find.text('Back to Scanning'), findsOneWidget);
       expect(find.byKey(scanButtonKey), findsNothing);
 
       // From the library too, should the person go there instead.
       editor.library.setOpen(true);
-      await tester.pump();
+      await settled();
       expect((scan.open, scan.editing), (true, true));
       expect(find.text('Done'), findsNothing);
       expect(find.text('Back to Scanning'), findsOneWidget);
       editor.library.setOpen(false);
-      await tester.pump();
+      await settled();
 
       await tester.tap(find.byKey(backToScanningKey));
-      await tester.pump();
+      await settled();
       expect((scan.open, scan.editing, editor.library.open), (true, false, true));
       expect(find.text('Done'), findsOneWidget);
       expect(find.text('Back to Scanning'), findsNothing);

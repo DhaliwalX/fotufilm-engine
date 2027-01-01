@@ -15,10 +15,12 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 
 import '../app/environment.dart';
 import '../engine/engine.dart';
+import 'desk.dart' show photoCount;
 import 'edit.dart';
 import 'editor.dart';
 import 'export_sizes.dart';
 import 'file_types.dart';
+import 'recent_exports.dart';
 
 export 'export_sizes.dart';
 
@@ -152,13 +154,21 @@ class ExportJob {
 /// What an export just saved, for the notice: one file, or `count` files in `directory`.
 class SavedExport {
   const SavedExport(
-      {required this.filename, required this.path, this.count, this.directory, this.to});
+      {required this.filename,
+      required this.path,
+      this.count,
+      this.directory,
+      this.to,
+      this.sent = false});
   final String filename, path;
   final int? count;
   final String? directory;
 
   /// The app a photograph was saved back to (round_trip.dart), which the notice names.
   final String? to;
+
+  /// Written for another app ([ExportTool.exportTo]), so not one of the recent exports.
+  final bool sent;
 }
 
 class ExportTool {
@@ -179,6 +189,9 @@ class ExportTool {
 
   /// The last export saved, until it is dismissed.
   SavedExport? saved;
+
+  /// The last exports, which the arrow beside Export lists.
+  late final recent = RecentExports(editor.settings);
 
   /// The still exports in the background, the running one first.
   final List<ExportJob> jobs = [];
@@ -530,6 +543,8 @@ class ExportTool {
       {void Function()? onStarted}) async {
     final engine = _engine;
     if (engine == null) return null;
+    // Another export's notice is not about this one.
+    saved = null;
     final job = ExportJob._(title, handles, work);
     if (!engine.exportsInBackground) {
       return _run<SavedExport?>(title, () async {
@@ -618,6 +633,7 @@ class ExportTool {
 
   SavedExport _show(SavedExport export) {
     saved = export;
+    if (!export.sent) recent.add(export.path, count: export.count);
     editor.notify();
     return export;
   }
@@ -656,6 +672,7 @@ class ExportTool {
       _report(job, 'Exporting $filename');
       final (answer, name) =
           await _written(destination, () => engine.callInBackground('export', request));
+      editor.library.noteExported(doc.path);
       return SavedExport(
           filename: name ?? answer.json['filename'] as String? ?? filename,
           path: answer.json['path'] as String? ?? destination.path);
@@ -700,7 +717,7 @@ class ExportTool {
         await engine.callInBackground('export', request);
         final kept = await finish?.call() ?? path;
         finished = true;
-        return SavedExport(filename: kept.split('/').last, path: kept, to: to);
+        return SavedExport(filename: kept.split('/').last, path: kept, to: to, sent: true);
       });
       return saved;
     } finally {
@@ -727,10 +744,13 @@ class ExportTool {
     // A photo that is not open is developed from its file, with the edit it would open with.
     final items = <Json>[];
     final docs = <PhotoDocument>[];
+    // Each one's name and file, which a rename may change for an open one before it is written.
+    final sources = <(String, String Function())>[];
     for (final item in batch) {
       final doc = item.doc;
       if (doc != null) {
         docs.add(doc);
+        sources.add((doc.name, () => doc.path));
         items.add({
           ..._request(doc),
           'name': doc.name,
@@ -742,6 +762,7 @@ class ExportTool {
       final edit = await editor.strip.frames.exportEdit(item);
       if (cancelled?.call() == true) break;
       if (edit == null) continue;
+      sources.add((item.name, () => item.path));
       items.add({
         ...renderRequest(
           catalogue: editor.catalogue,
@@ -777,7 +798,7 @@ class ExportTool {
       'directory': destination.path,
     };
     _remember(batch: true);
-    return _queue('${items.length} photos', [for (final d in docs) d.handle], (engine, job) async {
+    return _queue(photoCount(items.length), [for (final d in docs) d.handle], (engine, job) async {
       _report(job, 'Preparing export', 0);
       final (answer, folder) = await _written(destination, partial: true,
           () => engine.callInBackground('exportBatch', request, (progress) {
@@ -805,8 +826,13 @@ class ExportTool {
       ];
       if (problems.isNotEmpty) editor.showError(problems.join(' '));
       if (written.isEmpty) return null;
+      // The engine names those it could not write, not those it wrote.
+      final unwritten = {for (final f in failed) f['name']};
+      for (final (name, path) in sources) {
+        if (!unwritten.contains(name)) editor.library.noteExported(path());
+      }
       return SavedExport(
-        filename: '${written.length} photos',
+        filename: photoCount(written.length),
         path: written.first['path'] as String,
         count: written.length,
         directory: folder ?? answer.json['directory'] as String? ?? destination.path,
@@ -852,6 +878,7 @@ class ExportTool {
                 '${progress['frames']} frames');
       }));
       _settings.set('lastVideoExport', current);
+      editor.library.noteExported(doc.path);
       return _show(SavedExport(
           filename: name ?? answer.json['filename'] as String? ?? filename,
           path: answer.json['path'] as String? ?? destination.path));
@@ -871,6 +898,7 @@ class ExportTool {
           destination,
           () => engine.callInBackground('exportOriginal',
               {'handle': handle, 'filename': name, 'type': '', 'path': destination.path}));
+      editor.library.noteExported(doc.path);
       return SavedExport(
           filename: saved ?? answer.json['filename'] as String? ?? name,
           path: answer.json['path'] as String? ?? destination.path);

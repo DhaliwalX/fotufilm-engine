@@ -11,6 +11,7 @@ struct PreDirBakedParams {
     float  curve_scale;    // table x per log2 exposure
     float  curve_bias;
     float4 halo_weights;
+    float4 direct_weights;
     float4 dir_row0;
     float4 dir_row1;
     float4 dir_row2;
@@ -31,7 +32,8 @@ void streamPreDirBaked(uint3 tid : SV_DispatchThreadID)
     float2 uv = (float2(tid.xy) + float2(0.5f)) / float2(float(gParams.width), float(gParams.height));
     hfloat3 e = hfloat3(gExposure.Load(int3(int2(tid.xy), 0)).xyz);
     hfloat3 halo = hfloat3(gHaloPyramid.SampleLevel(gLinearSampler, uv, 0.0f).xyz);
-    float3 x = log2(max(float3(lerp(e, halo, hfloat3(gParams.halo_weights.xyz))), float3(1e-6f))) * gParams.curve_scale
+    float3 totalE = max(float3(e) * gParams.direct_weights.xyz + float3(halo) * gParams.halo_weights.xyz, float3(1e-6f));
+    float3 x = log2(totalE) * gParams.curve_scale
              + gParams.curve_bias;
     float3 r = float3(gRelease.SampleLevel(gLinearSampler, float2(x.x, 0.5f), 0.0f).x,
                       gRelease.SampleLevel(gLinearSampler, float2(x.y, 0.5f), 0.0f).y,

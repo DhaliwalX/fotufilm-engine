@@ -154,6 +154,37 @@ void main() {
     expect(FocusManager.instance.primaryFocus, button);
   });
 
+  testWidgets('a dialog opened from a menu gives the keys back to what had them before the menu',
+      (tester) async {
+    late BuildContext anchor;
+    final button = FocusNode();
+    addTearDown(button.dispose);
+    await show(
+        tester,
+        Focus(
+          focusNode: button,
+          child: Builder(builder: (context) {
+            anchor = context;
+            return const SizedBox(width: 80, height: 20);
+          }),
+        ));
+    button.requestFocus();
+    await tester.pumpAndSettle();
+    late AnchoredOverlay dialog;
+    showMenu(anchor, [
+      MenuItem(
+          label: 'Rename…',
+          onSelected: () => dialog = showModal(anchor, (_) => const SizedBox(width: 100, height: 100))),
+    ]);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rename…'));
+    await tester.pumpAndSettle();
+    expect(button.hasPrimaryFocus, isFalse);
+    dialog.close();
+    await tester.pumpAndSettle();
+    expect(button.hasPrimaryFocus, isTrue);
+  });
+
   testWidgets('the arrow keys move through a menu and Return chooses', (tester) async {
     String? chosen;
     await show(

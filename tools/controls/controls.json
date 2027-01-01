@@ -228,7 +228,7 @@
       "text" : "Not yet examined"
     }
   ],
-  "bridgeSlotCount" : 78,
+  "bridgeSlotCount" : 81,
   "bridgeSlots" : [
     "EXPOSURE_EV",
     "TEMPERATURE",
@@ -307,7 +307,10 @@
     "PRINT_EXPOSURE",
     "PRINT_CYAN",
     "PRINT_MAGENTA",
-    "PRINT_YELLOW"
+    "PRINT_YELLOW",
+    "EMULSION_GLOW",
+    "LENS_SOFTNESS",
+    "OUTPUT_SOFTNESS"
   ],
   "controls" : [
     {
@@ -1348,13 +1351,35 @@
       ],
       "field" : "emulsionGlow",
       "group" : "film",
+      "host" : {
+        "animates" : true,
+        "bridge" : "identity",
+        "clampMax" : 2,
+        "clampMin" : 0,
+        "composed" : false,
+        "delta" : 0.01,
+        "group" : "halation",
+        "hint" : "Multiplier on the light the emulsion scatters sideways before it is developed. 1 is the film's own figure, 0 leaves halation as the only glow. Vogel only.",
+        "kind" : "double",
+        "label" : "Emulsion Glow",
+        "max" : 2,
+        "min" : 0,
+        "ofxName" : "emulsionGlow",
+        "order" : 25,
+        "paramOffset" : 0,
+        "paramScale" : 1,
+        "secret" : false,
+        "slot" : 78,
+        "slotSymbol" : "EMULSION_GLOW",
+        "value" : 1,
+        "zeroLeavesEngineDefault" : false
+      },
       "kind" : "slider",
       "omitted" : {
         "android" : "not yet offered in the Android editor",
         "cli" : "the command line does not render with Vogel",
         "desktop" : "not yet offered in the iPad editor",
-        "finalcut" : "not yet offered in plugin hosts",
-        "resolve" : "not yet offered in plugin hosts"
+        "finalcut" : "the Final Cut plugin does not render with Vogel"
       },
       "persistedKey" : "emulsionGlow",
       "scale" : {
@@ -1374,6 +1399,7 @@
       "storedNeutral" : 1,
       "surfaces" : [
         "app",
+        "resolve",
         "web"
       ],
       "title" : "Emulsion Glow",
@@ -1988,18 +2014,62 @@
       ],
       "field" : "lensSoftness",
       "group" : "film",
+      "host" : {
+        "animates" : true,
+        "bridge" : "identity",
+        "choices" : [
+          {
+            "detail" : "",
+            "id" : "none",
+            "label" : "None",
+            "value" : 0
+          },
+          {
+            "detail" : "",
+            "id" : "modern",
+            "label" : "Modern",
+            "value" : 1
+          },
+          {
+            "detail" : "",
+            "id" : "classic",
+            "label" : "Classic",
+            "value" : 2
+          },
+          {
+            "detail" : "",
+            "id" : "vintage",
+            "label" : "Vintage",
+            "value" : 3
+          }
+        ],
+        "composed" : false,
+        "group" : "lens",
+        "hint" : "The blur and highlight glare of a taking lens in front of the film. None suits a clip already shot through a lens. Vogel only.",
+        "kind" : "choice",
+        "label" : "Lens Softness",
+        "ofxName" : "lensSoftness",
+        "order" : 90,
+        "paramOffset" : 0,
+        "paramScale" : 1,
+        "secret" : false,
+        "slot" : 79,
+        "slotSymbol" : "LENS_SOFTNESS",
+        "value" : 0,
+        "zeroLeavesEngineDefault" : false
+      },
       "kind" : "menu",
       "omitted" : {
         "android" : "not yet offered in the Android editor",
         "cli" : "the command line does not render with Vogel",
         "desktop" : "not yet offered in the iPad editor",
-        "finalcut" : "not yet offered in plugin hosts",
-        "resolve" : "not yet offered in plugin hosts"
+        "finalcut" : "the Final Cut plugin does not render with Vogel"
       },
       "scope" : "edit",
       "section" : "filmHalation",
       "surfaces" : [
         "app",
+        "resolve",
         "web"
       ],
       "title" : "Lens Softness",
@@ -2807,7 +2877,7 @@
         "dynamicMenu" : "lensFilters",
         "fxplugID" : 73,
         "group" : "lens",
-        "hint" : "An absorbing filter on the front of the lens. It is integrated spectrally against the chosen film's own three layer sensitivities, which is why the same filter is a different filter on a different stock — an 85B is a correction on tungsten film and a heavy warm cast on daylight film. It also adds the veiling glare of two more air-glass faces, whatever the Veiling Glare slider says — and that added glare is why this control is live only on the Full stage: no kernel this build carries can measure it in a span that ends at the developed negative.",
+        "hint" : "An absorbing filter on the front of the lens. It is integrated spectrally against the chosen film's own three layer sensitivities, which is why the same filter is a different filter on a different stock — an 85B is a correction on tungsten film and a heavy warm cast on daylight film. It also adds the veiling glare of two more air-glass faces, whatever the Veiling Glare slider says — and that added glare is why the Halide engine offers this control on the Full stage alone: it has no kernel that can measure it in a span that ends at the developed negative.",
         "kind" : "menu",
         "label" : "Filter 1",
         "ofxName" : "lensFilter1",
@@ -2946,7 +3016,7 @@
         "dynamicMenu" : "meterings",
         "fxplugID" : 76,
         "group" : "lens",
-        "hint" : "How the exposure was set with those filters fitted. Metered through is the camera's own photopic cell reading the light that got past the glass, and is the default; it can underexpose behind a narrow filter, because the meter does not use the film's sensitivity. Filter factor is the published compensation, worked out against the emulsion, which restores the luminance record without cancelling the colour change. None is a fixed manual exposure, so the light the filter took lands on the film as underexposure. Ignored with no filter fitted, and live only on the Full stage, which is the only span a filter is live in.",
+        "hint" : "How the exposure was set with those filters fitted. Metered through is the camera's own photopic cell reading the light that got past the glass, and is the default; it can underexpose behind a narrow filter, because the meter does not use the film's sensitivity. Filter factor is the published compensation, worked out against the emulsion, which restores the luminance record without cancelling the colour change. None is a fixed manual exposure, so the light the filter took lands on the film as underexposure. Ignored with no filter fitted, and live only where a filter is.",
         "kind" : "menu",
         "label" : "Metering",
         "ofxName" : "metering",
@@ -7075,13 +7145,35 @@
       ],
       "field" : "outputSoftness",
       "group" : "print",
+      "host" : {
+        "animates" : true,
+        "bridge" : "identity",
+        "clampMax" : 2,
+        "clampMin" : 0,
+        "composed" : false,
+        "delta" : 0.01,
+        "group" : "output",
+        "hint" : "Multiplier on the blur of the print, paper or scanner. 1 is the medium's own figure, 0 switches it off. Vogel only.",
+        "kind" : "double",
+        "label" : "Output Softness",
+        "max" : 2,
+        "min" : 0,
+        "ofxName" : "outputSoftness",
+        "order" : 39,
+        "paramOffset" : 0,
+        "paramScale" : 1,
+        "secret" : false,
+        "slot" : 80,
+        "slotSymbol" : "OUTPUT_SOFTNESS",
+        "value" : 1,
+        "zeroLeavesEngineDefault" : false
+      },
       "kind" : "slider",
       "omitted" : {
         "android" : "not yet offered in the Android editor",
         "cli" : "the command line does not render with Vogel",
         "desktop" : "not yet offered in the iPad editor",
-        "finalcut" : "not yet offered in plugin hosts",
-        "resolve" : "not yet offered in plugin hosts"
+        "finalcut" : "the Final Cut plugin does not render with Vogel"
       },
       "persistedKey" : "outputSoftness",
       "scale" : {
@@ -7101,6 +7193,7 @@
       "storedNeutral" : 1,
       "surfaces" : [
         "app",
+        "resolve",
         "web"
       ],
       "title" : "Output Softness",

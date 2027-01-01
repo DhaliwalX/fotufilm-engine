@@ -13,20 +13,30 @@
 //                                     photograph under it and where, and the flying picture
 //   {"framesAll": 400}                moves every slider on offer for so long, and logs how many
 //                                     develops of each reached the screen, slowest first
+//   {"pinch": [x, y, 0.2], "ms": 900}  a trackpad's pinch at a point of the window, to a fifth
+//   {"scroll": [x, y, 60], "ms": 1000}  the wheel turned so far at every refresh, at a point of it
+//   {"shots": ["name", 6, 60]}        the window's pixels six times, 60 ms apart, to name-0.png and
+//                                     on, the next commands running meanwhile
+//   {"deskFilled": 30}                waits up to 30 s until every print in view on the library's desk
+//                                     has its picture, and logs how many had after each while
+//   {"timings": true}                 notes every frame until {"timings": false}, which logs them
 //
-// Logs the refreshes between frames (how many were missed), the time Flutter took to build and
+// Logs the refreshes between frames (how many were missed, and when), the time Flutter took to build and
 // raster each, how the native photo layer kept up, and how many develops reached the screen meanwhile.
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../model/editor.dart';
 import '../model/panel_controls.dart';
+import '../ui/workspace/library/desk_view.dart' show DeskViewState;
 import '../ui/workspace/picture.dart' show EnginePicture, PresentedLayer;
 import '../ui/workspace/viewer.dart' show PhotoCanvas;
 
@@ -54,7 +64,119 @@ Future<void> runFramesCommand(
     }
     log('  let go: sharp after ${clock.elapsedMilliseconds}ms');
   }
+  if (c['pinch'] case [final num x, final num y, final num scale]) {
+    await _pinch(Offset(x.toDouble(), y.toDouble()), scale.toDouble(),
+        (c['ms'] as num?)?.toInt() ?? 900);
+  }
+  if (c['scroll'] case [final num x, final num y, final num dy]) {
+    await _scroll(Offset(x.toDouble(), y.toDouble()), dy.toDouble(),
+        (c['ms'] as num?)?.toInt() ?? 1000);
+  }
+  if (c['shots'] case [final String name, final int count, final int every]) {
+    unawaited(_shots(name, count, every, boundary));
+  }
+  if (c['deskFilled'] case final num seconds) await _deskFilled(seconds, boundary, log);
+  if (c['timings'] case final bool on) _time(on, log);
   if (c['framesAll'] case final num ms) await _framesAll(ms.toInt(), editor, log);
+}
+
+Future<void> _deskFilled(num seconds, GlobalKey boundary, void Function(String) log) async {
+  DeskViewState? desk;
+  void visit(Element e) {
+    if (desk != null) return;
+    if (e case StatefulElement(state: final DeskViewState state)) {
+      desk = state;
+    } else {
+      e.visitChildren(visit);
+    }
+  }
+
+  boundary.currentContext!.visitChildElements(visit);
+  if (desk == null) return log('no desk');
+  final clock = Stopwatch()..start(), seen = <String>[];
+  var next = 0;
+  while (clock.elapsedMilliseconds < seconds * 1000) {
+    final (there, all) = desk!.filled;
+    if (there == all || clock.elapsedMilliseconds >= next) {
+      seen.add('$there/$all at ${clock.elapsedMilliseconds}ms');
+      next = next == 0 ? 250 : next * 2;
+    }
+    if (all > 0 && there == all) break;
+    await Future<void>.delayed(const Duration(milliseconds: 16));
+  }
+  log('desk ${seen.join(', ')}');
+}
+
+Future<void> _pinch(Offset at, double scale, int ms) async {
+  final binding = GestureBinding.instance, clock = Stopwatch()..start();
+  const id = 890;
+  binding.handlePointerEvent(PointerPanZoomStartEvent(pointer: id, position: at));
+  while (clock.elapsedMilliseconds < ms) {
+    await SchedulerBinding.instance.endOfFrame;
+    binding.handlePointerEvent(PointerPanZoomUpdateEvent(
+        pointer: id,
+        position: at,
+        timeStamp: clock.elapsed,
+        scale: math.pow(scale, math.min(1, clock.elapsedMilliseconds / ms)).toDouble()));
+    SchedulerBinding.instance.scheduleFrame();
+  }
+  binding.handlePointerEvent(
+      PointerPanZoomEndEvent(pointer: id, position: at, timeStamp: clock.elapsed));
+}
+
+/// The wheel turned `dy` further at every refresh for `ms`.
+Future<void> _scroll(Offset at, double dy, int ms) async {
+  final clock = Stopwatch()..start();
+  while (clock.elapsedMilliseconds < ms) {
+    await SchedulerBinding.instance.endOfFrame;
+    GestureBinding.instance.handlePointerEvent(PointerScrollEvent(
+        position: at, scrollDelta: Offset(0, dy), timeStamp: clock.elapsed));
+    SchedulerBinding.instance.scheduleFrame();
+  }
+}
+
+Future<void> _shots(String name, int count, int every, GlobalKey boundary) async {
+  final render = boundary.currentContext!.findRenderObject() as RenderRepaintBoundary;
+  final taken = <Future<ui.Image>>[];
+  for (var i = 0; i < count; i++) {
+    taken.add(render.toImage(pixelRatio: 1));
+    await Future<void>.delayed(Duration(milliseconds: every));
+  }
+  for (final (i, image) in (await Future.wait(taken)).indexed) {
+    final png = await image.toByteData(format: ui.ImageByteFormat.png);
+    File('${Platform.environment['FOTUFILM_DRIVER_DIR']}/$name-$i.png')
+        .writeAsBytesSync(png!.buffer.asUint8List());
+  }
+}
+
+final _timings = <ui.FrameTiming>[];
+
+void _time(bool on, void Function(String) log) {
+  if (on) {
+    _timings.clear();
+    return SchedulerBinding.instance.addTimingsCallback(_timings.addAll);
+  }
+  SchedulerBinding.instance.removeTimingsCallback(_timings.addAll);
+  String spread(Duration Function(ui.FrameTiming) of) {
+    final ms = [for (final t in _timings) of(t).inMicroseconds / 1000]..sort();
+    if (ms.isEmpty) return 'none';
+    return 'middle ${ms[ms.length ~/ 2].toStringAsFixed(1)} '
+        '95% ${ms[ms.length * 95 ~/ 100].toStringAsFixed(1)} most ${ms.last.toStringAsFixed(1)} ms';
+  }
+
+  final starts = [for (final t in _timings) t.timestampInMicroseconds(ui.FramePhase.vsyncStart)]..sort();
+  final gaps = [for (var i = 1; i < starts.length; i++) (starts[i] - starts[i - 1]) / 1000]..sort();
+  final late = gaps.where((g) => g > 25).length;
+  if (gaps.isNotEmpty) log('  $late of ${gaps.length} came late, the most ${gaps.last.toStringAsFixed(0)} ms');
+  if (late > 0) {
+    log('  late: ${[
+      for (var i = 1; i < starts.length; i++)
+        if (starts[i] - starts[i - 1] > 25000)
+          '${((starts[i] - starts[i - 1]) / 1000).round()} ms after ${((starts[i - 1] - starts.first) / 1000).round()}',
+    ].join(', ')}');
+  }
+  log('frames ${_timings.length} build ${spread((t) => t.buildDuration)} '
+      'raster ${spread((t) => t.rasterDuration)}');
 }
 
 /// Every slider in turn, moved each refresh over a third of its track around its value.

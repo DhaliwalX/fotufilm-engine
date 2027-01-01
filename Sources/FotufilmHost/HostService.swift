@@ -183,6 +183,10 @@ public final class HostService {
             return try answer([:])
         case "thumbnail":
             return try thumbnail(parameters, payload: payload)
+        case "photoInfo":
+            return try photoInfo(parameters)
+        case "fileReach":
+            return try fileReach(parameters)
         case "release":
             if let handle = parameters["handle"] as? Int {
                 let prefix = "\(handle)|"

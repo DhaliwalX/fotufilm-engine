@@ -64,11 +64,13 @@ class Presets {
 
   // ── Copying and applying ────────────────────────────────────────────────────────────────
 
-  CopiedSettings _take(List<String> chosen) => CopiedSettings(chosen, copyEdit(editor.edit));
+  CopiedSettings _take(List<String> chosen, [Json? from]) =>
+      CopiedSettings(chosen, copyEdit(from ?? editor.edit));
 
-  void copy(List<String> chosen) {
-    if (editor.active == null) return;
-    copied = _take(chosen);
+  /// Copies the `chosen` sections of `from`, or of the shown photograph's edit.
+  void copy(List<String> chosen, {Json? from}) {
+    if (from == null && editor.active == null) return;
+    copied = _take(chosen, from);
     sections = [...chosen];
     _write();
   }
@@ -104,18 +106,7 @@ class Presets {
         failed.add(docs.length > 1 ? '${doc.name}: ${e.message}' : e.message);
         continue;
       }
-      if (doc == shown) {
-        editor.restore(after);
-        continue;
-      }
-      final h = doc.history;
-      h.past.add(h.present);
-      if (h.past.length > historyLimit) h.past.removeRange(0, h.past.length - historyLimit);
-      h
-        ..present = after
-        ..group = null
-        ..future.clear();
-      editor.keptEdits.keep(doc);
+      put(doc, after);
     }
     if (failed.isNotEmpty) {
       editor.showError(docs.length > 1
@@ -123,6 +114,20 @@ class Presets {
           : failed.join(' '));
     }
     editor.notify();
+  }
+
+  /// Gives an open photograph another edit, as one step of its history.
+  void put(PhotoDocument doc, Json edit) {
+    if (doc == editor.active) return editor.restore(edit);
+    final h = doc.history;
+    h.past.add(h.present);
+    if (h.past.length > historyLimit) h.past.removeRange(0, h.past.length - historyLimit);
+    h
+      ..present = edit
+      ..group = null
+      ..future.clear();
+    editor.keptEdits.keep(doc);
+    editor.library.noteEdited(doc.path, edited: true);
   }
 
   /// Whether applying `preset` to the shown edit would change nothing (its row reads chosen).

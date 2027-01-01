@@ -207,7 +207,10 @@ const SLOT = {
   EMULSION_GLOW_SCALE: 186,
   OUTPUT_SOFTNESS_SCALE: 187,
   LENS_OPTICS_PRESET: 188,
-  COUNT: 189,
+  BASE_THICKNESS_UM_OVERRIDE: 189,
+  BASE_REFRACTIVE_INDEX_OVERRIDE: 190,
+  BASE_SUPPORT_MODE: 191,
+  COUNT: 192,
 };
 
 const MEDIUM_DIRECT = 0;
@@ -226,12 +229,15 @@ const CINE_NEGATIVES = new Set([
   "vision250d",
   "vision50d",
   "vision500t5279",
+  "vision2500t5218",
+  "vision2expression500t",
   "exr100t",
   "eterna500",
   "eternavivid500",
   "eternavivid160",
   "reala500d",
   "f64d",
+  "f250",
   "verita200d",
   "cinestill800t",
   "cinestill400d",
@@ -264,6 +270,56 @@ const FORMAT_GAUGES = {
   instaxsquare: [62.0, 62.0],
   instaxwide: [99.0, 62.0],
 };
+
+// Physical support properties per gauge (matches FilmFormat.swift): [thicknessUM, refractiveIndex, frameHeightMM]
+const FORMAT_BASES = {
+  "8mm": [135.0, 1.48, 3.68],
+  super8: [135.0, 1.48, 4.0],
+  "16mm": [135.0, 1.48, 7.4],
+  standard16: [135.0, 1.48, 7.49],
+  academy35: [135.0, 1.48, 16.0],
+  super35: [135.0, 1.48, 18.7],
+  "65mm": [135.0, 1.48, 23.01],
+  "35mm": [130.0, 1.48, 24.0],
+  "120": [100.0, 1.48, 56.0],
+  "4x5": [190.0, 1.61, 95.0],
+};
+
+/**
+ * Resolves physical base-support overrides for slots 189..191 (matches FilmFormat.vogelSupportOverrides).
+ * Returns [thicknessUM, refractiveIndex, supportMode] where all zeros keep the stock's native support.
+ */
+export function resolveVogelFormatSupport(formatId, stock, explicitMode = null) {
+  const stockId = stock?.id || "";
+  if (stock?.is_instant || stockId.startsWith("instax") || (formatId && formatId.startsWith("instax"))) {
+    return [0.0, 0.0, 0];
+  }
+  const modeOverride = Number.isInteger(explicitMode) && explicitMode >= 0 && explicitMode <= 2
+    ? explicitMode
+    : null;
+  const chosen = formatId ? FORMAT_BASES[formatId] : null;
+  if (!chosen) {
+    return [0.0, 0.0, modeOverride ?? 0];
+  }
+  // Infer stock native base from its declared gauge (defaulting to 35mm still, or Super35 for cine stocks)
+  let nativeBase = CINE_NEGATIVES.has(stockId) ? FORMAT_BASES.super35 : FORMAT_BASES["35mm"];
+  if (stock && Number.isFinite(stock.gauge_h) && stock.gauge_h > 0) {
+    if (stock.gauge_h >= 80) nativeBase = FORMAT_BASES["4x5"];
+    else if (stock.gauge_h >= 45) nativeBase = FORMAT_BASES["120"];
+    else if (stock.gauge_h < 23.5) nativeBase = FORMAT_BASES.super35;
+    else nativeBase = FORMAT_BASES["35mm"];
+  }
+  const sameBase = Math.abs(chosen[0] - nativeBase[0]) < 1e-3 && Math.abs(chosen[1] - nativeBase[1]) < 1e-3;
+  if (sameBase) {
+    return [0.0, 0.0, modeOverride ?? 0];
+  }
+  let supportMode = 0;
+  if (stock?.is_mono) {
+    if (chosen[2] >= 50.0) supportMode = 1;
+    else if (chosen[2] <= 25.0) supportMode = 2;
+  }
+  return [chosen[0], chosen[1], modeOverride ?? supportMode];
+}
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -927,7 +983,7 @@ export class VogelWebGpuDeveloper {
         return { kind: MEDIUM_DIGITAL, id: "" };
       }
       if (
-        (stock.id === "eterna500" || stock.id === "eternavivid500" || stock.id === "eternavivid160" || stock.id === "reala500d" || stock.id === "f64d") &&
+        (stock.id === "eterna500" || stock.id === "eternavivid500" || stock.id === "eternavivid160" || stock.id === "reala500d" || stock.id === "f64d" || stock.id === "f250") &&
         this._hasPrint("eterna-cp")
       ) {
         return { kind: MEDIUM_PRINT, id: "eterna-cp" };
@@ -1492,7 +1548,7 @@ export class VogelWebGpuDeveloper {
     slots[SLOT.COUPLER_RG_SCALE] = clamp(Number(profile.couplerRedGreen ?? controls.couplerRedGreen ?? 1.0), 0, 3);
     slots[SLOT.COUPLER_GB_SCALE] = clamp(Number(profile.couplerGreenBlue ?? controls.couplerGreenBlue ?? 1.0), 0, 3);
     slots[SLOT.CHROMATIC_FRINGE_AMT] = clamp(Number(profile.chromaticFringeAmount ?? controls.chromaticFringeAmount ?? 0), 0, 1);
-    slots[SLOT.CHROMATIC_FRINGE_MM] = (Number(profile.chromaticFringeRadius ?? controls.chromaticFringeRadius ?? 0) || 0) * 0.001;
+    slots[SLOT.CHROMATIC_FRINGE_MM] = (Number(profile.chromaticFringeRadius ?? controls.chromaticFringeRadius ?? 100) || 0) * 0.001;
     slots[SLOT.CURVE_SHIFT_R] = curveShift[0];
     slots[SLOT.CURVE_SHIFT_G] = curveShift[1];
     slots[SLOT.CURVE_SHIFT_B] = curveShift[2];
@@ -1617,6 +1673,14 @@ export class VogelWebGpuDeveloper {
     slots[SLOT.OUTPUT_SOFTNESS_SCALE] = clamp(Number(profile.outputSoftness ?? controls.outputSoftness ?? 1.0), 0, 4);
     slots[SLOT.LENS_OPTICS_PRESET] = Math.max(
       0, ["none", "modern", "classic", "vintage"].indexOf(profile.lensSoftness ?? controls.lensSoftness ?? "none"));
+    const rawSupportMode = profile.baseSupportMode ?? controls.baseSupportMode;
+    const explicitSupportMode = Number.isInteger(rawSupportMode) ? rawSupportMode : null;
+    const [baseThickUM, baseRefrIdx, baseSupportMode] = resolveVogelFormatSupport(
+      formatId, stock, explicitSupportMode,
+    );
+    slots[SLOT.BASE_THICKNESS_UM_OVERRIDE] = baseThickUM;
+    slots[SLOT.BASE_REFRACTIVE_INDEX_OVERRIDE] = baseRefrIdx;
+    slots[SLOT.BASE_SUPPORT_MODE] = baseSupportMode;
     if (Array.isArray(controls.meterRegion) && controls.meterRegion.length === 4 &&
         controls.meterRegion[2] > 0.01 && controls.meterRegion[3] > 0.01) {
       slots[SLOT.METER_RECT_X] = clamp(Number(controls.meterRegion[0]), 0, 1) * width;

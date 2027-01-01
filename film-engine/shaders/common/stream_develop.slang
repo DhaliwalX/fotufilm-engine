@@ -18,7 +18,8 @@ struct StreamDevelopParams {
     float  logh_max;
     float  bleach_bypass;
     uint   frame_seed;
-    float4 halo_weights;  // xyz = R, G, B halation mix (mono uses .x)
+    float4 halo_weights;   // xyz = R, G, B scatter weight (mono uses .x)
+    float4 direct_weights; // xyz = R, G, B direct weight (mono uses .x)
     float4 carrier_rect;
     float4 carrier_geom;
     float4 inline_mtf;    // xyz = per-channel blur blend, w = bilinear tap offset px (0 = pre-blurred texture)
@@ -81,8 +82,7 @@ float4 evalStreamDevelopColor(uint2 px,
         fineE = lerp(fineE, b4, p.inline_mtf.xyz);
     }
     float3 haloE = haloPyramid.SampleLevel(linearClampSmp, uv, 0.0f).xyz;
-    float3 hw = clamp(p.halo_weights.xyz, float3(0.0f), float3(1.0f));
-    float3 totalE = lerp(fineE, haloE, hw);
+    float3 totalE = max(fineE * p.direct_weights.xyz + haloE * p.halo_weights.xyz, float3(0.0f));
     float3 logH = log2(max(totalE, float3(1e-6f))) * 0.3010299957f;
 
     if (p.has_dir != 0u) {
@@ -205,8 +205,7 @@ float4 evalStreamDevelopColorFast(uint2 px,
         fineE = lerp(fineE, b4, p.inline_mtf.xyz);
     }
     float3 haloE = haloPyramid.SampleLevel(linearClampSmp, uv, 0.0f).xyz;
-    float3 hw = clamp(p.halo_weights.xyz, float3(0.0f), float3(1.0f));
-    float3 totalE = lerp(fineE, haloE, hw);
+    float3 totalE = max(fineE * p.direct_weights.xyz + haloE * p.halo_weights.xyz, float3(0.0f));
     float3 logH = log2(max(totalE, float3(1e-6f))) * 0.3010299957f;
 
     if (p.has_dir != 0u) {
@@ -249,8 +248,7 @@ float4 evalStreamDevelopColorFastGrain(uint2 px,
         fineE = lerp(fineE, b4, p.inline_mtf.xyz);
     }
     float3 haloE = haloPyramid.SampleLevel(linearClampSmp, uv, 0.0f).xyz;
-    float3 hw = clamp(p.halo_weights.xyz, float3(0.0f), float3(1.0f));
-    float3 totalE = lerp(fineE, haloE, hw);
+    float3 totalE = max(fineE * p.direct_weights.xyz + haloE * p.halo_weights.xyz, float3(0.0f));
     float3 logH = log2(max(totalE, float3(1e-6f))) * 0.3010299957f;
 
     if (p.has_dir != 0u) {
@@ -342,7 +340,7 @@ float evalStreamDevelopMono(uint2 px,
         fineE = lerp(fineE, b4, p.inline_mtf.x);
     }
     float haloE = haloPyramid.SampleLevel(linearClampSmp, uv, 0.0f).x;
-    float totalE = lerp(fineE, haloE, clamp(p.halo_weights.x, 0.0f, 1.0f));
+    float totalE = max(fineE * p.direct_weights.x + haloE * p.halo_weights.x, 0.0f);
     float dNet = evalStreamMonoCurveTable(filmHd, log2(max(totalE, 1e-6f)) * 0.3010299957f, p.logh_min, p.logh_max, p.curve_n);
 
     if (p.grain.flags.x != 0u && p.grain.d_max_and_scale.w > 0.0f) {

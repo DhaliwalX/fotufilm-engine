@@ -423,6 +423,30 @@ film::core::Spectrum81 vcFilterTransmittance(float magenta, float yellow) {
     return t;
 }
 
+// The taking lens both descriptions carry, laid in front of the film.
+template <typename Desc>
+bool applyLens(const Desc& d, film::lens::FilmLensConfig& lens, std::string& err) {
+    if (d.lens_use_custom_filter != 0) {
+        lens.filter_preset = film::lens::WrattenFilterPreset::CustomSpectrum;
+        for (size_t i = 0; i < 81; ++i) {
+            if (!std::isfinite(d.lens_custom_filter_trans[i])) {
+                err = "lens_custom_filter_trans contains non-finite float";
+                return false;
+            }
+            lens.custom_filter_trans[i] = std::clamp(d.lens_custom_filter_trans[i], 0.0f, 1.0f);
+        }
+    }
+    lens.bloom_strength = d.lens_bloom_strength;
+    lens.bloom_sigma_px = (d.lens_bloom_sigma_px > 0.0f) ? d.lens_bloom_sigma_px : 8.0f;
+    lens.veiling_glare  = d.lens_veiling_glare;
+    if (d.lens_optics_preset > FF_LENS_OPTICS_VINTAGE_SOFT) {
+        err = "Invalid lens_optics_preset (must be 0..3)";
+        return false;
+    }
+    film::lens::applyLensOpticsPreset(lens, static_cast<film::lens::LensOpticsPreset>(d.lens_optics_preset));
+    return true;
+}
+
 bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConfig& g, std::string& err) {
     if (in_d.struct_size < kGraphDescV1Size || in_d.struct_size > sizeof(ff_graph_desc_t)) {
         err = "ff_graph_desc_t::struct_size mismatch (call ff_graph_desc_init_default)";
@@ -498,17 +522,10 @@ bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConf
                     d.print_hdr_headroom_stops, d.print_hdr_shoulder,
                     d.print_hdr_specular_expand, d.print_hdr_highlight_chroma,
                     d.lens_mtf_sigma_mm, d.lens_glare_strength, d.lens_glare_sigma_mm,
-                    d.emulsion_glow_scale, d.output_softness_scale})) {
+                    d.emulsion_glow_scale, d.output_softness_scale,
+                    d.base_thickness_um_override, d.base_refractive_index_override})) {
         err = "ff_graph_desc_t contains non-finite float (NaN/Inf)";
         return false;
-    }
-    if (d.lens_use_custom_filter != 0) {
-        for (size_t i = 0; i < 81; ++i) {
-            if (!std::isfinite(d.lens_custom_filter_trans[i])) {
-                err = "ff_graph_desc_t::lens_custom_filter_trans contains non-finite float";
-                return false;
-            }
-        }
     }
 
     uint32_t prodRaw = rawEnumValue(d.producer);
@@ -546,22 +563,9 @@ bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConf
         return false;
     }
 
-    if (d.lens_use_custom_filter != 0) {
-        g.lens.filter_preset = film::lens::WrattenFilterPreset::CustomSpectrum;
-        for (size_t i = 0; i < 81; ++i) {
-            g.lens.custom_filter_trans[i] = std::clamp(d.lens_custom_filter_trans[i], 0.0f, 1.0f);
-        }
-    }
+    if (!applyLens(d, g.lens, err)) return false;
     g.lens.compensate_filter_factor = (d.lens_compensate_filter_factor != 0);
-    g.lens.bloom_strength           = d.lens_bloom_strength;
-    g.lens.bloom_sigma_px           = (d.lens_bloom_sigma_px > 0.0f) ? d.lens_bloom_sigma_px : 8.0f;
-    g.lens.veiling_glare            = d.lens_veiling_glare;
     g.lens.vignette_cos4_power      = d.lens_vignette_cos4;
-    if (d.lens_optics_preset > FF_LENS_OPTICS_VINTAGE_SOFT) {
-        err = "Invalid lens_optics_preset (must be 0..3)";
-        return false;
-    }
-    film::lens::applyLensOpticsPreset(g.lens, static_cast<film::lens::LensOpticsPreset>(d.lens_optics_preset));
     if (d.lens_mtf_sigma_mm > 0.0f)   g.lens.lens_mtf_sigma_mm   = d.lens_mtf_sigma_mm;
     if (d.lens_glare_strength > 0.0f) g.lens.lens_glare_strength = d.lens_glare_strength;
     if (d.lens_glare_sigma_mm > 0.0f) g.lens.lens_glare_sigma_mm = d.lens_glare_sigma_mm;
@@ -604,8 +608,15 @@ bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConf
     g.simulate.halation_source_colour      = d.halation_source_colour;
     g.simulate.halation_haze_mm            = d.halation_haze_mm;
     g.simulate.halation_rgb_gain           = {d.halation_rgb_gain[0], d.halation_rgb_gain[1], d.halation_rgb_gain[2]};
+    if (d.base_support_mode > FF_BASE_SUPPORT_GREY_BULK) {
+        err = "Invalid base_support_mode (must be 0..2)";
+        return false;
+    }
     g.simulate.anti_halation_scale         = d.anti_halation_scale;
     g.simulate.base_thickness_scale        = (d.base_thickness_scale > 0.0f) ? d.base_thickness_scale : 1.0f;
+    g.simulate.base_thickness_um_override  = (d.base_thickness_um_override > 0.0f) ? d.base_thickness_um_override : 0.0f;
+    g.simulate.base_refractive_index_override = (d.base_refractive_index_override > 1.0f) ? d.base_refractive_index_override : 0.0f;
+    g.simulate.base_support_mode           = d.base_support_mode;
     g.simulate.pressure_plate_reflectance  = d.pressure_plate_reflectance;
     g.simulate.coupler_self_scale          = d.coupler_self_scale;
     g.simulate.coupler_reach_scale         = d.coupler_reach_scale;
@@ -945,6 +956,7 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
     std::memcpy(&d, &in_d, in_d.struct_size);
     if (!allFinite({d.exposure_ev, d.bleach_bypass, d.print_exposure_ev,
                     d.emulsion_glow_scale, d.output_softness_scale,
+                    d.lens_bloom_strength, d.lens_bloom_sigma_px, d.lens_veiling_glare,
                     d.printer_lights_rgb[0], d.printer_lights_rgb[1], d.printer_lights_rgb[2],
                     d.ema_alpha, d.push_pull_stops, d.gate_width_mm, d.gate_height_mm,
                     d.wb_gains[0], d.wb_gains[1], d.wb_gains[2],
@@ -993,7 +1005,9 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
                     d.print_finish_highlights, d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance,
                     d.vc_magenta, d.vc_yellow,
                     d.print_hdr_headroom_stops, d.print_hdr_shoulder,
-                    d.print_hdr_specular_expand, d.print_hdr_highlight_chroma})) {
+                    d.print_hdr_specular_expand, d.print_hdr_highlight_chroma,
+                    d.interchange_base_d[0], d.interchange_base_d[1], d.interchange_base_d[2],
+                    d.base_thickness_um_override, d.base_refractive_index_override})) {
         err = "ff_stream_desc_t contains non-finite float (NaN/Inf)";
         return false;
     }
@@ -1001,6 +1015,8 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
     if (!toMediumKind(d.medium, sc.medium)) { err = "Invalid ff_medium_kind_t"; return false; }
     if (!toGamut(d.display_gamut, sc.display.gamut)) { err = "Invalid ff_display_gamut_t"; return false; }
     if (!toTransfer(d.display_transfer, sc.display.transfer)) { err = "Invalid ff_display_transfer_t"; return false; }
+
+    if (!applyLens(d, sc.lens, err)) return false;
 
     sc.simulate.stock_id        = d.stock_id ? d.stock_id : "vision500t";
     sc.simulate.exposure_ev     = d.exposure_ev;
@@ -1038,8 +1054,15 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
     sc.simulate.halation_source_colour      = d.halation_source_colour;
     sc.simulate.halation_haze_mm            = d.halation_haze_mm;
     sc.simulate.halation_rgb_gain           = {d.halation_rgb_gain[0], d.halation_rgb_gain[1], d.halation_rgb_gain[2]};
+    if (d.base_support_mode > FF_BASE_SUPPORT_GREY_BULK) {
+        err = "Invalid base_support_mode (must be 0..2)";
+        return false;
+    }
     sc.simulate.anti_halation_scale         = d.anti_halation_scale;
     sc.simulate.base_thickness_scale        = (d.base_thickness_scale > 0.0f) ? d.base_thickness_scale : 1.0f;
+    sc.simulate.base_thickness_um_override  = (d.base_thickness_um_override > 0.0f) ? d.base_thickness_um_override : 0.0f;
+    sc.simulate.base_refractive_index_override = (d.base_refractive_index_override > 1.0f) ? d.base_refractive_index_override : 0.0f;
+    sc.simulate.base_support_mode           = d.base_support_mode;
     sc.simulate.pressure_plate_reflectance  = d.pressure_plate_reflectance;
     sc.simulate.coupler_self_scale          = d.coupler_self_scale;
     sc.simulate.coupler_reach_scale         = d.coupler_reach_scale;
@@ -1052,6 +1075,11 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
     sc.simulate.print_correction            = d.print_correction;
     sc.meter_interval_frames                = std::min(d.meter_interval_frames, 60u);
     sc.realtime                             = (d.realtime != 0);
+    sc.still_quality                        = (d.still_quality != 0);
+    if (d.pipeline_stage < FF_STAGE_FULL || d.pipeline_stage > FF_STAGE_TEXTURE) { err = "Invalid ff_pipeline_stage_t"; return false; }
+    sc.stage              = static_cast<film::session::PipelineStage>(d.pipeline_stage);
+    sc.texture_stages     = d.texture_stages & static_cast<uint32_t>(FF_TEXTURE_ALL);
+    sc.interchange_base_d = {d.interchange_base_d[0], d.interchange_base_d[1], d.interchange_base_d[2]};
     sc.simulate.gate_rect_px                = {d.gate_rect_px[0], d.gate_rect_px[1], d.gate_rect_px[2], d.gate_rect_px[3]};
     sc.simulate.gate_radius_px              = d.gate_radius_px;
     sc.simulate.gate_corner_px              = d.gate_corner_px;
@@ -1572,6 +1600,8 @@ void ff_stream_desc_init_default(ff_stream_desc_t* desc) {
     desc->enable_mtf            = 1;
     desc->emulsion_glow_scale   = 1.0f;
     desc->output_softness_scale = 1.0f;
+    for (size_t i = 0; i < 81; ++i) desc->lens_custom_filter_trans[i] = 1.0f;
+    desc->texture_stages = FF_TEXTURE_ALL;
     desc->enable_halation       = 1;
     desc->enable_dir            = 1;
     desc->enable_grain          = 1;
@@ -2449,6 +2479,44 @@ ff_status_t ff_stream_render_metal_buffers(ff_session_stream_t session,
         return setError(FF_ERR_INTERNAL, e.what());
     } catch (...) {
         return setError(FF_ERR_INTERNAL, "Exception in ff_stream_render_metal_buffers");
+    }
+}
+
+ff_status_t ff_stream_read_metal_scene(ff_session_stream_t session,
+                                       const ff_ofx_metal_buffer_io_t* io,
+                                       const ff_stream_desc_t* desc,
+                                       uint32_t max_edge,
+                                       float* out_rgba,
+                                       uint32_t capacity_px,
+                                       uint32_t* out_width,
+                                       uint32_t* out_height)
+{
+    if (!session || !session->session || !io || !io->src_mtl_buffer || !desc || !out_rgba || !out_width || !out_height || max_edge == 0u) {
+        return setError(FF_ERR_INVALID_ARG, "ff_stream_read_metal_scene: invalid arg");
+    }
+    try {
+        if (!session->session->isPrepared()) {
+            return setError(FF_ERR_NOT_READY, "ff_stream_read_metal_scene: stream session not prepared");
+        }
+        film::session::StreamConfig sc{};
+        std::string err;
+        if (!translateStream(*desc, sc, err)) return setError(FF_ERR_INVALID_ARG, err);
+        uint32_t w = 0, h = 0;
+        const auto scene = session->session->readMetalScene(
+            io->external_mtl_queue, io->src_mtl_buffer, io->src_row_stride_bytes, io->flip_y != 0,
+            io->input_transfer_mode, io->input_mat3x3, sc.ofx_io_flags, max_edge, w, h);
+        if (scene.empty()) return setError(FF_ERR_GPU_FAILURE, "ff_stream_read_metal_scene: the GPU did not return the scene");
+        if (static_cast<uint64_t>(w) * h > capacity_px) {
+            return setError(FF_ERR_INVALID_ARG, "ff_stream_read_metal_scene: out_rgba is too small");
+        }
+        std::memcpy(out_rgba, scene.data(), scene.size() * sizeof(float));
+        *out_width = w;
+        *out_height = h;
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Exception in ff_stream_read_metal_scene");
     }
 }
 

@@ -6,6 +6,7 @@
 #include "film/assets/pack_loader.hpp"
 #include "film/core/types.hpp"
 #include "film/graph/render_graph.hpp"
+#include "film/physics/halation_physics.hpp"
 
 #include <algorithm>
 #include <array>
@@ -380,6 +381,17 @@ struct alignas(16) BlurMixParamsGPU {
 };
 static_assert(sizeof(BlurMixParamsGPU) == 64, "BlurMixParamsGPU layout mismatch");
 
+struct alignas(16) HalationRingParamsGPU {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t flags = 0; // bit0=per_channel_radii
+    uint32_t pad0 = 0;
+    float    ring_uv_x[4]   = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    ring_uv_y[4]   = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    alpha_inner[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+};
+static_assert(sizeof(HalationRingParamsGPU) == 64, "HalationRingParamsGPU layout mismatch");
+
 struct alignas(16) ScatterCombineParamsGPU {
     uint32_t out_width = 0;
     uint32_t out_height = 0;
@@ -416,7 +428,8 @@ struct alignas(16) DevelopPreDirParamsGPU {
     uint32_t polarity = 0;
     float    logh_min = -4.0f;
     float    logh_max = 3.0f;
-    float    halo_weights[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    halo_weights[4]   = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    direct_weights[4] = {1.0f, 1.0f, 1.0f, 0.0f};
     float    dmax_inv[4] = {0.25f, 0.25f, 0.25f, 0.0f};
     float    dir_kappa[4] = {1.0f, 1.0f, 1.0f, 0.0f};
     float    dir_gamma[4] = {1.0f, 1.0f, 1.0f, 0.0f};
@@ -431,7 +444,7 @@ struct alignas(16) DevelopPreDirParamsGPU {
     uint32_t pad1 = 0;
     uint32_t pad2 = 0;
 };
-static_assert(sizeof(DevelopPreDirParamsGPU) == 224, "DevelopPreDirParamsGPU layout mismatch");
+static_assert(sizeof(DevelopPreDirParamsGPU) == 240, "DevelopPreDirParamsGPU layout mismatch");
 
 struct alignas(16) EmulsionGrainParamsGPU {
     float    d_max_and_scale[4]        = {2.0f, 2.0f, 2.0f, 1.0f};
@@ -458,7 +471,8 @@ struct alignas(16) DevelopFinalizeEmulsionU16ParamsGPU {
     float                  logh_max = 3.0f;
     float                  bleach_bypass = 0.0f;
     uint32_t               frame_seed = 42;
-    float                  halo_weights[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float                  halo_weights[4]   = {0.0f, 0.0f, 0.0f, 0.0f};
+    float                  direct_weights[4] = {1.0f, 1.0f, 1.0f, 0.0f};
     uint32_t               dst_offset_x = 0;
     uint32_t               dst_offset_y = 0;
     uint32_t               grain_origin_x = 0;
@@ -467,7 +481,7 @@ struct alignas(16) DevelopFinalizeEmulsionU16ParamsGPU {
     float                  carrier_geom[4] = {0.0f, -1.0f, 0.0f, 1.0f};
     EmulsionGrainParamsGPU grain{};
 };
-static_assert(sizeof(DevelopFinalizeEmulsionU16ParamsGPU) == 192, "DevelopFinalizeEmulsionU16ParamsGPU layout mismatch");
+static_assert(sizeof(DevelopFinalizeEmulsionU16ParamsGPU) == 208, "DevelopFinalizeEmulsionU16ParamsGPU layout mismatch");
 
 struct alignas(16) DevelopFinalizeEmulsionMonoParamsGPU {
     uint32_t               out_width = 0;
@@ -489,7 +503,7 @@ struct alignas(16) DevelopFinalizeEmulsionMonoParamsGPU {
     uint32_t               dst_offset_y = 0;
     uint32_t               grain_origin_x = 0;
     uint32_t               grain_origin_y = 0;
-    uint32_t               pad2 = 0;
+    float                  direct_weight = 1.0f;
     float                  carrier_rect[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float                  carrier_geom[4] = {0.0f, -1.0f, 0.0f, 1.0f};
     EmulsionGrainParamsGPU grain{};
@@ -505,13 +519,14 @@ struct alignas(16) StreamDevelopParamsGPU {
     float                  logh_max = 3.0f;
     float                  bleach_bypass = 0.0f;
     uint32_t               frame_seed = 42;
-    float                  halo_weights[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float                  halo_weights[4]   = {0.0f, 0.0f, 0.0f, 0.0f};
+    float                  direct_weights[4] = {1.0f, 1.0f, 1.0f, 0.0f};
     float                  carrier_rect[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float                  carrier_geom[4] = {0.0f, -1.0f, 0.0f, 1.0f};
     float                  inline_mtf[4]   = {0.0f, 0.0f, 0.0f, 0.0f}; // xyz = per-channel blur blend, w = bilinear tap offset px (0=off)
     EmulsionGrainParamsGPU grain{};
 };
-static_assert(sizeof(StreamDevelopParamsGPU) == 160, "StreamDevelopParamsGPU layout mismatch");
+static_assert(sizeof(StreamDevelopParamsGPU) == 176, "StreamDevelopParamsGPU layout mismatch");
 
 // Tables of the real-time stream (UpstreamExposeBaked, StreamBake*, StreamDeliverBakedFrag).
 struct alignas(16) ExposeBakeParamsGPU {
@@ -556,21 +571,22 @@ struct alignas(16) BakeDeliverParamsGPU {
 static_assert(sizeof(BakeDeliverParamsGPU) == 32, "BakeDeliverParamsGPU layout mismatch");
 
 struct alignas(16) StreamBakedParamsGPU {
-    float    inv_size[4]     = {0.0f, 0.0f, 0.0f, 0.0f};
-    float    inline_mtf[4]   = {0.0f, 0.0f, 0.0f, 0.0f};
-    float    halo_weights[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float    curve_map[4]    = {0.0f, 0.0f, 0.0f, 0.0f};
-    float    table_scale[4]  = {1.0f, 1.0f, 1.0f, 0.0f};
-    float    table_bias[4]   = {0.0f, 0.0f, 0.0f, 0.0f};
-    float    dir_map_scale[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float    dir_map_bias[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float    grain_geom[4]   = {0.0f, 0.0f, 0.0f, 0.0f}; // x = grain level entries per level, zw = dither offset
-    float    grain_mix[4]    = {1.0f, 0.0f, 1.0f, 0.0f};
-    float    grain_tile[4]   = {0.0f, 0.0f, 1.0f, 1.0f};
-    int32_t  grain_cells[4]  = {0, 0, 0, 1};          // z = cells per row
-    uint32_t grain_flags[4]  = {0u, 0u, 0u, 0u};
+    float    inv_size[4]       = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    inline_mtf[4]     = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    halo_weights[4]   = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    direct_weights[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+    float    curve_map[4]      = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    table_scale[4]    = {1.0f, 1.0f, 1.0f, 0.0f};
+    float    table_bias[4]     = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    dir_map_scale[4]  = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    dir_map_bias[4]   = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    grain_geom[4]     = {0.0f, 0.0f, 0.0f, 0.0f}; // x = grain level entries per level, zw = dither offset
+    float    grain_mix[4]      = {1.0f, 0.0f, 1.0f, 0.0f};
+    float    grain_tile[4]     = {0.0f, 0.0f, 1.0f, 1.0f};
+    int32_t  grain_cells[4]    = {0, 0, 0, 1};          // z = cells per row
+    uint32_t grain_flags[4]    = {0u, 0u, 0u, 0u};
 };
-static_assert(sizeof(StreamBakedParamsGPU) == 208, "StreamBakedParamsGPU layout mismatch");
+static_assert(sizeof(StreamBakedParamsGPU) == 224, "StreamBakedParamsGPU layout mismatch");
 
 struct alignas(16) PackGrainParamsGPU {
     uint32_t tile_w = 1;
@@ -599,12 +615,13 @@ struct alignas(16) StreamScatterTapsParamsGPU {
     float    ret_row0[4]     = {1.0f, 0.0f, 0.0f, 0.0f};
     float    ret_row1[4]     = {0.0f, 1.0f, 0.0f, 0.0f};
     float    ret_row2[4]     = {0.0f, 0.0f, 1.0f, 0.0f};
-    float    halo_weights[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float    dir_row0[4]     = {0.0f, 0.0f, 0.0f, 0.0f};
-    float    dir_row1[4]     = {0.0f, 0.0f, 0.0f, 0.0f};
-    float    dir_row2[4]     = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    halo_weights[4]   = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    direct_weights[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+    float    dir_row0[4]       = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    dir_row1[4]       = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    dir_row2[4]       = {0.0f, 0.0f, 0.0f, 0.0f};
 };
-static_assert(sizeof(StreamScatterTapsParamsGPU) == 240, "StreamScatterTapsParamsGPU layout mismatch");
+static_assert(sizeof(StreamScatterTapsParamsGPU) == 256, "StreamScatterTapsParamsGPU layout mismatch");
 
 struct alignas(16) GrainCellsParamsGPU {
     int32_t  origin_x = 0;
@@ -660,12 +677,13 @@ struct alignas(16) PreDirBakedParamsGPU {
     uint32_t height = 0;
     float    curve_scale = 0.0f;
     float    curve_bias = 0.0f;
-    float    halo_weights[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    halo_weights[4]   = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    direct_weights[4] = {1.0f, 1.0f, 1.0f, 0.0f};
     float    dir_row0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float    dir_row1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float    dir_row2[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 };
-static_assert(sizeof(PreDirBakedParamsGPU) == 80, "PreDirBakedParamsGPU layout mismatch");
+static_assert(sizeof(PreDirBakedParamsGPU) == 96, "PreDirBakedParamsGPU layout mismatch");
 
 struct alignas(16) ViewingBpcParamsGPU {
     float white_xyz_and_strength[4] = {0.95045593f, 1.0f, 1.08905775f, 0.0f};
@@ -1288,16 +1306,35 @@ inline WideMtfTierASplit trySplitWideMtfToTierA(const ResolvedEmulsionMtf& mtf,
 
 // Shared physical parameter resolution helpers (single source of truth for Still & Stream!)
 struct ResolvedHalationParams {
+    // Summary scalars (for inspection / backward-compatible tests)
     float base_halo_mm = 0.35f;
     float weights_rgb[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float mono_weight = 0.0f;
-    // Two-lobe base-reflection near scatter (e.g. 0.035 mm inner scatter) & row-normalized return matrix.
     float near_halo_mm = 0.0f;
     float near_share   = 0.0f;
     float return_matrix[9] = {1.0f, 0.0f, 0.0f,
                               0.0f, 1.0f, 0.0f,
                               0.0f, 0.0f, 1.0f};
     bool  has_return_matrix = false;
+
+    // Physical per-channel multi-layer halation solver outputs:
+    float r_nominal[4]       = {0.0f, 0.0f, 0.0f, 0.0f};
+    float r_live[4]          = {0.0f, 0.0f, 0.0f, 0.0f};
+    float w_inner[4]         = {0.0f, 0.0f, 0.0f, 0.0f};
+    float w_ring[4]          = {0.0f, 0.0f, 0.0f, 0.0f};
+    float w_tail[4]          = {1.0f, 1.0f, 1.0f, 0.0f};
+    float near_share_rgb[4]  = {0.0f, 0.0f, 0.0f, 0.0f};
+    float alpha_inner_rgb[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float r_ring_mm[4]       = {0.0f, 0.0f, 0.0f, 0.0f};
+    float sigma_ring_mm[4]   = {0.0f, 0.0f, 0.0f, 0.0f};
+    float sigma_tail_mm[4]   = {0.14f, 0.14f, 0.14f, 0.0f};
+
+    bool  ring_active           = false;
+    bool  near_lobe_active      = false;
+    bool  base_lobe_active      = false;
+    bool  use_spectral_halo_lut = false;
+    uint64_t halo_sens_hash     = 0;
+    std::array<core::Spectrum81, 3> halo_spectral_sensitivities{};
 };
 
 inline ResolvedHalationParams resolveEffectiveHalation(const assets::ResolvedFilmStock& stock,
@@ -1311,95 +1348,99 @@ inline ResolvedHalationParams resolveEffectiveHalation(const assets::ResolvedFil
     if (!sim.enable_halation) return out;
 
     const bool isMono = (stock.material && stock.material->layout == core::DensityLayout::MonoSilver);
+    const bool isRev  = (stock.material && stock.material->polarity == core::FilmPolarity::Positive);
 
-    // Per-channel returned-to-direct exposure ratio r = [rR, rG, rB] from the stock profile.
-    float r[3] = {0.0f, 0.0f, 0.0f};
+    // Build physical optical stack specification from resolved stock + pack metadata.
+    physics::FilmOpticalStackSpec spec{};
+    spec.stock_hash = (stock.material ? stock.material->content_hash : 0ull)
+                    ^ (stock.runtime_revision * 0x9e3779b97f4a7c15ull);
+    spec.is_monochrome               = isMono;
+    spec.is_reversal                 = isRev;
+    spec.reference_illuminant_kelvin = stock.reference_illuminant_kelvin;
+    spec.backing_kind                = static_cast<physics::BackingKind>(std::min<uint8_t>(stock.backing_kind, 5u));
+    spec.base_thickness_um           = stock.base_thickness_um;
+    spec.base_refractive_index       = stock.base_refractive_index;
+    spec.base_haze_sigma_mm          = stock.base_haze_sigma_mm;
+    spec.emulsion_depths_um          = stock.emulsion_depths_um;
+    spec.has_backing_absorber        = stock.has_backing_absorber;
+    spec.backing_absorber_od         = stock.backing_absorber_od;
+    spec.spectral_sensitivities      = stock.spectral_sensitivities;
+    if (stock.material) {
+        spec.base_mask_spectrum = stock.material->base_mask_spectrum;
+    }
+    spec.has_stack_params = stock.has_halo_stack_params;
+    spec.stack_params     = stock.halo_stack_params;
+
     if (stock.has_halo_strength_rgb) {
-        for (int c = 0; c < 3; ++c) r[c] = std::max(stock.halo_strength_rgb[c], 0.0f);
+        for (int c = 0; c < 3; ++c) spec.nominal_halo_strength[c] = std::max(stock.halo_strength_rgb[c], 0.0f);
     } else {
-        // Legacy .ffpack fallback (no halo_strength_rgb vector): sum(halo_weights) is the red return ratio.
         float sumHaloW = 0.0f;
         for (float hw : stock.halo_weights) sumHaloW += std::max(hw, 0.0f);
         if (sumHaloW > 0.0f) {
-            r[0] = sumHaloW;
-            r[1] = isMono ? sumHaloW : (sumHaloW * 0.05f);
-            r[2] = isMono ? sumHaloW : 0.0f;
+            spec.nominal_halo_strength[0] = sumHaloW;
+            spec.nominal_halo_strength[1] = isMono ? sumHaloW : (sumHaloW * 0.05f);
+            spec.nominal_halo_strength[2] = isMono ? sumHaloW : 0.0f;
         }
     }
-
-    // Optional red reference override preserving stock channel ratios (matches HalationReturn.ratios).
-    if (sim.halation_return_ratio >= 0.0f) {
-        const float ratio = std::clamp(sim.halation_return_ratio, 0.0f, 1.0f);
-        if (ratio <= 0.0f) {
-            r[0] = r[1] = r[2] = 0.0f;
-        } else if (r[0] > 1e-8f) {
-            const float invRed = ratio / r[0];
-            r[0] = ratio;
-            r[1] *= invRed;
-            r[2] *= invRed;
-        } else {
-            r[0] = ratio;
-            r[1] = isMono ? ratio : 0.0f;
-            r[2] = isMono ? ratio : 0.0f;
-        }
-    }
-
-    const float ahScale = std::clamp(sim.anti_halation_scale, 0.0f, 4.0f);
-    const float ahMult = std::exp((1.0f - ahScale) * 0.8f);
-    const float plateMult = 1.0f + 0.8f * std::clamp(sim.pressure_plate_reflectance, 0.0f, 1.0f);
-    const float haloScale = ahMult * plateMult * std::clamp(sim.halation_scale, 0.0f, 100.0f);
-
-    const float g[3] = {
-        std::clamp(sim.halation_rgb_gain[0], 0.0f, 4.0f),
-        std::clamp(sim.halation_rgb_gain[1], 0.0f, 4.0f),
-        std::clamp(sim.halation_rgb_gain[2], 0.0f, 4.0f),
-    };
-    for (int c = 0; c < 3; ++c) {
-        r[c] = std::max(0.0f, r[c] * haloScale * g[c]);
-    }
-
-    const float sc = std::clamp(sim.halation_source_colour, 0.0f, 1.0f);
-    if (sc > 0.0f) {
-        const float top = std::max({r[0], r[1], r[2]});
-        for (int c = 0; c < 3; ++c) r[c] += sc * (top - r[c]);
-    }
-
-    // Energy-conserving returned-light mix share w = r / (1 + r) (matches Halation.mix(returning:)).
-    auto mixShare = [](float ret) noexcept -> float {
-        const float s = std::max(ret, 0.0f);
-        return std::clamp(s / (1.0f + s), 0.0f, 0.85f);
-    };
-    out.weights_rgb[0] = mixShare(r[0]);
-    out.weights_rgb[1] = mixShare(r[1]);
-    out.weights_rgb[2] = mixShare(r[2]);
-    out.weights_rgb[3] = 0.0f;
-    out.mono_weight = mixShare(r[1]);
-
-    // Two-lobe base-reflection halation (e.g. unbacked clear-support stocks with a primary TIR lobe
-    // ~0.34 mm and a multi-bounce tail ~0.90 mm). When halation_near_share < 0 (the default), a stock
-    // with two genuine base-reflection components (first lobe >= 0.08 mm so legacy 0.035 mm placeholders
-    // stay single-lobe) splits its return by stock.halo_weights[0] / (w0 + w1).
-    const bool hasTwoLobes = !isMono && stock.halo_components_mm.size() >= 2 &&
-        stock.halo_components_mm[0] > 0.0f && stock.halo_components_mm[0] < stockHaloMM;
-    if (hasTwoLobes) {
-        float nearShare = 0.0f;
-        if (std::isfinite(sim.halation_near_share) && sim.halation_near_share >= 0.0f) {
-            nearShare = std::clamp(sim.halation_near_share, 0.0f, 0.95f);
-        } else if (stock.halo_components_mm[0] >= 0.08f && stock.halo_weights.size() >= 2) {
+    spec.legacy_base_mm = stockHaloMM;
+    if (stock.halo_components_mm.size() >= 2 && stock.halo_components_mm[0] > 0.0f) {
+        spec.legacy_near_mm = stock.halo_components_mm[0];
+        if (stock.halo_weights.size() >= 2) {
             const float w0 = std::max(stock.halo_weights[0], 0.0f);
             const float w1 = std::max(stock.halo_weights[1], 0.0f);
-            if (w0 + w1 > 1e-8f) {
-                nearShare = std::clamp(w0 / (w0 + w1), 0.0f, 0.95f);
-            }
-        }
-        if (nearShare > 0.0f) {
-            out.near_halo_mm = std::hypot(stock.halo_components_mm[0] * thickScale, hazeMM);
-            out.near_share   = nearShare;
+            if (w0 + w1 > 1e-8f) spec.legacy_near_share = std::clamp(w0 / (w0 + w1), 0.0f, 0.95f);
         }
     }
 
-    // Row-normalized 3x3 cross-layer halation return matrix (off-diagonal chromatic bleed on bright highlights).
-    if (!isMono && stock.has_halo_return_matrix) {
+    physics::HalationLiveControls ctrl{};
+    ctrl.anti_halation_scale            = sim.anti_halation_scale;
+    ctrl.base_thickness_scale           = sim.base_thickness_scale;
+    ctrl.pressure_plate_reflectance     = sim.pressure_plate_reflectance;
+    ctrl.halation_haze_mm               = sim.halation_haze_mm;
+    ctrl.halation_scale                 = sim.halation_scale;
+    ctrl.halation_return_ratio          = sim.halation_return_ratio;
+    ctrl.halation_source_colour         = sim.halation_source_colour;
+    ctrl.halation_near_share            = sim.halation_near_share;
+    ctrl.halation_rgb_gain              = sim.halation_rgb_gain;
+    ctrl.base_thickness_um_override     = sim.base_thickness_um_override;
+    ctrl.base_refractive_index_override = sim.base_refractive_index_override;
+    ctrl.base_support_mode              = static_cast<physics::BaseSupportMode>(std::min<uint32_t>(sim.base_support_mode, 2u));
+
+    const physics::SolvedHalationPhysics solved = physics::solvePhysicalHalationCached(spec, ctrl);
+
+    for (int c = 0; c < 3; ++c) {
+        out.r_nominal[c]     = solved.r_nominal[c];
+        out.r_live[c]        = solved.r_live[c];
+        out.w_inner[c]       = solved.w_inner[c];
+        out.w_ring[c]        = solved.w_ring[c];
+        out.w_tail[c]        = solved.w_tail[c];
+        const float nearS    = std::clamp(solved.w_inner[c] + solved.w_ring[c], 0.0f, 1.0f);
+        out.near_share_rgb[c]  = nearS;
+        out.alpha_inner_rgb[c] = (nearS > 1e-6f) ? std::clamp(solved.w_inner[c] / nearS, 0.0f, 1.0f) : 1.0f;
+        out.r_ring_mm[c]       = solved.r_ring_mm[c];
+        out.sigma_ring_mm[c]   = solved.sigma_ring_mm[c];
+        out.sigma_tail_mm[c]   = solved.sigma_tail_mm[c];
+        const float dNorm      = 1.0f + std::min(solved.r_live[c], solved.r_nominal[c]);
+        out.weights_rgb[c]     = solved.r_live[c] / std::max(dNorm, 1e-6f);
+    }
+    out.mono_weight           = out.weights_rgb[0];
+    out.ring_active           = solved.ring_active;
+    out.near_lobe_active      = solved.near_lobe_active;
+    out.base_lobe_active      = solved.base_lobe_active;
+    out.use_spectral_halo_lut = solved.use_spectral_halo_lut;
+    out.halo_sens_hash        = solved.halo_sens_hash;
+    out.halo_spectral_sensitivities = solved.halo_spectral_sensitivities;
+
+    out.base_halo_mm = solved.sigma_tail_mm[0];
+    out.near_share   = out.near_lobe_active ? out.near_share_rgb[0] : 0.0f;
+    out.near_halo_mm = out.near_lobe_active
+        ? (out.ring_active ? std::hypot(solved.r_ring_mm[0], solved.sigma_ring_mm[0]) : solved.sigma_ring_mm[0])
+        : 0.0f;
+
+    // When true 81-band spectral halation launch LUT is active, cross-band behavior comes directly
+    // from S_c(lambda) * F_c(lambda) rather than a post-hoc flat-field 3x3 matrix bleed.
+    // Only fall back to legacy halo_return_matrix_3x3 when spectral launch is inactive.
+    if (!isMono && !out.use_spectral_halo_lut && stock.has_halo_return_matrix) {
         bool nonIdentity = false;
         for (int row = 0; row < 3; ++row) {
             float v[3] = {
@@ -1458,23 +1499,34 @@ inline ResolvedEmulsionTurbidity resolveEmulsionTurbidity(const assets::Resolved
     return out;
 }
 
-// Unified energy-conserving combination of Frieser emulsion turbidity + two-lobe base-reflection halation:
-//   E_total = (1 - W) * E_fine + W * (w_tn*E_tn + w_tw*E_tw + w_hn*M*E_hn + w_hb*M*E_hb)
-// where W = w_h + (1 - w_h) * w_t and w_tn + w_tw + w_hn + w_hb == 1.0 identically per channel.
+// Unified baseline-normalized additive combination of Frieser emulsion turbidity + physical
+// 3-component base-reflection halation (sub-critical inner disk + TIR ring + multi-bounce tail):
+//   d_norm[c] = 1 + min(r_live[c], r_nominal[c])
+//   directW[c]  = (1 - w_T[c]) / d_norm[c]
+//   scatterW[c] = (w_T[c] + r_live[c]) / d_norm[c]
+//   E_total = directW * E_fine + scatterW * (w_tn*E_tn + w_tw*E_tw + w_hn*E_hn + w_hb*E_hb)
+// At nominal/reduced halation (r <= r_0), directW + scatterW == 1.0 identically (0/255 uniform invariance).
+// When excess reflected photons open (r > r_0: remjet stripped, pressure plate, halation_scale > 1),
+// directW stays locked at (1 - w_T)/(1 + r_0) so sharp direct cores are never darkened or softened!
 struct ResolvedOpticalScatter {
     ResolvedEmulsionTurbidity turb{};
     ResolvedHalationParams    halo{};
-    float total_weights_rgb[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float total_mono_weight    = 0.0f;
-    float w_turb_near[4]       = {0.0f, 0.0f, 0.0f, 0.0f};
-    float w_turb_wide[4]       = {0.0f, 0.0f, 0.0f, 0.0f};
-    float w_halo_near[4]       = {0.0f, 0.0f, 0.0f, 0.0f};
-    float w_halo_base[4]       = {1.0f, 1.0f, 1.0f, 0.0f};
-    bool  active_turb_near     = false;
-    bool  active_turb_wide     = false;
-    bool  active_halo_near     = false;
-    bool  active_halo_base     = false;
-    bool  any_active           = false;
+    float direct_weights_rgb[4]  = {1.0f, 1.0f, 1.0f, 0.0f};
+    float scatter_weights_rgb[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float direct_mono_weight     = 1.0f;
+    float scatter_mono_weight    = 0.0f;
+    // Compatibility aliases matching scatter_weights_rgb / scatter_mono_weight
+    float total_weights_rgb[4]   = {0.0f, 0.0f, 0.0f, 0.0f};
+    float total_mono_weight      = 0.0f;
+    float w_turb_near[4]         = {0.0f, 0.0f, 0.0f, 0.0f};
+    float w_turb_wide[4]         = {0.0f, 0.0f, 0.0f, 0.0f};
+    float w_halo_near[4]         = {0.0f, 0.0f, 0.0f, 0.0f};
+    float w_halo_base[4]         = {1.0f, 1.0f, 1.0f, 0.0f};
+    bool  active_turb_near       = false;
+    bool  active_turb_wide       = false;
+    bool  active_halo_near       = false;
+    bool  active_halo_base       = false;
+    bool  any_active             = false;
 };
 
 inline ResolvedOpticalScatter resolveOpticalScatter(const assets::ResolvedFilmStock& stock,
@@ -1485,16 +1537,23 @@ inline ResolvedOpticalScatter resolveOpticalScatter(const assets::ResolvedFilmSt
     const bool isMono = (stock.material && stock.material->layout == core::DensityLayout::MonoSilver);
 
     for (int c = 0; c < 3; ++c) {
-        const float wH  = isMono ? out.halo.mono_weight : out.halo.weights_rgb[c];
-        const float wT  = isMono ? out.turb.mono_weight : out.turb.weights_rgb[c];
-        const float sT  = out.turb.near_share[c];
-        const float sH  = (out.halo.near_halo_mm > 1e-6f) ? out.halo.near_share : 0.0f;
-        const float aTN = (1.0f - wH) * wT * sT;
-        const float aTW = (1.0f - wH) * wT * (1.0f - sT);
-        const float aHN = wH * sH;
-        const float aHB = wH * (1.0f - sH);
+        const float wT    = isMono ? out.turb.mono_weight : out.turb.weights_rgb[c];
+        const float r0    = isMono ? out.halo.r_nominal[0] : out.halo.r_nominal[c];
+        const float rLive = isMono ? out.halo.r_live[0]    : out.halo.r_live[c];
+        const float dNorm = 1.0f + std::min(std::max(rLive, 0.0f), std::max(r0, 0.0f));
+        const float sT    = out.turb.near_share[c];
+        const float sH    = out.halo.near_lobe_active ? out.halo.near_share_rgb[isMono ? 0 : c] : 0.0f;
+
+        const float aTN = wT * sT;
+        const float aTW = wT * (1.0f - sT);
+        const float aHN = rLive * sH;
+        const float aHB = rLive * (1.0f - sH);
         const float sum = aTN + aTW + aHN + aHB;
-        out.total_weights_rgb[c] = std::clamp(sum, 0.0f, 0.85f);
+
+        out.direct_weights_rgb[c]  = (1.0f - wT) / dNorm;
+        out.scatter_weights_rgb[c] = sum / dNorm;
+        out.total_weights_rgb[c]   = out.scatter_weights_rgb[c];
+
         if (sum > 1e-7f) {
             const float inv = 1.0f / sum;
             out.w_turb_near[c] = aTN * inv;
@@ -1513,7 +1572,9 @@ inline ResolvedOpticalScatter resolveOpticalScatter(const assets::ResolvedFilmSt
             out.w_halo_base[c] = 1.0f;
         }
     }
-    out.total_mono_weight = out.total_weights_rgb[0];
+    out.direct_mono_weight  = out.direct_weights_rgb[0];
+    out.scatter_mono_weight = out.scatter_weights_rgb[0];
+    out.total_mono_weight   = out.scatter_mono_weight;
     return out;
 }
 
@@ -1627,6 +1688,7 @@ inline StreamScatterCombineParamsGPU buildStreamScatterCombineParams(
     bool blur_tn_inline,
     const float tn_sigma[3], int32_t tn_radius,
     const WideMtfTierASplit* mtf_wide,
+    float out_effective_direct_w[4],
     float out_effective_halo_w[4]) noexcept {
     StreamScatterCombineParamsGPU p{};
     p.out_width  = out_w;
@@ -1660,12 +1722,15 @@ inline StreamScatterCombineParamsGPU buildStreamScatterCombineParams(
     if (hasMw && p.mw_radius > 0) fillGauss5(p.w_mw, mtf_wide->tier_a_sigma, p.mw_radius);
 
     for (int c = 0; c < 3; ++c) {
-        const float wScat = scatter.total_weights_rgb[c];
+        const float wDir  = scatter.direct_weights_rgb[c];
+        const float wScat = scatter.scatter_weights_rgb[c];
         const float wWide = hasMw ? std::clamp(mtf_wide->wide_share[c], 0.0f, 1.0f) : 0.0f;
-        const float wEff  = std::clamp(wScat + (1.0f - wScat) * wWide, 0.0f, 1.0f);
-        out_effective_halo_w[c] = wEff;
-        const float scatScale = (wEff > 1e-7f) ? (wScat / wEff) : 1.0f;
-        const float wideScale = (wEff > 1e-7f) ? (((1.0f - wScat) * wWide) / wEff) : 0.0f;
+        const float wDirEff  = wDir * (1.0f - wWide);
+        const float wScatEff = wScat + wDir * wWide;
+        out_effective_direct_w[c] = wDirEff;
+        out_effective_halo_w[c]   = wScatEff;
+        const float scatScale = (wScatEff > 1e-7f) ? (wScat / wScatEff) : 1.0f;
+        const float wideScale = (wScatEff > 1e-7f) ? ((wDir * wWide) / wScatEff) : 0.0f;
         p.w_turb_near[c] = scatter.w_turb_near[c] * scatScale;
         p.w_turb_wide[c] = scatter.w_turb_wide[c] * scatScale;
         p.w_halo_near[c] = scatter.w_halo_near[c] * scatScale;
@@ -1675,7 +1740,53 @@ inline StreamScatterCombineParamsGPU buildStreamScatterCombineParams(
         p.ret_row1[c]    = scatter.halo.return_matrix[3 + c];
         p.ret_row2[c]    = scatter.halo.return_matrix[6 + c];
     }
-    out_effective_halo_w[3] = 0.0f;
+    out_effective_direct_w[3] = 0.0f;
+    out_effective_halo_w[3]   = 0.0f;
+    return p;
+}
+
+inline HalationRingParamsGPU buildHalationRingParams(const ResolvedHalationParams& halo,
+                                                     uint32_t width, uint32_t height,
+                                                     float gate_width_mm) noexcept {
+    HalationRingParamsGPU p{};
+    p.width  = std::max(width, 1u);
+    p.height = std::max(height, 1u);
+    const float gateW   = std::max(gate_width_mm, 1.0f);
+    const float pxPerMM = static_cast<float>(p.width) / gateW;
+    const float invW    = 1.0f / static_cast<float>(p.width);
+    const float invH    = 1.0f / static_cast<float>(p.height);
+
+    float rLiveMax = 0.0f;
+    int   domCh    = 0;
+    for (int c = 0; c < 3; ++c) {
+        if (halo.r_live[c] > rLiveMax) {
+            rLiveMax = halo.r_live[c];
+            domCh    = c;
+        }
+    }
+    // Only consider channels carrying >= 5% of peak halation return when deciding whether
+    // chromatic per-channel ring taps (73 fetches/px vs 25) are visually warranted.
+    const float sigThresh = std::max(1e-6f, 0.05f * rLiveMax);
+
+    float rMin = 1e9f, rMax = 0.0f;
+    for (int c = 0; c < 3; ++c) {
+        const float rPx = std::max(halo.r_ring_mm[c], 0.0f) * pxPerMM;
+        p.ring_uv_x[c]   = rPx * invW;
+        p.ring_uv_y[c]   = rPx * invH; // Isotropic pixel pitch keeps circular rings round at every aspect ratio!
+        p.alpha_inner[c] = std::clamp(halo.alpha_inner_rgb[c], 0.0f, 1.0f);
+        if (halo.r_live[c] > sigThresh && rPx > 1e-4f) {
+            rMin = std::min(rMin, rPx);
+            rMax = std::max(rMax, rPx);
+        }
+    }
+    // Enable per-channel chromatic dispersion path only when significant active channels differ by > 2%
+    if (rMax > 1e-4f && rMin < 1e8f && (rMax - rMin) > 0.02f * rMax) {
+        p.flags = 1u;
+    } else {
+        // Shared 25-tap path reads ring_uv_x.x / ring_uv_y.x: use dominant channel's exact caustic radius
+        p.ring_uv_x[0] = p.ring_uv_x[domCh];
+        p.ring_uv_y[0] = p.ring_uv_y[domCh];
+    }
     return p;
 }
 
@@ -1763,15 +1874,15 @@ inline ScatterBlurSet computeScatterBlurParams(const ResolvedOpticalScatter& sca
              scatter.active_turb_wide);
 
     fillPair(out.bh_hn, out.bv_hn, topo.tier_b_w, topo.tier_b_h,
-             compensateBoxDownsampleSigma(scatter.halo.near_halo_mm * pxPerMM_B, topo.stride_b),
-             compensateBoxDownsampleSigma(scatter.halo.near_halo_mm * 0.57f * pxPerMM_B, topo.stride_b),
-             compensateBoxDownsampleSigma(scatter.halo.near_halo_mm * 0.28f * pxPerMM_B, topo.stride_b),
+             compensateBoxDownsampleSigma(scatter.halo.sigma_ring_mm[0] * pxPerMM_B, topo.stride_b),
+             compensateBoxDownsampleSigma(scatter.halo.sigma_ring_mm[1] * pxPerMM_B, topo.stride_b),
+             compensateBoxDownsampleSigma(scatter.halo.sigma_ring_mm[2] * pxPerMM_B, topo.stride_b),
              scatter.active_halo_near);
 
     fillPair(out.bh_hb, out.bv_hb, topo.tier_c_w, topo.tier_c_h,
-             compensateBoxDownsampleSigma(scatter.halo.base_halo_mm * pxPerMM_C, topo.stride_c),
-             compensateBoxDownsampleSigma(scatter.halo.base_halo_mm * 0.57f * pxPerMM_C, topo.stride_c),
-             compensateBoxDownsampleSigma(scatter.halo.base_halo_mm * 0.28f * pxPerMM_C, topo.stride_c),
+             compensateBoxDownsampleSigma(scatter.halo.sigma_tail_mm[0] * pxPerMM_C, topo.stride_c),
+             compensateBoxDownsampleSigma(scatter.halo.sigma_tail_mm[1] * pxPerMM_C, topo.stride_c),
+             compensateBoxDownsampleSigma(scatter.halo.sigma_tail_mm[2] * pxPerMM_C, topo.stride_c),
              scatter.active_halo_base);
 
     return out;
@@ -1877,12 +1988,12 @@ inline ResolvedGrainParams resolveEffectiveGrain(const assets::ResolvedFilmStock
     // midtones while eliminating anti-correlated purple/magenta grain blotches in blue skies.
     // Intentionally uncalibrated/artistic low-rho stocks (< 0.30, e.g. Phoenix 200) keep their
     // authored value. Color reversal slides view positive dyes directly without negative unmixing,
-    // so they retain physical ~0.15 base dye-cloud independence. Explicit grain_luma_corr_override
-    // and grain_colour_scale still override cleanly.
+    // retaining natural tri-pack optical/dye-overlap coherence (~0.28 base) without excess yellow/blue
+    // chroma speckle. Explicit grain_luma_corr_override and grain_colour_scale still override cleanly.
     const bool isColorNeg = (stock.material &&
                              stock.material->polarity == core::FilmPolarity::Negative &&
                              stock.material->layout != core::DensityLayout::MonoSilver);
-    constexpr float kReversalBaseRho = 0.15f;
+    constexpr float kReversalBaseRho = 0.28f;
     const float clampedStockRho = std::clamp(stock.grain_luma_corr_share, 0.0f, 0.999f);
     const float colorNegRho = (clampedStockRho >= 0.30f)
         ? (1.0f - 0.40f * (1.0f - clampedStockRho))
@@ -2087,6 +2198,15 @@ struct alignas(16) MediumMtf2DParamsGPU {
     float    w4_pad[4]    = {0.0f, 0.0f, 0.0f, 0.0f};
 };
 static_assert(sizeof(MediumMtf2DParamsGPU) == 80, "MediumMtf2DParamsGPU must match MediumMtfDensity2D.slang");
+
+struct alignas(16) PipelineStageParamsGPU {
+    uint32_t width           = 0;
+    uint32_t height          = 0;
+    float    carry_sign      = 1.0f;
+    float    bleach_bypass   = 0.0f;
+    float    base_density[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+};
+static_assert(sizeof(PipelineStageParamsGPU) == 32, "PipelineStageParamsGPU must match PipelineStage.slang");
 
 inline MediumMtf2DParamsGPU buildMediumMtf2DParams(uint32_t src_width,
                                                    uint32_t src_height,

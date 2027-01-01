@@ -212,6 +212,11 @@ bool validatePackTables(const AssetPack* root, const char** section = nullptr) n
                 os->halo_return_matrix_3x3()->size() != 9) {
                 return false;
             }
+            if (os->backing_kind() > 5u) return false;
+            if (os->halo_stack_params() && os->halo_stack_params()->size() != 0) {
+                if (os->halo_stack_params()->size() != 14u) return false;
+                if (!validateBoundedFloatVector(os->halo_stack_params(), 0.0f, 500.0f)) return false;
+            }
         }
     }
 
@@ -1140,7 +1145,28 @@ std::optional<ResolvedFilmStock> resolveFilmStockIn(const AssetPack* root,
         out.material->nominal_midtone_gamma = unpushedRef->material->nominal_midtone_gamma;
     }
 
+    if (bs) {
+        out.base_thickness_um     = std::clamp(bs->thickness_um(), 20.0f, 1000.0f);
+        out.base_refractive_index = std::clamp(bs->refractive_index(), 1.30f, 2.00f);
+        out.base_haze_sigma_mm    = std::max(0.0f, bs->haze_sigma_mm());
+        if (bs->backing_absorber()) {
+            out.has_backing_absorber = true;
+            out.backing_absorber_od  = evaluateSpectralCurve(bs->backing_absorber());
+        }
+    }
+
     if (os) {
+        if (os->emulsion_depths_um() && os->emulsion_depths_um()->size() > 0) {
+            if (os->emulsion_depths_um()->size() == 1) {
+                const float d = std::max(0.0f, os->emulsion_depths_um()->Get(0));
+                out.emulsion_depths_um = {d, d, d};
+            } else {
+                for (size_t c = 0; c < 3; ++c) {
+                    out.emulsion_depths_um[c] = (c < os->emulsion_depths_um()->size())
+                        ? std::max(0.0f, os->emulsion_depths_um()->Get(c)) : 0.0f;
+                }
+            }
+        }
         if (os->mtf_sigma_mm()) {
             for (size_t c = 0; c < std::min<size_t>(os->mtf_sigma_mm()->size(), 3); ++c)
                 out.mtf_sigma_mm[c] = os->mtf_sigma_mm()->Get(c);
@@ -1191,6 +1217,13 @@ std::optional<ResolvedFilmStock> resolveFilmStockIn(const AssetPack* root,
             out.has_halo_return_matrix = true;
             for (size_t i = 0; i < 9; ++i) {
                 out.halo_return_matrix_3x3[i] = std::clamp(os->halo_return_matrix_3x3()->Get(i), 0.0f, 1.0f);
+            }
+        }
+        out.backing_kind = os->backing_kind();
+        if (os->halo_stack_params() && os->halo_stack_params()->size() == 14u) {
+            out.has_halo_stack_params = true;
+            for (size_t i = 0; i < 14u; ++i) {
+                out.halo_stack_params[i] = os->halo_stack_params()->Get(static_cast<flatbuffers::uoffset_t>(i));
             }
         }
     }

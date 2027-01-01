@@ -251,10 +251,16 @@ void main() {
   test('the shortcuts dialog lists its rows', () {
     final rows = shortcutRows(editor, mac: false);
     expect(rows.first, ('Open images', 'Ctrl+O'));
-    expect(rows[1], ('Export', 'Ctrl+E'));
-    expect(rows[2], ('Undo', 'Ctrl+Z'));
-    expect(rows[4].$2, 'Ctrl+Shift+A');
-    expect(rows.length, 20);
+    expect(rows[1], ('Photo library', 'L'));
+    expect(rows[2], ('Export', 'Ctrl+E'));
+    expect(rows[3], ('Undo', 'Ctrl+Z'));
+    expect(rows[5].$2, 'Ctrl+Shift+A');
+    expect(rows.length, 25);
+    expect(rows, contains(('Hide or show every panel', 'Tab')));
+    expect(rows, contains(('Photo strip', 'Ctrl+Alt+P')));
+    // ⌃⌘S has no Ctrl form, so it is the Mac's alone.
+    expect(rows.any((r) => r.$1 == 'Film stocks'), isFalse);
+    expect(shortcutRows(editor, mac: true), contains(('Film stocks', '⌃⌘S')));
     expect(rows.last, ('Reset adjustment', 'Double-click slider'));
   });
 

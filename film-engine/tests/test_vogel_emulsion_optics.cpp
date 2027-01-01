@@ -255,11 +255,14 @@ int main(int argc, char** argv) {
             FilmSimulateParams sim{};
             sim.stock_id = "cinestill800t";
             const auto sc = resolveOpticalScatter(*cs800, sim);
-            EXPECT_TRUE(sc.active_halo_near && sc.active_halo_base && sc.halo.has_return_matrix,
-                        "cinestill800t activates both physical base-reflection lobes (near + wide) & 3x3 return matrix by default");
-            EXPECT_TRUE(sc.halo.near_halo_mm >= 0.25f && sc.halo.base_halo_mm >= 0.70f &&
+            std::printf("  [cinestill800t solved] near=%.3fmm (r_ring=%.3f sig_ring=%.3f) tail=%.3fmm wR=%.4f nearShare=%.3f\n",
+                        sc.halo.near_halo_mm, sc.halo.r_ring_mm[0], sc.halo.sigma_ring_mm[0],
+                        sc.halo.base_halo_mm, sc.halo.weights_rgb[0], sc.halo.near_share);
+            EXPECT_TRUE(sc.active_halo_near && sc.active_halo_base && sc.halo.ring_active && sc.halo.use_spectral_halo_lut,
+                        "cinestill800t activates physical TIR ring + multi-bounce tail & 81-band spectral halation launch by default");
+            EXPECT_TRUE(sc.halo.near_halo_mm >= 0.25f && sc.halo.base_halo_mm >= 0.50f &&
                             sc.halo.weights_rgb[0] > 0.15f && sc.halo.near_share >= 0.5f,
-                        "cinestill800t derives wide multi-bounce clear-support lobes (~0.34/0.90 mm) and physical return strength");
+                        "cinestill800t derives physical TIR caustic ring (~0.33 mm), multi-bounce tail (~0.54 mm), and return strength");
 
             if (auto v500 = ctx.pack().resolveFilmStock("vision500t"); v500) {
                 FilmSimulateParams vSim{};
@@ -788,6 +791,291 @@ int main(int argc, char** argv) {
             dev.destroyTexture(outDef);
             dev.destroyTexture(outWide);
             dev.destroyTexture(outNear);
+        }
+    }
+
+    // =========================================================================
+    // Test 7: Physical Film-Stack Halation (TIR Caustic Ring, 81-Band Spectral
+    //         Launch, Remjet Stripping, Pressure Plate, Format Support,
+    //         Maskless Phoenix 200, Additive Blend, ROI & Stream Parity)
+    // =========================================================================
+    std::cout << "--- Test 7: Physical Film-Stack Halation Physics & Chemistry Suite ---\n";
+    {
+        auto cs800 = ctx.pack().resolveFilmStock("cinestill800t");
+        auto v500  = ctx.pack().resolveFilmStock("vision500t");
+        auto phx   = ctx.pack().resolveFilmStock("phoenix200");
+        auto tx400 = ctx.pack().resolveFilmStock("trix400");
+        EXPECT_TRUE(cs800.has_value() && v500.has_value() && phx.has_value() && tx400.has_value(),
+                    "resolve cinestill800t, vision500t, phoenix200, and trix400");
+
+        if (cs800 && v500 && phx && tx400) {
+            // 7a. Analytical solver physics: Remjet stripping, Pressure Plate shielding, Format overrides, Phoenix 200
+            {
+                FilmSimulateParams vIntact{}, vStripped{}, vPP{};
+                vIntact.stock_id   = "vision500t"; vIntact.anti_halation_scale = 1.0f;
+                vStripped.stock_id = "vision500t"; vStripped.anti_halation_scale = 0.0f;
+                vPP.stock_id       = "vision500t"; vPP.anti_halation_scale = 1.0f; vPP.pressure_plate_reflectance = 0.85f;
+                const auto hVIntact   = resolveEffectiveHalation(*v500, vIntact);
+                const auto hVStripped = resolveEffectiveHalation(*v500, vStripped);
+                const auto hVPP       = resolveEffectiveHalation(*v500, vPP);
+                std::printf("  [vision500t remjet] intact rR=%.5f ring=%d | stripped rR=%.4f ring=%d | intact+PP rR=%.5f\n",
+                            hVIntact.r_live[0], int(hVIntact.ring_active),
+                            hVStripped.r_live[0], int(hVStripped.ring_active),
+                            hVPP.r_live[0]);
+                EXPECT_TRUE(!hVIntact.ring_active && hVIntact.r_live[0] < 0.002f,
+                            "intact Vision3 500T remjet suppresses TIR caustic ring and keeps rR < 0.002");
+                EXPECT_TRUE(hVStripped.ring_active && hVStripped.r_live[0] > 0.12f,
+                            "stripping Vision3 500T remjet (anti_halation_scale=0) opens TIR caustic ring & strong red return");
+                EXPECT_TRUE(std::abs(hVPP.r_live[0] - hVIntact.r_live[0]) < 1e-4f,
+                            "opaque carbon remjet completely shields camera pressure-plate bounce");
+
+                FilmSimulateParams csNoPP{}, csHiPP{};
+                csNoPP.stock_id = "cinestill800t"; csNoPP.pressure_plate_reflectance = 0.0f;
+                csHiPP.stock_id = "cinestill800t"; csHiPP.pressure_plate_reflectance = 0.85f;
+                const auto hCs0  = resolveEffectiveHalation(*cs800, csNoPP);
+                const auto hCsPP = resolveEffectiveHalation(*cs800, csHiPP);
+                std::printf("  [cinestill800t PP] pp=0 rR=%.4f wIn=%.3f | pp=0.85 rR=%.4f wIn=%.3f\n",
+                            hCs0.r_live[0], hCs0.w_inner[0], hCsPP.r_live[0], hCsPP.w_inner[0]);
+                EXPECT_TRUE(hCsPP.r_live[0] > hCs0.r_live[0] * 1.15f && hCsPP.w_inner[0] > hCs0.w_inner[0] + 0.05f,
+                            "pressure plate on unbacked clear support significantly increases sub-critical inner return");
+
+                // 81-band spectral centroid shift: halation red launch is redder than direct red sensitivity
+                double directNum = 0.0, directDen = 0.0, haloNum = 0.0, haloDen = 0.0;
+                for (size_t i = 0; i < kSpectralBands; ++i) {
+                    const double wl = 380.0 + 5.0 * static_cast<double>(i);
+                    const double sd = std::max(0.0, static_cast<double>(cs800->spectral_sensitivities[0][i]));
+                    const double sh = std::max(0.0, static_cast<double>(hCs0.halo_spectral_sensitivities[0][i]));
+                    directNum += wl * sd; directDen += sd;
+                    haloNum   += wl * sh; haloDen   += sh;
+                }
+                const double cDirect = directNum / std::max(directDen, 1e-12);
+                const double cHalo   = haloNum   / std::max(haloDen,   1e-12);
+                std::printf("  [cinestill800t spectral] R centroid: direct=%.2f nm -> halo=%.2f nm\n", cDirect, cHalo);
+                EXPECT_TRUE(cHalo >= cDirect + 0.5,
+                            "81-band halation launch shifts R spectral sensitivity centroid red-ward through emulsion chemistry");
+
+                // Format support physics: Tri-X 400 across 35mm GreyBase vs 120 ClearRearAH (100 um) vs 4x5 ESTAR (190 um, n=1.64)
+                FilmSimulateParams tx35{}, tx120{}, tx45{};
+                tx35.stock_id  = "trix400";
+                tx120.stock_id = "trix400"; tx120.base_thickness_um_override = 100.0f; tx120.base_refractive_index_override = 1.48f; tx120.base_support_mode = 1u;
+                tx45.stock_id  = "trix400"; tx45.base_thickness_um_override  = 190.0f; tx45.base_refractive_index_override  = 1.64f; tx45.base_support_mode  = 1u;
+                const auto hTx35  = resolveEffectiveHalation(*tx400, tx35);
+                const auto hTx120 = resolveEffectiveHalation(*tx400, tx120);
+                const auto hTx45  = resolveEffectiveHalation(*tx400, tx45);
+                std::printf("  [trix400 format] 35mm(grey) r=%.4f ring=%.3fmm | 120(100um) r=%.4f ring=%.3fmm | 4x5(190um ESTAR) r=%.4f ring=%.3fmm\n",
+                            hTx35.r_live[0], hTx35.r_ring_mm[0],
+                            hTx120.r_live[0], hTx120.r_ring_mm[0],
+                            hTx45.r_live[0], hTx45.r_ring_mm[0]);
+                EXPECT_TRUE(hTx120.r_ring_mm[0] > 0.15f && hTx45.r_ring_mm[0] > hTx120.r_ring_mm[0] * 1.25f,
+                            "4x5 ESTAR (190 um, n=1.64) has wider TIR caustic radius than 120 acetate (100 um, n=1.48)");
+
+                // Phoenix 200 maskless unbacked warm orange-yellow halation vs masked CineStill 800T
+                FilmSimulateParams phxSim{};
+                phxSim.stock_id = "phoenix200";
+                const auto hPhx = resolveEffectiveHalation(*phx, phxSim);
+                const float phxGR = hPhx.r_live[1] / std::max(hPhx.r_live[0], 1e-6f);
+                const float csGR  = hCs0.r_live[1] / std::max(hCs0.r_live[0], 1e-6f);
+                std::printf("  [phoenix200 maskless] r=(%.4f, %.4f, %.4f) G/R=%.3f vs cinestill G/R=%.3f ring=%d\n",
+                            hPhx.r_live[0], hPhx.r_live[1], hPhx.r_live[2], phxGR, csGR, int(hPhx.ring_active));
+                EXPECT_TRUE(hPhx.ring_active && hPhx.r_live[0] > 0.15f && hPhx.r_live[1] > 0.04f && phxGR > csGR * 4.0f,
+                            "maskless unbacked Phoenix 200 exhibits strong warm orange-yellow halation (G/R >> masked CineStill)");
+
+                // Tap-path dispatch gating: red-dominated CineStill uses 25-tap shared path (flags==0),
+                // while multi-channel maskless Phoenix 200 retains 73-tap chromatic ring dispersion (flags==1).
+                const auto rpCs  = buildHalationRingParams(hCs0, 960u, 540u, 36.0f);
+                const auto rpPhx = buildHalationRingParams(hPhx, 960u, 540u, 36.0f);
+                EXPECT_TRUE((rpCs.flags & 1u) == 0u && rpCs.ring_uv_x[0] > 0.005f,
+                            "red-dominated CineStill 800T takes fast 25-tap shared TIR ring path with dominant red radius");
+                EXPECT_TRUE((rpPhx.flags & 1u) == 1u,
+                            "multi-channel maskless Phoenix 200 keeps chromatic per-channel TIR ring dispersion");
+            }
+
+            // 7b. GPU 2D TIR Caustic Ring Profile, Isotropic Aspect Symmetry, and Still vs Stream Parity
+            {
+                constexpr uint32_t S = 512u;
+                std::vector<float> pt(static_cast<size_t>(S) * S * 4u, 0.01f);
+                for (uint32_t y = 0; y < S; ++y) {
+                    for (uint32_t x = 0; x < S; ++x) {
+                        const size_t o = (static_cast<size_t>(y) * S + x) * 4u;
+                        pt[o + 3] = 1.0f;
+                        // Compact 2x2 px bright tungsten point source at center (256, 256)
+                        if (x >= S / 2u - 1u && x <= S / 2u && y >= S / 2u - 1u && y <= S / 2u) {
+                            pt[o + 0] = 200.0f;
+                            pt[o + 1] = 100.0f;
+                            pt[o + 2] = 40.0f;
+                        }
+                    }
+                }
+                auto ptTex = uploadSceneRGBA32F(dev, S, S, pt, "TirRingPoint");
+                auto outStill  = dev.createTexture({S, S, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
+                                                    TextureUsage::RenderTarget | TextureUsage::CopySrc, "TirRingStill"});
+                auto outStream = dev.createTexture({S, S, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
+                                                    TextureUsage::RenderTarget | TextureUsage::CopySrc, "TirRingStream"});
+                auto outRoi    = dev.createTexture({128u, 128u, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
+                                                    TextureUsage::RenderTarget | TextureUsage::CopySrc, "TirRingRoi"});
+
+                StillSession st(ctx);
+                UnifiedGraphConfig g{};
+                g.simulate.stock_id            = "cinestill800t";
+                g.simulate.gate_width_mm       = 12.0f; // 42.67 px/mm -> r_ring ~ 0.33 mm ~ 14 px
+                g.simulate.gate_height_mm      = 12.0f;
+                g.simulate.enable_grain        = false;
+                g.simulate.enable_mtf          = false; // Isolate pure base-reflection TIR caustic ring!
+                g.simulate.enable_dir          = false;
+                g.simulate.enable_halation     = true;
+                g.simulate.emulsion_glow_scale = 0.0f;
+                g.medium                       = SessionMediumKind::DigitalOutput;
+                EXPECT_TRUE(st.render(ptTex, 0x71A0001ull, g, outStill).ok, "TIR ring point-source still render");
+                auto px = readbackRGBA8(dev, outStill, S, S);
+                auto redAt = [&](uint32_t x, uint32_t y) {
+                    return static_cast<int>(px[(static_cast<size_t>(y) * S + x) * 4u]);
+                };
+                const uint32_t cx = S / 2u, cy = S / 2u;
+                const int rBg    = redAt(32u, cy);
+                const int rInner = redAt(cx + 5u, cy);  // ~0.12 mm (inside critical cone)
+                const int rPeakR = redAt(cx + 14u, cy); // ~0.33 mm (TIR caustic ring peak, +X)
+                const int rPeakD = redAt(cx, cy + 14u); // ~0.33 mm (TIR caustic ring peak, +Y)
+                std::printf("  [cinestill800t 2D TIR ring] bg=%d inner(0.12mm)=%d ring+X(0.33mm)=%d ring+Y(0.33mm)=%d\n",
+                            rBg, rInner, rPeakR, rPeakD);
+                EXPECT_TRUE(rPeakR > rInner + 10 && rPeakR > rBg + 40,
+                            "point-source halation exhibits true 2D annular TIR caustic peak outside sub-critical inner shelf");
+                EXPECT_TRUE(std::abs(rPeakR - rPeakD) <= 3,
+                            "2D TIR caustic ring is circularly isotropic between X and Y axes");
+
+                // ROI seam parity across the caustic ring
+                RoiRect roi{cx - 64u, cy - 64u, 128u, 128u};
+                EXPECT_TRUE(st.render(ptTex, 0x71A0001ull, g, outRoi, roi).ok, "TIR ring ROI render");
+                auto pxRoi = readbackRGBA8(dev, outRoi, 128u, 128u);
+                int maxRoiDiff = 0;
+                for (uint32_t y = 0; y < 128u; ++y) {
+                    for (uint32_t x = 0; x < 128u; ++x) {
+                        for (int c = 0; c < 3; ++c) {
+                            int a = pxRoi[(static_cast<size_t>(y) * 128u + x) * 4u + static_cast<size_t>(c)];
+                            int b = px[(static_cast<size_t>(roi.y + y) * S + (roi.x + x)) * 4u + static_cast<size_t>(c)];
+                            maxRoiDiff = std::max(maxRoiDiff, std::abs(a - b));
+                        }
+                    }
+                }
+                std::printf("  [cinestill800t TIR ring ROI parity] maxDiff=%d/255\n", maxRoiDiff);
+                EXPECT_TRUE(maxRoiDiff == 0, "TIR caustic ring maintains 0/255 ROI parity");
+
+                // Still vs Stream parity with TIR ring + spectral launch LUT
+                StreamSession str(ctx);
+                StreamConfig scfg{};
+                scfg.simulate = g.simulate;
+                scfg.medium   = g.medium;
+                scfg.enable_temporal_stats = false;
+                EXPECT_TRUE(str.prepare(S, S, PixelFormat::RGBA8Unorm, scfg), "TIR ring stream prepare");
+                EXPECT_TRUE(str.renderFrame(ptTex, scfg, outStream).ok, "TIR ring stream render");
+                auto pxS = readbackRGBA8(dev, outStream, S, S);
+                int maxStrDiff = 0;
+                for (size_t i = 0; i < px.size(); i += 4u) {
+                    for (int c = 0; c < 3; ++c) {
+                        maxStrDiff = std::max(maxStrDiff, std::abs(int(px[i + c]) - int(pxS[i + c])));
+                    }
+                }
+                std::printf("  [cinestill800t TIR ring Still vs Stream] maxDiff=%d/255\n", maxStrDiff);
+                EXPECT_TRUE(maxStrDiff <= 2, "TIR ring + spectral launch matches Still vs Stream within <= 2/255");
+
+                dev.destroyTexture(ptTex);
+                dev.destroyTexture(outStill);
+                dev.destroyTexture(outStream);
+                dev.destroyTexture(outRoi);
+            }
+
+            // 7c. Spectral Launch Purity (pure blue source does not cause bogus red bleed) +
+            //     Uniform Neutral Field 0/255 Invariance + Additive Core Non-Darkening
+            {
+                constexpr uint32_t W = 256u, H = 64u;
+                std::vector<float> blueBar(static_cast<size_t>(W) * H * 4u, 0.01f);
+                std::vector<float> redBar(static_cast<size_t>(W) * H * 4u, 0.01f);
+                std::vector<float> grey(static_cast<size_t>(W) * H * 4u, 0.18f);
+                for (uint32_t y = 0; y < H; ++y) {
+                    for (uint32_t x = 0; x < W; ++x) {
+                        const size_t o = (static_cast<size_t>(y) * W + x) * 4u;
+                        blueBar[o + 3] = redBar[o + 3] = grey[o + 3] = 1.0f;
+                        if (x >= W / 2u - 6u && x <= W / 2u + 6u) {
+                            blueBar[o + 0] = 0.01f; blueBar[o + 1] = 0.01f; blueBar[o + 2] = 40.0f;
+                            redBar[o + 0]  = 40.0f; redBar[o + 1]  = 0.01f; redBar[o + 2]  = 0.01f;
+                        }
+                    }
+                }
+                auto texBlue = uploadSceneRGBA32F(dev, W, H, blueBar, "SpecHaloBlue");
+                auto texRed  = uploadSceneRGBA32F(dev, W, H, redBar,  "SpecHaloRed");
+                auto texGrey = uploadSceneRGBA32F(dev, W, H, grey,    "SpecHaloGrey");
+                auto outA = dev.createTexture({W, H, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
+                                               TextureUsage::RenderTarget | TextureUsage::CopySrc, "SpecHaloOutA"});
+                auto outB = dev.createTexture({W, H, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
+                                               TextureUsage::RenderTarget | TextureUsage::CopySrc, "SpecHaloOutB"});
+
+                StillSession st(ctx);
+                UnifiedGraphConfig g{};
+                g.simulate.stock_id            = "cinestill800t";
+                g.simulate.gate_width_mm       = 16.0f;
+                g.simulate.gate_height_mm      = 4.0f;
+                g.simulate.enable_grain        = false;
+                g.simulate.enable_mtf          = false;
+                g.simulate.enable_dir          = false;
+                g.simulate.emulsion_glow_scale = 0.0f;
+                g.medium                       = SessionMediumKind::DigitalOutput;
+
+                EXPECT_TRUE(st.render(texRed,  0x5EC001ull, g, outA).ok, "spectral launch red bar");
+                EXPECT_TRUE(st.render(texBlue, 0x5EC002ull, g, outB).ok, "spectral launch blue bar");
+                auto pxR = readbackRGBA8(dev, outA, W, H);
+                auto pxB = readbackRGBA8(dev, outB, W, H);
+                const size_t probe = (static_cast<size_t>(H / 2u) * W + (W / 2u + 12u)) * 4u;
+                const size_t far   = (static_cast<size_t>(H / 2u) * W + 8u) * 4u;
+                const int dR_from_red  = int(pxR[probe + 0]) - int(pxR[far + 0]);
+                const int dR_from_blue = int(pxB[probe + 0]) - int(pxB[far + 0]);
+                std::printf("  [spectral launch] red bar dR=%+d | pure blue bar dR=%+d\n", dR_from_red, dR_from_blue);
+                EXPECT_TRUE(dR_from_red >= 80 && dR_from_blue <= 6,
+                            "81-band spectral launch produces crimson glow from red light without bogus bleed from pure blue");
+
+                // Uniform 18% grey field invariance: halation ON (nominal) vs OFF must be 0/255
+                UnifiedGraphConfig gOff = g;
+                gOff.simulate.enable_halation = false;
+                EXPECT_TRUE(st.render(texGrey, 0x5EC003ull, g,    outA).ok, "uniform grey halation ON");
+                EXPECT_TRUE(st.render(texGrey, 0x5EC003ull, gOff, outB).ok, "uniform grey halation OFF");
+                auto pxGOn  = readbackRGBA8(dev, outA, W, H);
+                auto pxGOff = readbackRGBA8(dev, outB, W, H);
+                int maxGreyDiff = 0;
+                for (size_t i = 0; i < pxGOn.size(); ++i) {
+                    maxGreyDiff = std::max(maxGreyDiff, std::abs(int(pxGOn[i]) - int(pxGOff[i])));
+                }
+                std::printf("  [cinestill800t uniform grey invariance] maxDiff=%d/255\n", maxGreyDiff);
+                EXPECT_TRUE(maxGreyDiff == 0, "baseline-normalized additive halation preserves 0/255 uniform neutral field invariance");
+
+                // Additive blend non-darkening: boosting halation_scale from 1x -> 4x MUST NOT darken the highlight core!
+                UnifiedGraphConfig gBoost = g;
+                gBoost.simulate.halation_scale = 4.0f;
+                // Use a mid-bright highlight (+1 EV red bar) so the core is below shoulder saturation
+                std::vector<float> midBar(static_cast<size_t>(W) * H * 4u, 0.02f);
+                for (uint32_t y = 0; y < H; ++y) {
+                    for (uint32_t x = 0; x < W; ++x) {
+                        const size_t o = (static_cast<size_t>(y) * W + x) * 4u;
+                        midBar[o + 3] = 1.0f;
+                        if (x >= W / 2u - 1u && x <= W / 2u + 1u) {
+                            midBar[o + 0] = 0.50f; midBar[o + 1] = 0.50f; midBar[o + 2] = 0.50f;
+                        }
+                    }
+                }
+                auto texMid = uploadSceneRGBA32F(dev, W, H, midBar, "AdditiveCoreTest");
+                EXPECT_TRUE(st.render(texMid, 0x5EC004ull, g,      outA).ok, "additive core 1x");
+                EXPECT_TRUE(st.render(texMid, 0x5EC004ull, gBoost, outB).ok, "additive core 4x");
+                auto pxC1 = readbackRGBA8(dev, outA, W, H);
+                auto pxC4 = readbackRGBA8(dev, outB, W, H);
+                const size_t core = (static_cast<size_t>(H / 2u) * W + W / 2u) * 4u;
+                std::printf("  [additive core] halation 1x core R=%d -> 4x core R=%d\n", int(pxC1[core]), int(pxC4[core]));
+                EXPECT_TRUE(int(pxC4[core]) >= int(pxC1[core]),
+                            "additive halation return never darkens sharp highlight core when boosting halation_scale");
+
+                dev.destroyTexture(texBlue);
+                dev.destroyTexture(texRed);
+                dev.destroyTexture(texGrey);
+                dev.destroyTexture(texMid);
+                dev.destroyTexture(outA);
+                dev.destroyTexture(outB);
+            }
         }
     }
 

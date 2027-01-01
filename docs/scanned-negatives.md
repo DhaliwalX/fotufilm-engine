@@ -344,8 +344,8 @@ in one place (`WebNativeEdit.Negative.balance`, `.plain` and `.strayLight`):
   balance solutions (`HostDeveloper+Vogel.swift`) while bypassing multi-octave density denoising on
   non-noise interactive `draft` frames and snapping to full quality and resolution on release. The
   Darkroom inspector also charts a live RGB tone curve and output histogram (`toneCurve` /
-  `ToneCurveChart`) matching film simulation mode, while the left sidebar shows library directories
-  directly (`NegativeFoldersPanel`) and film selection lives in the **Negative** inspector section.
+  `ToneCurveChart`) matching film simulation mode, while the library's folders lie beside the
+  picture (`NegativeFoldersPanel`) and film selection lives in the **Negative** inspector section.
 - **Backlight anchoring & per-channel RGB flare.** Setting `borderAnchor` to `backlight` allows
   sampling unobstructed bare lamp light (an empty carrier or sprocket hole) when no clear film
   rebate is visible; the chosen stock's modelled base+mask transmittance under the active scan
@@ -477,7 +477,7 @@ scans: automatic levels, local contrast, clipping and prior inversion cannot be 
 same for a scan already open as a photograph, and goes back. The two decode differently, so the
 file is imported again in place; its crop, orientation and lens correction stay.
 
-The film chosen in the film library is the film the scan is read as; only negative films
+The film chosen under **Negative** is the film the scan is read as; only negative films
 are offered. A black-and-white scan starts on a black-and-white film. Any other starts on the
 film already chosen, else on Portra 400, with the films its clear base looks like suggested
 beside it. The scan is measured against its clear film base: estimated from the thinnest film of the scan, or
@@ -528,8 +528,9 @@ return one frame or the whole roll to their own colour.
 With **Normal**, the scan is read without a film and edited as a plain positive photograph.
 Each channel's density above the clear base is balanced on the frame's neutral and taken back
 to scene light along a negative of gamma 0.6 with a toe, the densest end landing on diffuse
-white and the clear film on black (`PlainNegativeScan`); an edit saved with the first reading
-runs along a straight line. Every photo control then applies; no print simulation does.
+white and the clear film on black (`PlainNegativeScan`). The holder, which passes no light, is
+white, and light clearer than the clear film black. An edit saved with the first
+reading runs along a straight line. Every photo control then applies; no print simulation does.
 
 Those densities then take the print exactly as a simulated negative does: every output
 medium, lamp, screen conversion and print frame applies, and an enlarged paper is timed

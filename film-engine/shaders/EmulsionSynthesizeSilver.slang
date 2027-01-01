@@ -55,22 +55,31 @@ float silverMottleCorner(int2 c, uint sBase)
     return hashToGauss2(h ^ 0x13579BDFu, h ^ 0x2468ACE0u).x;
 }
 
-float evalSilverMottle(uint2 g, float cycles, uint seed, uint record)
+float silverMottleOctave(float2 p, int n, uint sBase)
 {
-    int n = max(int(round(cycles)), 2);
-    float2 p = (float2(g) + float2(0.5f)) * (float(n) / float(gParams.tile_side));
     int2 i0 = int2(floor(p));
     float2 f = p - float2(i0);
     float2 u = f * f * f * (f * (f * 6.0f - 15.0f) + 10.0f);
     int2 c0 = int2(wrapSilver(i0.x, n), wrapSilver(i0.y, n));
     int2 c1 = int2(wrapSilver(i0.x + 1, n), wrapSilver(i0.y + 1, n));
-    uint sBase = seed ^ ((750u + record) * 0x9E3779B9u);
 
     float v00 = silverMottleCorner(int2(c0.x, c0.y), sBase);
     float v10 = silverMottleCorner(int2(c1.x, c0.y), sBase);
     float v01 = silverMottleCorner(int2(c0.x, c1.y), sBase);
     float v11 = silverMottleCorner(int2(c1.x, c1.y), sBase);
     return lerp(lerp(v00, v10, u.x), lerp(v01, v11, u.x), u.y) * 1.67f;
+}
+
+float evalSilverMottle(uint2 g, float cycles, uint seed, uint record)
+{
+    int n0 = max(int(round(cycles)), 3);
+    int n1 = max(n0 * 2, 6);
+    float2 uv = (float2(g) + float2(0.5f)) * (1.0f / float(gParams.tile_side));
+    uint s0 = seed ^ ((750u + record) * 0x9E3779B9u);
+    uint s1 = seed ^ ((787u + record) * 0x85EBCA6Bu);
+    float m0 = silverMottleOctave(uv * float(n0), n0, s0);
+    float m1 = silverMottleOctave(uv * float(n1) + float2(0.41f, 0.59f), n1, s1);
+    return 0.78f * m0 + 0.6258f * m1;
 }
 
 [shader("compute")]
@@ -87,14 +96,18 @@ void emulsionSynthesizeSilver(uint3 tid : SV_DispatchThreadID)
         float2(float(tid.x) + 0.75f, float(tid.y) + 0.75f)
     };
 
-    // Single-emulsion shared silver demand across all 4 sublayers (exact Boolean union!).
-    float demTotalA[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float demTotalB[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    // 3D Multi-Depth Stacked Silver Optical Density across 4 physical depth strata:
+    // Each stratum saturates softly at its own metallic silver ceiling `sub[b].capacity`
+    // and strata stack additively in optical density (transmittance multiplies through the
+    // 10-15 um gelatin depth -> organic multi-level silver grain with natural kurtosis!).
+    float dTotalA[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float dTotalB[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
     float mottleMult = 1.0f;
     if (gParams.mottle_amp > 1e-4f) {
         float mot = evalSilverMottle(tid.xy, gParams.mottle_cycles, gParams.seed, gParams.record_index);
-        mottleMult = max(1.0f + gParams.mottle_amp * mot, 0.35f);
+        float amp = min(gParams.mottle_amp, 0.45f);
+        mottleMult = exp(clamp(amp * mot - 0.5f * amp * amp, -1.2f, 1.2f));
     }
 
     for (uint b = 0u; b < 4u; ++b) {
@@ -107,12 +120,13 @@ void emulsionSynthesizeSilver(uint3 tid : SV_DispatchThreadID)
         float lobeOff = max(gParams.sub[b].lobe_offset_texels, 0.0f);
         float cs      = max(gParams.sub[b].cell_size_texels, 1.0f);
         float edge    = gParams.sub[b].edge * mottleMult;
+        float subCap  = max(gParams.sub[b].capacity, 0.15f);
         float eccMax  = max(gParams.sub[b].ecc_max, 1.0f);
         int   cells   = int(gParams.sub[b].cells);
 
-        // Coarse clumps (sigma >= 0.85 texels) are already Nyquist-clean at 1 sample/texel (4x faster!).
-        bool  useSub4 = (sigma < 0.85f);
-        float reach   = 3.2f * sigma * sqrt(eccMax) + 1.15f * lobeOff + 0.5f;
+        // Coarse filaments (sigma >= 0.90 texels) are Nyquist-clean at 1 sample/texel; fine filaments use 2x2 sub-sampling.
+        bool  useSub4 = (sigma < 0.90f);
+        float reach   = 3.0f * sigma * sqrt(eccMax) + 1.25f * lobeOff + 0.5f;
         float invTwoSig2 = 0.5f / (sigma * sigma);
 
         int cx0 = int(floor((float(tid.x) - reach) / cs));
@@ -124,6 +138,8 @@ void emulsionSynthesizeSilver(uint3 tid : SV_DispatchThreadID)
         uint countSeed   = gParams.seed ^ ((streamBase + 1u) * 0x9E3779B9u);
         uint crystalSeed = gParams.seed ^ ((streamBase + 0u) * 0x9E3779B9u);
 
+        float demSubA[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        float demSubB[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         float scalarAddA = 0.0f;
         float scalarAddB = 0.0f;
 
@@ -156,23 +172,23 @@ void emulsionSynthesizeSilver(uint3 tid : SV_DispatchThreadID)
                         continue;
                     }
 
-                    // Gamma(4) clump silver mass mark.
+                    // Gamma(3) metallic silver crystal mass mark (broader organic dispersion CV=0.577).
                     float m = 0.0f;
                     m -= log(max(hashToUnitFloat(pcgHash(cryKey ^ ((first + 3u) * 0x9E3779B9u))), 1e-6f));
                     m -= log(max(hashToUnitFloat(pcgHash(cryKey ^ ((first + 4u) * 0x9E3779B9u))), 1e-6f));
                     m -= log(max(hashToUnitFloat(pcgHash(cryKey ^ ((first + 5u) * 0x9E3779B9u))), 1e-6f));
-                    m -= log(max(hashToUnitFloat(pcgHash(cryKey ^ ((first + 6u) * 0x9E3779B9u))), 1e-6f));
-                    float peak = edge * (m * 0.25f);
+                    float peak = edge * (m * 0.33333334f);
 
                     float ang0 = hashToUnitFloat(pcgHash(cryKey ^ ((first + 7u) * 0x9E3779B9u))) * 6.28318530718f;
                     bool hitA = (devDraw < fracA);
                     bool hitB = (devDraw < fracB);
 
-                    // 3 jagged overlapping filamentary lobes per silver clump -> organic metallic silhouette!
-                    for (uint l = 0u; l < 3u; ++l) {
-                        uint lh = pcgHash(cryKey ^ ((first + 8u + l) * 0x9E3779B9u));
-                        float ang = ang0 + float(l) * 2.09439510239f + (hashToUnitFloat(lh) - 0.5f) * 1.05f;
-                        float off = lobeOff * (0.35f + 0.80f * hashToUnitFloat(pcgHash(lh ^ 0xA24BAED4u)));
+                    // 4 irregular Neyman-Scott solvent-aggregated silver filaments per cluster!
+                    for (uint l = 0u; l < 4u; ++l) {
+                        uint lh = pcgHash(cryKey ^ ((first + 6u + l) * 0x9E3779B9u));
+                        float ang = ang0 + float(l) * 1.57079632679f + (hashToUnitFloat(lh) - 0.5f) * 1.25f;
+                        float off = lobeOff * (0.20f + 1.00f * hashToUnitFloat(pcgHash(lh ^ 0xA24BAED4u)));
+                        float lobeWt = 0.55f + 0.90f * hashToUnitFloat(pcgHash(lh ^ 0x517CC1B7u));
                         float cPhi = cos(ang);
                         float sPhi = sin(ang);
                         float lx = px + off * cPhi;
@@ -188,7 +204,7 @@ void emulsionSynthesizeSilver(uint3 tid : SV_DispatchThreadID)
                             float lu = cPhi * dx + sPhi * dy;
                             float lv = -sPhi * dx + cPhi * dy;
                             float r2 = lu * lu * invA2 + lv * lv * invB2;
-                            float val = peak * exp(-r2 * invTwoSig2);
+                            float val = (peak * lobeWt) * exp(-r2 * invTwoSig2);
                             if (hitA) scalarAddA += val;
                             if (hitB) scalarAddB += val;
                         } else {
@@ -198,9 +214,9 @@ void emulsionSynthesizeSilver(uint3 tid : SV_DispatchThreadID)
                                 float lu = cPhi * dx + sPhi * dy;
                                 float lv = -sPhi * dx + cPhi * dy;
                                 float r2 = lu * lu * invA2 + lv * lv * invB2;
-                                float val = peak * exp(-r2 * invTwoSig2);
-                                if (hitA) demTotalA[s] += val;
-                                if (hitB) demTotalB[s] += val;
+                                float val = (peak * lobeWt) * exp(-r2 * invTwoSig2);
+                                if (hitA) demSubA[s] += val;
+                                if (hitB) demSubB[s] += val;
                             }
                         }
                     }
@@ -209,22 +225,26 @@ void emulsionSynthesizeSilver(uint3 tid : SV_DispatchThreadID)
         }
 
         if (!useSub4) {
+            float dA = subCap * (1.0f - exp(-scalarAddA));
+            float dB = subCap * (1.0f - exp(-scalarAddB));
             for (uint s = 0u; s < 4u; ++s) {
-                demTotalA[s] += scalarAddA;
-                demTotalB[s] += scalarAddB;
+                dTotalA[s] += dA;
+                dTotalB[s] += dB;
+            }
+        } else {
+            for (uint s = 0u; s < 4u; ++s) {
+                dTotalA[s] += subCap * (1.0f - exp(-demSubA[s]));
+                dTotalB[s] += subCap * (1.0f - exp(-demSubB[s]));
             }
         }
     }
 
-    // Shared single-coat opaque Boolean silver extinction + exact Beer-Lambert sub-sample transmittance average!
-    float cap = max(gParams.shared_cap, 1.0f);
+    // Exact Beer-Lambert sub-sample linear transmittance average across all 4 stacked 3D silver strata!
     float tA = 0.0f;
     float tB = 0.0f;
     for (uint s = 0u; s < 4u; ++s) {
-        float dA = cap * (1.0f - exp(-demTotalA[s]));
-        float dB = cap * (1.0f - exp(-demTotalB[s]));
-        tA += exp(-kLn10 * dA);
-        tB += exp(-kLn10 * dB);
+        tA += exp(-kLn10 * dTotalA[s]);
+        tB += exp(-kLn10 * dTotalB[s]);
     }
     tA *= 0.25f;
     tB *= 0.25f;

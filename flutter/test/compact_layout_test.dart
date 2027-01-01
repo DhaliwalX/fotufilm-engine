@@ -74,6 +74,18 @@ void main() {
     });
   });
 
+  test('widened again, the window has its inspector back, unless it was folded away', () {
+    final editor = phone();
+    final layout = editor.layout..railPressed(Panel.film);
+    layout.layOut(1400);
+    expect((editor.inspectorOpen, editor.filmOpen), (true, false));
+    layout.toggleInspector();
+    layout.layOut(390);
+    layout.railPressed(Panel.light);
+    layout.layOut(1400);
+    expect(editor.inspectorOpen, isFalse);
+  });
+
   group('the compact dock', () {
     test('its grabber sets the height, within the room left for the picture', () {
       final layout = phone().layout;

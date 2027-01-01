@@ -111,6 +111,9 @@ kUnfittedCatalogMtf = {
     "hp5plus400":           ([0.0076, 0.0076, 0.0076],   [0.0028, 0.0028, 0.0028],   [0.52, 0.52, 0.52]),
     "delta3200":            ([0.0125, 0.0125, 0.0125],   [0.0045, 0.0045, 0.0045],   [0.62, 0.62, 0.62]),
     "fp4plus125":           ([0.0052, 0.0052, 0.0052],   [0.0020, 0.0020, 0.0020],   [0.48, 0.48, 0.48]),
+    "delta400":             ([0.0062, 0.0062, 0.0062],   [0.0024, 0.0024, 0.0024],   [0.45, 0.45, 0.45]),
+    "panfplus50":           ([0.0042, 0.0042, 0.0042],   [0.0017, 0.0017, 0.0017],   [0.40, 0.40, 0.40]),
+    "sfx200":               ([0.0076, 0.0076, 0.0076],   [0.0028, 0.0028, 0.0028],   [0.52, 0.52, 0.52]),
     "acros100":             ([0.0042, 0.0042, 0.0042],   [0.0016, 0.0016, 0.0016],   [0.35, 0.35, 0.35]),
     "agfachrome50":         ([0.0105, 0.0105, 0.0105],   [0.0030, 0.0030, 0.0030],   [0.38, 0.38, 0.38]),
     "agfachrome200":        ([0.0145, 0.0145, 0.0145],   [0.0043, 0.0043, 0.0043],   [0.44, 0.44, 0.44]),
@@ -139,6 +142,33 @@ def derive_emulsion_turbidity(stock_json: dict, iso: float, is_mono: bool, is_re
                 "turb_strength_rgb": [round(v, 6) for v in wt],
             }
 
+    # Grain morphology (tabular vs cubic angular exponent q) and physical coating thickness/depths
+    q0 = 2.0
+    em_um = 10.0 if is_mono else 18.0
+    rec_depths_um = None
+    lt = stock_json.get("layeredTransport")
+    if isinstance(lt, dict):
+        ang = lt.get("angularExponent")
+        if isinstance(ang, list) and len(ang) > 0:
+            a0 = ang[0]
+            if isinstance(a0, (int, float)):
+                q0 = max(0.0, float(a0))
+            elif isinstance(a0, list) and len(a0) > 0:
+                q0 = max(0.0, float(a0[54] if 54 < len(a0) else a0[-1]))
+        lyrs = lt.get("layers")
+        if isinstance(lyrs, list) and len(lyrs) > 0 and isinstance(lyrs[0], dict):
+            t0 = float(lyrs[0].get("thicknessMM", 0.0))
+            if t0 > 0.0 and t0 < 0.06:
+                em_um = min(max(t0 * 1000.0, 4.0), 60.0)
+        rd = lt.get("recordDepthMM")
+        if isinstance(rd, list) and len(rd) >= 3:
+            d0 = float(rd[0]) * 1000.0
+            if d0 > 1e-3:
+                rec_depths_um = [max(0.5, float(rd[c]) * 1000.0) for c in range(3)]
+
+    morph = min(max(1.0 - 0.14 * min(max((q0 - 2.0) / 2.0, -0.35), 1.0), 0.84), 1.05)
+    thick_scale = min(max(em_um / (10.0 if is_mono else 18.0), 0.75), 1.25)
+
     speed_t = min(max(math.log2(max(iso, 25.0) / 100.0), -1.5), 5.0)
     speed_norm = min(max((speed_t + 1.0) / 4.0, 0.0), 1.35)
     if is_refl:
@@ -147,20 +177,25 @@ def derive_emulsion_turbidity(stock_json: dict, iso: float, is_mono: bool, is_re
         sh = [0.62, 0.62, 0.62]
         wt = [0.22, 0.17, 0.12]
     elif is_mono:
-        w = min(max(0.11 + 0.09 * speed_norm, 0.0), 0.45)
-        sn = [0.016 + 0.008 * speed_norm]
-        sw = [0.044 + 0.024 * speed_norm]
+        w = min(max((0.11 + 0.09 * speed_norm) * morph, 0.0), 0.45)
+        sn = [(0.016 + 0.008 * speed_norm) * thick_scale]
+        sw = [(0.044 + 0.024 * speed_norm) * thick_scale]
         sh = [0.62]
         wt = [w]
     else:
         rev_w = 0.72 if is_rev else 1.0
         rev_sn = 0.90 if is_rev else 1.0
         rev_sw = 0.88 if is_rev else 1.0
-        w_r = (0.14 + 0.11 * speed_norm) * rev_w
-        sn_r = (0.017 + 0.007 * speed_norm) * rev_sn
-        sw_r = (0.048 + 0.020 * speed_norm) * rev_sw
+        w_r = (0.14 + 0.11 * speed_norm) * rev_w * morph
+        sn_r = (0.017 + 0.007 * speed_norm) * rev_sn * thick_scale
+        sw_r = (0.048 + 0.020 * speed_norm) * rev_sw * thick_scale
         w_ratios = [1.0, 0.70, 0.48]
         s_ratios = [1.0, 0.78, 0.58]
+        if rec_depths_um is not None:
+            for c in (1, 2):
+                dr = min(max(rec_depths_um[c] / rec_depths_um[0], 0.15), 1.0)
+                s_ratios[c] = 0.5 * s_ratios[c] + 0.5 * (dr ** 0.45)
+                w_ratios[c] = 0.5 * w_ratios[c] + 0.5 * (dr ** 0.55)
         sn = [sn_r * s_ratios[c] for c in range(3)]
         sw = [sw_r * s_ratios[c] for c in range(3)]
         sh = [0.62, 0.62, 0.62]
@@ -171,6 +206,177 @@ def derive_emulsion_turbidity(stock_json: dict, iso: float, is_mono: bool, is_re
         "turb_wide_sigma_mm": [round(v, 6) for v in sw],
         "turb_near_share": [round(v, 6) for v in sh],
         "turb_strength_rgb": [round(v, 6) for v in wt],
+    }
+
+
+def extract_halo_stack_meta(stock_json: dict, is_mono: bool, is_rev: bool, is_refl: bool,
+                            base_spec: list, hal_strength: list,
+                            default_thickness_um: float, default_n: float,
+                            default_depths_um: list) -> dict:
+    """Extract physical backing architecture, 81-band absorber OD, support thickness/index, and 14-float stack spec."""
+    def sample_band(c, band: int, default: float) -> float:
+        if isinstance(c, (int, float)):
+            return float(c)
+        if isinstance(c, list) and len(c) > 0:
+            return float(c[band] if band < len(c) else c[-1])
+        return default
+
+    thickness_um = float(default_thickness_um)
+    refractive_index = float(default_n)
+    em_um = 10.0 if is_mono else 18.0
+    depths_um = [8.0, 8.0, 8.0] if is_mono else [float(default_depths_um[0]), float(default_depths_um[1]), float(default_depths_um[2])]
+    q = [2.01, 2.01, 2.01]
+    cap_p = 0.5
+    ah_od_81 = [0.0] * kSpectralBands
+    base_bulk_od = 0.005
+    has_fixed_rear = False
+    fixed_rear_refl = 0.0
+    has_lt = False
+    has_pre_abs = False
+    has_post_abs = False
+    max_bulk_od = 0.0
+
+    lt = stock_json.get("layeredTransport")
+    if isinstance(lt, dict) and isinstance(lt.get("layers"), list) and len(lt["layers"]) > 0:
+        has_lt = True
+        layers_raw = lt["layers"]
+        rd = lt.get("recordDepthMM")
+        if isinstance(rd, list) and len(rd) > 0:
+            if is_mono:
+                d0 = max(1.0, float(rd[0]) * 1000.0)
+                depths_um = [d0, d0, d0]
+            elif len(rd) >= 3:
+                depths_um = [max(1.0, float(rd[c]) * 1000.0) for c in range(3)]
+        ang = lt.get("angularExponent")
+        if isinstance(ang, list) and len(ang) > 0:
+            for c in range(3):
+                src = ang[c] if c < len(ang) else ang[0]
+                q[c] = min(max(sample_band(src, 54, 2.01), 0.5), 6.0)
+        cap = lt.get("captureProbability")
+        if isinstance(cap, list) and len(cap) > 0:
+            cap_p = min(max(sample_band(cap[0], 54, 0.5), 0.05), 1.0)
+        rr = lt.get("rearReflectance")
+        if rr is not None:
+            has_fixed_rear = True
+            fixed_rear_refl = min(max(sample_band(rr, 54, 0.0), 0.0), 1.0)
+
+        support_idx = -1
+        for idx, ly in enumerate(layers_raw):
+            if isinstance(ly, dict) and ly.get("id") == "support":
+                support_idx = idx
+                break
+        if support_idx < 0:
+            best_t = 0.05
+            for idx, ly in enumerate(layers_raw):
+                if isinstance(ly, dict):
+                    t_mm = float(ly.get("thicknessMM", 0.0))
+                    if t_mm >= best_t:
+                        best_t = t_mm
+                        support_idx = idx
+
+        if isinstance(layers_raw[0], dict) and support_idx != 0:
+            t0 = float(layers_raw[0].get("thicknessMM", 0.0))
+            if t0 > 0.0:
+                em_um = min(max(t0 * 1000.0, 4.0), 60.0)
+
+        if support_idx >= 0 and isinstance(layers_raw[support_idx], dict):
+            sup = layers_raw[support_idx]
+            st_mm = max(0.02, float(sup.get("thicknessMM", thickness_um * 1e-3)))
+            thickness_um = round(st_mm * 1000.0, 4)
+            refractive_index = round(min(max(sample_band(sup.get("refractiveIndex"), 42, default_n), 1.35), 1.85), 5)
+            sup_od = min(max(sample_band(sup.get("absorptionPerMM"), 54, 0.0) * st_mm / kLn10, 0.0), 2.0)
+            max_bulk_od = max(max_bulk_od, sup_od)
+            if sup_od > 0.005:
+                base_bulk_od = sup_od
+
+        for idx, ly in enumerate(layers_raw):
+            if idx == support_idx or not isinstance(ly, dict):
+                continue
+            t_mm = max(0.0, float(ly.get("thicknessMM", 0.0)))
+            if t_mm <= 0.0:
+                continue
+            ab = ly.get("absorptionPerMM")
+            l_max = 0.0
+            l_od = [0.0] * kSpectralBands
+            for w in range(kSpectralBands):
+                v = max(0.0, sample_band(ab, w, 0.0)) * t_mm / kLn10
+                l_od[w] = v
+                if v > l_max:
+                    l_max = v
+            if l_max > 1e-5:
+                for w in range(kSpectralBands):
+                    ah_od_81[w] += l_od[w]
+                if support_idx >= 0 and idx < support_idx:
+                    has_pre_abs = True
+                elif support_idx >= 0 and idx > support_idx:
+                    has_post_abs = True
+
+    max_ah_od = max(ah_od_81)
+    od_450 = ah_od_81[14]
+    od_650 = ah_od_81[54]
+    is_flat_carbon = (od_650 >= 0.85) and (abs(od_450 - od_650) <= 0.02 * max(od_450, 1e-6))
+
+    if is_refl:
+        backing_kind = 1
+    elif has_lt and max_ah_od <= 1e-5 and max_bulk_od <= 0.02 and (not has_fixed_rear):
+        backing_kind = 4
+    elif is_mono:
+        backing_kind = 3
+        if max_bulk_od <= 0.02:
+            base_bulk_od = min(max(0.50 * od_650, 0.24), 0.38) if od_650 > 0.05 else 0.28
+        ah_od_81 = [0.0] * kSpectralBands
+        max_ah_od = 0.0
+    elif has_pre_abs and has_post_abs:
+        backing_kind = 5
+    elif has_post_abs or (is_flat_carbon and hal_strength[0] <= 0.0015):
+        backing_kind = 2
+    elif has_lt:
+        backing_kind = 1
+    else:
+        if hal_strength[0] >= 0.12:
+            backing_kind = 4
+        elif hal_strength[0] > 0.0 and hal_strength[0] <= 0.0015:
+            backing_kind = 2
+        else:
+            backing_kind = 1
+
+    has_backing_absorber = max_ah_od > 1e-5
+    if has_backing_absorber:
+        ah_od_81 = [round(min(max(v, 0.0), 5.95), 6) for v in ah_od_81]
+
+    for c in range(3):
+        depths_um[c] = round(min(max(depths_um[c], 1.0), em_um * 0.95), 4)
+
+    flags = 0
+    if (not is_mono) and (not is_rev) and (base_spec[14] - base_spec[54] > 0.15):
+        flags |= 1
+    if (not is_mono) and (not is_refl):
+        flags |= 2
+    if q[0] >= 3.0:
+        flags |= 4
+    if is_refl:
+        flags |= 8
+    if has_fixed_rear:
+        flags |= 16
+
+    stack_params = [
+        round(em_um, 6),
+        round(depths_um[0], 6), round(depths_um[1], 6), round(depths_um[2], 6),
+        round(q[0], 6), round(q[1], 6), round(q[2], 6),
+        round(cap_p, 6),
+        round(ah_od_81[54], 6), round(ah_od_81[34], 6), round(ah_od_81[14], 6),
+        round(base_bulk_od, 6),
+        float(flags),
+        round(fixed_rear_refl, 6),
+    ]
+    return {
+        "thickness_um": thickness_um,
+        "refractive_index": refractive_index,
+        "emulsion_depths_um": [depths_um[0]] if is_mono else depths_um,
+        "backing_kind": backing_kind,
+        "halo_stack_params": stack_params,
+        "has_backing_absorber": has_backing_absorber,
+        "backing_absorber": ah_od_81,
     }
 
 
@@ -1256,24 +1462,32 @@ def import_film_stock(stock_json, silver_unit,
             "unit_dyes": [sampled_curve(mono_unit)],
             "callier_q": [1.42],
         })
-        base_supports.append({
+        mono_base_spec = [ref_dmin] * kSpectralBands
+        hmeta = extract_halo_stack_meta(stock_json, True, False, False, mono_base_spec, hal_strength,
+                                        thickness_um, n_ref, [8.0, 8.0, 8.0])
+        bs_obj = {
             "id": f"base_{sid}",
-            "base_mask_spectrum": sampled_curve([ref_dmin] * kSpectralBands),
-            "thickness_um": thickness_um,
-            "refractive_index": n_ref,
-        })
+            "base_mask_spectrum": sampled_curve(mono_base_spec),
+            "thickness_um": hmeta["thickness_um"],
+            "refractive_index": hmeta["refractive_index"],
+        }
+        if hmeta["has_backing_absorber"]:
+            bs_obj["backing_absorber"] = sampled_curve(hmeta["backing_absorber"])
+        base_supports.append(bs_obj)
         hw = min(hal_strength[0], 1.0)
         halo_comps = derived_halo[0] if derived_halo is not None else [0.05]
         halo_w = derived_halo[1] if derived_halo is not None else [round(hw, 6)]
         opt = {
             "id": f"opt_{sid}",
-            "emulsion_depths_um": [8.0],
+            "emulsion_depths_um": hmeta["emulsion_depths_um"],
             "mtf_sigma_mm": [mtf_raw[0]],
             **mtf_two_scale(1),
             "halo_components_mm": halo_comps,
             "halo_weights": halo_w,
             "halo_strength_rgb": [round(hal_strength[0], 8)],
             **turb_fields,
+            "backing_kind": hmeta["backing_kind"],
+            "halo_stack_params": hmeta["halo_stack_params"],
         }
         optical_stacks.append(opt)
         sensitometries.append({
@@ -1415,20 +1629,27 @@ def import_film_stock(stock_json, silver_unit,
             "unit_dyes": [sampled_curve(ch) for ch in unit_dyes],
             "callier_q": [1.0, 1.0, 1.0],
         })
-        base_supports.append({
+        hmeta = extract_halo_stack_meta(stock_json, False, True, is_refl, base_spec, hal_strength,
+                                        thickness_um, n_ref, [12.0, 7.0, 3.0])
+        bs_obj = {
             "id": f"base_{sid}",
             "base_mask_spectrum": sampled_curve(base_spec),
-            "thickness_um": thickness_um,
-            "refractive_index": n_ref,
-        })
+            "thickness_um": hmeta["thickness_um"],
+            "refractive_index": hmeta["refractive_index"],
+        }
+        if hmeta["has_backing_absorber"]:
+            bs_obj["backing_absorber"] = sampled_curve(hmeta["backing_absorber"])
+        base_supports.append(bs_obj)
         opt = {
             "id": f"opt_{sid}",
-            "emulsion_depths_um": [12.0, 7.0, 3.0],
+            "emulsion_depths_um": hmeta["emulsion_depths_um"],
             "mtf_sigma_mm": mtf_raw[:3],
             **mtf_two_scale(3),
             "halo_strength_rgb": [round(hal_strength[c], 8) for c in range(3)],
             **turb_fields,
             **halo_mat_fields,
+            "backing_kind": hmeta["backing_kind"],
+            "halo_stack_params": hmeta["halo_stack_params"],
         }
         if max(hal_strength) > 0.0:
             if derived_halo is not None:
@@ -1524,13 +1745,18 @@ def import_film_stock(stock_json, silver_unit,
         "mask_headroom_d": [round(ref_dmins[c], 4) for c in range(3)],
         "callier_q": [1.0, 1.0, 1.0, 1.45],
     })
-    base_supports.append({
+    hmeta = extract_halo_stack_meta(stock_json, False, False, False, base_spec, hal_strength,
+                                    thickness_um, n_ref, [14.0, 8.0, 3.0])
+    bs_obj = {
         "id": f"base_{sid}",
         "base_mask_spectrum": sampled_curve(base_spec),
-        "thickness_um": thickness_um,
-        "refractive_index": n_ref,
+        "thickness_um": hmeta["thickness_um"],
+        "refractive_index": hmeta["refractive_index"],
         "haze_sigma_mm": max(0.0, float(stock_json.get("halationHazeMM") or 0.002)),
-    })
+    }
+    if hmeta["has_backing_absorber"]:
+        bs_obj["backing_absorber"] = sampled_curve(hmeta["backing_absorber"])
+    base_supports.append(bs_obj)
     hw = min(hal_strength[0], 1.0)
     if derived_halo is not None:
         halo_comps = derived_halo[0]
@@ -1540,7 +1766,7 @@ def import_film_stock(stock_json, silver_unit,
         halo_w = [round(min(hw * 0.714, 0.5), 6), round(min(hw * 0.286, 0.25), 6)]
     optical_stacks.append({
         "id": f"opt_{sid}",
-        "emulsion_depths_um": [14.0, 8.0, 3.0],
+        "emulsion_depths_um": hmeta["emulsion_depths_um"],
         "mtf_sigma_mm": mtf_raw[:3],
         **mtf_two_scale(3),
         "halo_components_mm": halo_comps,
@@ -1548,6 +1774,8 @@ def import_film_stock(stock_json, silver_unit,
         "halo_strength_rgb": [round(hal_strength[c], 8) for c in range(3)],
         **turb_fields,
         **halo_mat_fields,
+        "backing_kind": hmeta["backing_kind"],
+        "halo_stack_params": hmeta["halo_stack_params"],
     })
     sens_obj = {
         "id": f"sens_{sid}",

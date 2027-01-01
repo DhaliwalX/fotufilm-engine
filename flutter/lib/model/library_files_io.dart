@@ -14,7 +14,7 @@ final libraryFilesAvailable = !Platform.isAndroid;
 
 /// A folder chosen in the system's folder panel, or null when it was dismissed.
 Future<String?> chooseFolder() async {
-  final path = await getDirectoryPath(confirmButtonText: 'Add Folder');
+  final path = await getDirectoryPath(confirmButtonText: 'Import Folder');
   return path == null ? null : editorPath(path);
 }
 
@@ -88,6 +88,11 @@ String renameFile(String path, String name) {
 bool isFolder(String path) => FileSystemEntity.isDirectorySync(path);
 
 bool isFile(String path) => FileSystemEntity.isFileSync(path);
+
+/// Whether a file or folder is at `path`, asked aside: a disk that went away can take a while to
+/// answer.
+Future<bool> isThere(String path) async =>
+    await FileSystemEntity.type(path) != FileSystemEntityType.notFound;
 
 /// What went wrong with a file, in words for the library's notice.
 String fileProblem(Object error) => error is FileSystemException ? error.message : '$error';

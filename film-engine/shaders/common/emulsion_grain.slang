@@ -275,6 +275,79 @@ float3 sampleEmulsionRgbUnit(Texture3D<float4> atlas,
     return (s0 + s1) * 0.70710678f;
 }
 
+// Per-layer exact density-level RGB stratum sampler for chromatic pixels (blue skies, skin, saturated colours):
+// Each physical emulsion layer (Cyan, Magenta, Yellow) samples its OWN true density level `levelT.xyz` so
+// coupler-saturated dense layers (e.g. Yellow in a blue sky) exhibit their true merged-cloud morphology while
+// thin layers exhibit their fast-sublayer texture, sharing the Voronoi film-coordinate geometry across layers.
+float3 sampleEmulsionRgbStratumPerLayer(Texture3D<float4> atlas,
+                                        SamplerState smp,
+                                        float2 filmMM,
+                                        uint stratum,
+                                        float3 levelT,
+                                        float3 levelW,
+                                        float3 rhoNext,
+                                        float3 skewHalf,
+                                        uint seed,
+                                        bool isoRot)
+{
+    EmulsionVoronoiSimplex s = evalEmulsionVoronoiSimplex(filmMM, stratum, 0.0f);
+    float3 zUV = (clamp(levelT, float3(0.0f), float3(kEmulsionLevelsF - 1.0f)) + float3(0.5f)) * (1.0f / kEmulsionLevelsF);
+    uint stream = 300u + stratum * 8u;
+
+    float2 vc0 = float2(float(s.v0.x) + 0.5f * float(s.v0.y), 0.86602540f * float(s.v0.y));
+    float2 uv0 = emulsionHexVertexUV((s.p - vc0) * s.spacing, stratum, s.v0, stream, seed, isoRot);
+    float3 acc = s.a0 * float3(
+        atlas.SampleLevel(smp, float3(uv0.x, uv0.y, zUV.x), 0.0f).x,
+        atlas.SampleLevel(smp, float3(uv0.x, uv0.y, zUV.y), 0.0f).y,
+        atlas.SampleLevel(smp, float3(uv0.x, uv0.y, zUV.z), 0.0f).z
+    );
+    if (s.a1 > 0.0f) {
+        float2 vc = float2(float(s.v1.x) + 0.5f * float(s.v1.y), 0.86602540f * float(s.v1.y));
+        float2 uv = emulsionHexVertexUV((s.p - vc) * s.spacing, stratum, s.v1, stream, seed, isoRot);
+        acc += s.a1 * float3(
+            atlas.SampleLevel(smp, float3(uv.x, uv.y, zUV.x), 0.0f).x,
+            atlas.SampleLevel(smp, float3(uv.x, uv.y, zUV.y), 0.0f).y,
+            atlas.SampleLevel(smp, float3(uv.x, uv.y, zUV.z), 0.0f).z
+        );
+        if (s.a2 > 0.0f) {
+            float2 vc2 = float2(float(s.v2.x) + 0.5f * float(s.v2.y), 0.86602540f * float(s.v2.y));
+            float2 uv2 = emulsionHexVertexUV((s.p - vc2) * s.spacing, stratum, s.v2, stream, seed, isoRot);
+            acc += s.a2 * float3(
+                atlas.SampleLevel(smp, float3(uv2.x, uv2.y, zUV.x), 0.0f).x,
+                atlas.SampleLevel(smp, float3(uv2.x, uv2.y, zUV.y), 0.0f).y,
+                atlas.SampleLevel(smp, float3(uv2.x, uv2.y, zUV.z), 0.0f).z
+            );
+        }
+    }
+
+    float3 oneMinusW = float3(1.0f) - levelW;
+    float3 keptVar = oneMinusW * oneMinusW + levelW * levelW
+                   + (2.0f * levelW * oneMinusW) * clamp(rhoNext, float3(-0.5f), float3(1.0f));
+    float3 y = acc * rsqrt(max(keptVar, float3(0.05f)));
+
+    float deficit = max(1.0f - s.m3, 0.0f);
+    if (deficit > 0.02f) {
+        float3 c = clamp(skewHalf * deficit * 0.16666667f, float3(-0.18f), float3(0.18f));
+        y = (y + c * (y * y - float3(1.0f))) * rsqrt(float3(1.0f) + 2.0f * c * c);
+    }
+    return y;
+}
+
+float3 sampleEmulsionRgbUnitPerLayer(Texture3D<float4> atlas,
+                                     SamplerState smp,
+                                     float2 filmMM,
+                                     float3 levelT,
+                                     float3 levelW,
+                                     float3 rhoNext,
+                                     float3 skewHalf,
+                                     uint seed,
+                                     bool isoRot)
+{
+    float3 s0 = sampleEmulsionRgbStratumPerLayer(atlas, smp, filmMM, 0u, levelT, levelW, rhoNext, skewHalf, seed, isoRot);
+    float3 s1 = sampleEmulsionRgbStratumPerLayer(atlas, smp, filmMM, 1u, levelT, levelW, rhoNext, skewHalf, seed, isoRot);
+    return (s0 + s1) * 0.70710678f;
+}
+
 // Fast u^(1/1.35) level mapping for real-time 4K60 streams (max abs error < 0.001 over [0, 1], zero pow/log/exp).
 float emulsionDensityToLevelTFast(float netD, float dMax)
 {

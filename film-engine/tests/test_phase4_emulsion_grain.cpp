@@ -74,6 +74,7 @@ struct FieldStats {
     double mean = 0.0;
     double std  = 0.0;
     double skew = 0.0;
+    double kurt = 0.0;
     double r1   = 0.0;
     double r2   = 0.0;
 };
@@ -85,17 +86,21 @@ FieldStats computeFieldStats(const std::vector<float>& f, uint32_t w, uint32_t h
     for (float v : f) sum += v;
     st.mean = sum / static_cast<double>(n);
 
-    double m2 = 0.0, m3 = 0.0;
+    double m2 = 0.0, m3 = 0.0, m4 = 0.0;
     for (float v : f) {
         double d = v - st.mean;
-        m2 += d * d;
-        m3 += d * d * d;
+        double d2 = d * d;
+        m2 += d2;
+        m3 += d2 * d;
+        m4 += d2 * d2;
     }
     m2 /= static_cast<double>(n);
     m3 /= static_cast<double>(n);
+    m4 /= static_cast<double>(n);
     st.std = std::sqrt(std::max(m2, 0.0));
     if (st.std > 1e-9) {
         st.skew = m3 / (st.std * st.std * st.std);
+        st.kurt = (m4 / (m2 * m2)) - 3.0;
         auto lagCorr = [&](uint32_t lag) {
             double cH = 0.0, cV = 0.0;
             size_t cntH = 0, cntV = 0;
@@ -253,10 +258,11 @@ void testDensityLawsAndBwClumpPolarity(IGpuDevice& dev, FilmEngineRuntime& rt) {
     auto bwHi  = evalStockAt("hp5plus400", 0.620f, 5.31f, 0);
     EXPECT_TRUE(bwHi.std > bwMid.std && bwMid.std > bwSh.std, "B&W Boolean silver sigma(D) rises monotonically");
     EXPECT_TRUE(bwMid.r1 > 0.52 && bwMid.r2 > 0.12, "B&W HP5+ exhibits authentic multi-pixel silver clump correlation (r1, r2)");
+    EXPECT_TRUE(bwMid.kurt > -0.32 && bwHi.kurt > -0.32, "B&W 3D multi-stratum silver avoids flat bimodal spots (kurt > -0.32)");
     EXPECT_TRUE(bwSh.skew > 0.20, "B&W sparse shadow has positive density skew (bright positive speckles)");
     EXPECT_TRUE(bwHi.skew < -0.10, "B&W dense highlight flips to negative density skew (dark interstitial clumps)");
-    std::printf("  [PASS] HP5+ 400 @ 5.31 um: shadow(std=%.4f, skew=%+.2f) -> mid(std=%.4f, r1=%.3f, r2=%.3f) -> hi(std=%.4f, skew=%+.2f)\n",
-                bwSh.std, bwSh.skew, bwMid.std, bwMid.r1, bwMid.r2, bwHi.std, bwHi.skew);
+    std::printf("  [PASS] HP5+ 400 @ 5.31 um: shadow(std=%.4f, skew=%+.2f) -> mid(std=%.4f, r1=%.3f, r2=%.3f, kurt=%+.2f) -> hi(std=%.4f, skew=%+.2f, kurt=%+.2f)\n",
+                bwSh.std, bwSh.skew, bwMid.std, bwMid.r1, bwMid.r2, bwMid.kurt, bwHi.std, bwHi.skew, bwHi.kurt);
 
     // Reversal Provia 100F: high density in dark shadows -> MORE grain in shadows than clear highlights!
     auto revDark = evalStockAt("provia100f", 0.04f, 6.0f, 1);
@@ -265,12 +271,38 @@ void testDensityLawsAndBwClumpPolarity(IGpuDevice& dev, FilmEngineRuntime& rt) {
     std::printf("  [PASS] Provia 100F reversal law: darkShadow std=%.4f > brightHighlight std=%.4f\n",
                 revDark.std, revLit.std);
 
-    // Color Negative Vision3 500T: Kodak tabular dye-cloud profile stays finite & well-behaved across full exposure span
+    // Color Negative Vision3 500T: organic multi-pixel dye-cloud correlation (never uncorrelated white noise)
+    // and physical speed-graded cloud coarsening in shadows relative to dense fine highlights.
     auto cnSh  = evalStockAt("vision500t", 0.03f, 6.0f, 1);
     auto cnMid = evalStockAt("vision500t", 0.18f, 6.0f, 1);
     auto cnHi  = evalStockAt("vision500t", 0.90f, 6.0f, 1);
     EXPECT_TRUE(cnSh.std > 0.005 && cnMid.std > 0.005 && cnHi.std > 0.005, "Vision3 500T active across full exposure range");
-    std::printf("  [PASS] Vision3 500T color neg: sh=%.4f, mid=%.4f, hi=%.4f\n", cnSh.std, cnMid.std, cnHi.std);
+    EXPECT_TRUE(cnMid.r1 > 0.45 && cnMid.r2 > 0.08, "Color negative exhibits multi-pixel dye-cloud spatial correlation (r1, r2)");
+    EXPECT_TRUE(cnSh.r1 > cnHi.r1, "Color negative shadow fast-sublayer clouds are spatially coarser than highlight clouds");
+    std::printf("  [PASS] Vision3 500T color neg @ 6.0 um: sh(std=%.4f, r1=%.3f) mid(std=%.4f, r1=%.3f, r2=%.3f) hi(std=%.4f, r1=%.3f)\n",
+                cnSh.std, cnSh.r1, cnMid.std, cnMid.r1, cnMid.r2, cnHi.std, cnHi.r1);
+
+    // Chromatic per-layer density sampling: saturated blue sky places Cyan/R thin and Yellow/B dense
+    {
+        auto scSky = uploadUniformScene(dev, W, H, 0.04f, 0.14f, 0.65f);
+        RenderRequest req{};
+        req.scene_tex = scSky; req.scene_content_hash = 0;
+        req.simulate.stock_id = "vision500t";
+        req.simulate.enable_mtf = false; req.simulate.enable_halation = false; req.simulate.enable_dir = false;
+        req.simulate.enable_grain = true; req.simulate.frame_seed = 77u;
+        req.simulate.gate_width_mm = 0.006f * W; req.simulate.gate_height_mm = 0.006f * H;
+        req.medium = OutputMediumKind::DirectView; req.target_tex = dummy;
+        auto res = rt.renderStill(req);
+        EXPECT_TRUE(res.ok, "render chromatic blue-sky per-layer grain probe");
+        auto skyR = computeFieldStats(readbackDensityChannel(dev, res.developed, W, H, 0), W, H);
+        auto skyB = computeFieldStats(readbackDensityChannel(dev, res.developed, W, H, 2), W, H);
+        EXPECT_TRUE(skyB.mean > skyR.mean + 0.35, "blue sky separates Yellow/B and Cyan/R emulsion layers");
+        EXPECT_TRUE(skyR.std > 0.005 && skyB.std > 0.005 && skyR.r1 > 0.40 && skyB.r1 > 0.40,
+                    "per-layer chromatic sampling produces correlated dye clouds in both thin R and dense B layers");
+        std::printf("  [PASS] Blue-sky per-layer chromatic sampling: R(mean=%.2f, std=%.4f, r1=%.3f) B(mean=%.2f, std=%.4f, r1=%.3f)\n",
+                    skyR.mean, skyR.std, skyR.r1, skyB.mean, skyB.std, skyB.r1);
+        dev.destroyTexture(scSky);
+    }
 
     dev.destroyTexture(dummy);
 }

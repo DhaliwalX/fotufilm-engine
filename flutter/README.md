@@ -170,6 +170,11 @@ lcms2, libjpeg-turbo, libpng, libtiff, libheif with libde265 and OpenEXR as stat
 into the engine, and FFmpeg (LGPL, with Android's MediaCodec) as shared libraries the app carries,
 into `FOTUFILM_ANDROID_DEPS` (default `build/android-deps`). `build-android.sh` runs it once.
 
+LibRaw develops camera RAW files. A build can carry a decoder of its own: a library that exports the
+interface in [`fotufilm_raw.h`](../Sources/CFotufilmHost/include/fotufilm_raw.h), named by
+`FOTUFILM_RAW_DECODER`. It is given LibRaw's white balance, colour matrix, brightness and frame, so the
+pictures match, and LibRaw develops the files it leaves.
+
 The Swift runtime and FFmpeg go into the APK beside `libfotufilm.so`, and the films and camera
 profiles as assets, which the app unpacks before the engine opens its library
 (`android/app/src/main/kotlin/.../EngineResources.kt`). A bare `flutter build apk` is a source
@@ -210,3 +215,31 @@ machine's Vulkan driver. It needs no codecs.
 The app is the folder `build\windows\x64\runner\Release`. It needs a Vulkan 1.1 driver. Vogel refuses
 software drivers unless `FILM_VULKAN_ALLOW_SOFTWARE=1`; Mesa's lavapipe also needs
 `GALLIUM_OVERRIDE_CPU_CAPS=sse4.1` when Windows on ARM emulates x64.
+
+## Windows and Linux releases
+
+[Windows and Linux packages](../.github/workflows/desktop-release.yml) builds both packages on
+GitHub's runners, then starts each on a machine that built nothing and develops a photograph with it
+(`tool/try-package.py`). On GitHub, open Actions → Windows and Linux packages → Run workflow on
+`main`, with the release's tag (`v2.0-beta.7`, or `v2.0`) and a build number higher than every
+earlier release's. Or:
+
+```sh
+gh workflow run desktop-release.yml -f tag=v2.0-beta.7 -f build=1062
+```
+
+The packages and their checksums go to the draft release of that tag, made if it isn't there, for
+the Mac's files and the notes to join. Publishing stays a step of its own, and a release that is
+already published is left alone. The runners have no graphics card: try the packages on real ones
+before publishing.
+
+It runs only when started by hand. Without a tag, on any branch, it builds and tries the packages
+without making a release, such as before merging a change to packaging. The Linux kernels are cached
+until their sources change or go a week unused, and a branch can use the ones built on `main`. A run
+takes about 15 minutes with them and an hour and a half without.
+
+Each run also keeps a `store-package`, the same Windows app as an MSIX
+(`tool/package-windows-store.ps1`) for the Microsoft Store, which signs it. Its names come from the
+repository variables `STORE_IDENTITY_NAME`, `STORE_IDENTITY_PUBLISHER` and
+`STORE_PUBLISHER_DISPLAY_NAME`, as Partner Center's Product identity page gives them; without them
+it is a test package. Upload it in Partner Center. It isn't added to the GitHub release.

@@ -10,6 +10,7 @@ import 'package:flutter/widgets.dart';
 import '../../../model/editor.dart';
 import '../../kit/spring.dart';
 import '../picture.dart';
+import '../viewer_progress.dart';
 
 /// The viewer's canvas area, where the handoff lands.
 final libraryViewerKey = GlobalKey(debugLabel: 'viewer canvas');
@@ -37,6 +38,9 @@ class _LibraryHandoffLayerState extends State<LibraryHandoffLayer> with TickerPr
 
   /// Where it lands.
   Rect? _target;
+
+  /// The viewer's canvas, as last laid out.
+  Rect? _canvas;
   bool _measuring = false;
   Timer? _timeout;
 
@@ -71,13 +75,16 @@ class _LibraryHandoffLayerState extends State<LibraryHandoffLayer> with TickerPr
     return (editor.renderer?.showsDeveloped(doc) ?? false) ? doc : null;
   }
 
-  /// Where the viewer has the photograph; until it is developed, where the canvas, less its
-  /// inset, will fit the picture.
-  Rect? _landing(LibraryHandoff handoff) {
+  Rect? _room() {
     final box = libraryViewerKey.currentContext?.findRenderObject() as RenderBox?;
     final layer = context.findRenderObject() as RenderBox?;
     if (box == null || layer == null || !box.attached || !box.hasSize) return null;
-    final room = box.localToGlobal(Offset.zero, ancestor: layer) & box.size;
+    return box.localToGlobal(Offset.zero, ancestor: layer) & box.size;
+  }
+
+  /// Where the viewer has the photograph; until it is developed, where the canvas, less its
+  /// inset, will fit the picture.
+  Rect _landing(LibraryHandoff handoff, Rect room) {
     if (_developed(handoff) != null) {
       return editor.view.photoRect(editor.photoSize).shift(room.topLeft);
     }
@@ -96,9 +103,11 @@ class _LibraryHandoffLayerState extends State<LibraryHandoffLayer> with TickerPr
       _measuring = false;
       final handoff = _handoff;
       if (!mounted || handoff == null || _gone.value > 0) return;
-      final landing = _landing(handoff);
+      final room = _room();
       // Nowhere to land: the viewer shows its photograph as it is.
-      if (landing == null) return editor.library.endHandoff();
+      if (room == null) return editor.library.endHandoff();
+      if (room != _canvas) setState(() => _canvas = room);
+      final landing = _landing(handoff, room);
       if (landing != _target) {
         final near = _target != null && _near(_target!, landing) && !_picture.isAnimating;
         _target = landing;
@@ -185,7 +194,15 @@ class _LibraryHandoffLayerState extends State<LibraryHandoffLayer> with TickerPr
     final handoff = _handoff;
     // The layer keeps its size with nothing in flight: the next picture starts from its place.
     if (handoff == null) return const SizedBox.expand();
-    return IgnorePointer(
+    return Stack(children: [
+      Positioned.fill(child: _flight(handoff)),
+      if (_canvas case final canvas?)
+        Positioned.fromRect(rect: canvas, child: ViewerProgress(editor: editor)),
+    ]);
+  }
+
+  /// The picture, on its way or landed.
+  Widget _flight(LibraryHandoff handoff) => IgnorePointer(
       child: AnimatedBuilder(
         animation: _moves,
         builder: (context, child) {
@@ -209,7 +226,6 @@ class _LibraryHandoffLayerState extends State<LibraryHandoffLayer> with TickerPr
         child: EnginePicture(handoff.image, fit: BoxFit.cover),
       ),
     );
-  }
 }
 
 /// The part of the layer the flying picture shows through.

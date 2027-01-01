@@ -22,6 +22,7 @@ import 'photo_strip.dart';
 import 'picture.dart';
 import 'startup_progress.dart';
 import 'video_controls.dart';
+import 'viewer_progress.dart';
 import 'viewer_status.dart';
 import 'viewer_tools.dart';
 
@@ -74,23 +75,16 @@ class EditorViewer extends StatelessWidget {
                             error: editor.startupError),
               ),
               OriginalBadge(visible: doc != null && editor.comparing),
-              if (editor.status != null)
-                StatusPill(
-                    text: editor.status!,
-                    // A picture on its way here says as much.
-                    waits: editor.library.handoff != null,
-                    onCancel: editor.importing ? editor.cancelImport : null),
-              // What Auto Adjust or print timing is doing.
-              if (editor.status == null && editor.auto.status != null)
-                StatusPill(text: editor.auto.status!),
-              if (editor.status == null &&
-                  editor.auto.status == null &&
-                  editor.printTiming.status != null)
-                StatusPill(
-                  text: editor.printTiming.status!,
-                  onCancel:
-                      editor.printTiming.activeTool ? editor.printTiming.cancel : null,
+              // The library's picture of a photograph on its way here covers the canvas, and has this
+              // drawn over it instead (library_handoff.dart).
+              Positioned.fill(
+                child: ListenableBuilder(
+                  listenable: editor.library,
+                  builder: (context, _) => editor.library.handoff != null
+                      ? const SizedBox.shrink()
+                      : ViewerProgress(editor: editor),
                 ),
+              ),
               if (editor.error != null)
                 ErrorBanner(
                   text: editor.error!,
@@ -123,7 +117,12 @@ class EditorViewer extends StatelessWidget {
         else if (doc != null && doc.isMovie)
           VideoControls(editor: editor, doc: doc),
         // Shown once it holds more than one photo. A phone's gallery stands in for it.
-        if (!editor.gallery.available) PhotoStrip(editor: editor),
+        if (!editor.gallery.available)
+          SpringPresence(
+            arriving: Springs.smooth,
+            builder: (context, shown, child) => SpringEdge(shown: shown, child: child),
+            child: editor.stripShown ? PhotoStrip(editor: editor) : null,
+          ),
       ])),
     );
   }

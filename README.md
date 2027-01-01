@@ -9,7 +9,7 @@ Open-source engine, cross-platform darkroom, browser editor, and plug-ins for Da
 <p>
   <a href="https://fotufilm.com/demo/"><strong>Try in Browser (WebGPU)</strong></a> ·
   <a href="https://github.com/DhaliwalX/fotufilm-engine/releases/latest/download/Fotufilm-macOS.pkg"><strong>Download for Mac</strong></a> ·
-  <a href="https://github.com/DhaliwalX/fotufilm-engine/releases/download/v2.0-beta.4/Fotufilm-Windows-x86_64.zip"><strong>Windows (alpha)</strong></a> ·
+  <a href="https://github.com/DhaliwalX/fotufilm-engine/releases/download/v2.0-beta.7/Fotufilm-Windows-x86_64.zip"><strong>Windows (alpha)</strong></a> ·
   <a href="https://github.com/DhaliwalX/fotufilm-engine/releases/latest"><strong>Linux AppImage</strong></a> ·
   <a href="https://fotufilm.com/how-to-use.html">How to Use</a> ·
   <a href="https://fotufilm.com/documentation.html">Documentation</a>
@@ -40,11 +40,11 @@ The same physically modelled engine runs in real time on GPU across Metal, WebGP
 | --- | --- | --- |
 | **Browser (WebGPU)** | Full darkroom for stills (up to 120 MP), video, and scanned negatives — runs locally on your GPU | [fotufilm.com/demo](https://fotufilm.com/demo/) |
 | **macOS** (Apple silicon, macOS 14+) | Fotufilm Desktop app plus DaVinci Resolve, Final Cut Pro, and Lightroom Classic plug-ins | [Fotufilm-macOS.pkg](https://github.com/DhaliwalX/fotufilm-engine/releases/latest/download/Fotufilm-macOS.pkg) |
-| **Windows** (alpha; 64-bit Intel or AMD, Windows 10+, Vulkan 1.1) | Early version of Fotufilm Desktop for photos, from the 2.0 beta. No movies or plug-ins yet. Unzip it and open `fotufilm.exe`; it isn't signed, so Windows may show a warning | [Fotufilm-Windows-x86_64.zip](https://github.com/DhaliwalX/fotufilm-engine/releases/download/v2.0-beta.4/Fotufilm-Windows-x86_64.zip) |
+| **Windows** (alpha; 64-bit Intel or AMD, Windows 10+, Vulkan 1.1) | Early version of Fotufilm Desktop for photos, from the 2.0 beta. No movies or plug-ins yet. Unzip it and open `fotufilm.exe`; it isn't signed, so Windows may show a warning | [Fotufilm-Windows-x86_64.zip](https://github.com/DhaliwalX/fotufilm-engine/releases/download/v2.0-beta.7/Fotufilm-Windows-x86_64.zip) |
 | **Linux** (x86-64, CUDA & Vulkan) | Fotufilm Desktop AppImage plus DaVinci Resolve OpenFX plug-in (`--install-ofx-plugin`) | [GitHub Releases](https://github.com/DhaliwalX/fotufilm-engine/releases/latest) |
 | **iPhone & iPad** (iOS / iPadOS 18+) | Live film viewfinder, RAW capture, photo and video darkroom | [App Store](https://apps.apple.com/app/id6792911908) |
 
-All open-source releases include **54 film profiles** under [CC BY-SA 4.0](licenses/FILM-PROFILES.txt), free to use with no account or activation. To build from source (including the `fotufilm` CLI, Android APK/AAB, or standalone GPU library), see [docs/building.md](docs/building.md).
+All open-source releases include **68 film profiles** under [CC BY-SA 4.0](licenses/FILM-PROFILES.txt), free to use with no account or activation. To build from source (including the `fotufilm` CLI, Android APK/AAB, or standalone GPU library), see [docs/building.md](docs/building.md).
 
 ---
 
@@ -93,7 +93,7 @@ Choose a stock and physical gauge (`Super 8`, `16 mm`, `Super 35`, `35 mm`, `120
   <tr>
     <td width="50%" valign="top">
       <img src="docs/assets/readme/app-darkroom-film.jpg" alt="Fotufilm Desktop developing a camera RAW on Velvia 50 in a 35 mm film border, with the histogram and film format controls" width="100%" /><br />
-      <sub><strong>Film &amp; Lab</strong> · Histogram, 54 stocks, film formats, push, expiry, grain, and glow</sub>
+      <sub><strong>Film &amp; Lab</strong> · Histogram, 68 stocks, film formats, push, expiry, grain, and glow</sub>
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/readme/app-darkroom-print.jpg" alt="Fotufilm Desktop Print panel timing Vision3 500T onto Kodak Vision 2383 in a 35 mm film border" width="100%" /><br />
@@ -191,7 +191,7 @@ Fotufilm combines published manufacturer measurements with physical and statisti
 
 ### Film profiles
 
-Default builds include **54 film profiles** across colour negative, cinema negative, colour reversal (slide), black-and-white silver, and instant stocks in [`Sources/FotufilmCore/Stocks/`](Sources/FotufilmCore/Stocks/) under [CC BY-SA 4.0](licenses/FILM-PROFILES.txt), plus three synthetic reference stocks for testing. Thirty-three profiles carry smooth sampled characteristic curves traced directly from published datasheets. Rendering photographs or videos with these profiles places no licence or attribution requirement on your output.
+Default builds include **68 film profiles** across colour negative, cinema negative, colour reversal (slide), black-and-white silver, and instant stocks in [`Sources/FotufilmCore/Stocks/`](Sources/FotufilmCore/Stocks/) under [CC BY-SA 4.0](licenses/FILM-PROFILES.txt), plus three synthetic reference stocks for testing. Sixty profiles carry smooth sampled characteristic curves traced directly from published datasheets. Rendering photographs or videos with these profiles places no licence or attribution requirement on your output.
 
 ### Print media & output modes
 
@@ -234,4 +234,4 @@ See [docs/print-stocks.md](docs/print-stocks.md) for LAD aims, projection white 
 - Key source entry points: [Pipeline.swift](Sources/FotufilmCore/Pipeline.swift), [SpectralModel.swift](Sources/FotufilmCore/SpectralModel.swift), [FilmStock.swift](Sources/FotufilmCore/FilmStock.swift)
 
 ### Licensing
-The engine, CLI, desktop and mobile editor, and plug-ins are licensed under [Apache-2.0](LICENSE). The 54 bundled film profiles and editor glyphs carry [CC BY-SA 4.0](LICENSING.md) terms (which do not apply to rendered photos or videos). See [LICENSING.md](LICENSING.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full details.
+The engine, CLI, desktop and mobile editor, and plug-ins are licensed under [Apache-2.0](LICENSE). The 68 bundled film profiles and editor glyphs carry [CC BY-SA 4.0](LICENSING.md) terms (which do not apply to rendered photos or videos). See [LICENSING.md](LICENSING.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full details.

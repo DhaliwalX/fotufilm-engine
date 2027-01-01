@@ -32,6 +32,7 @@ struct DevelopFinalizeEmulsionU16Params {
     float  bleach_bypass;
     uint   frame_seed;
     float4 halo_weights;
+    float4 direct_weights;
     uint   dst_offset_x;
     uint   dst_offset_y;
     uint   grain_origin_x; // Added to a pixel's place for the grain, for an input that is part of the frame
@@ -123,8 +124,7 @@ void developFinalizeEmulsionU16(uint3 tid : SV_DispatchThreadID, uint gIdx : SV_
                   / float2(float(gParams.full_width), float(gParams.full_height));
     float3 haloE = sampleBilinearTex2DEm(gHaloPyramid, fullUv, gParams.halo_width, gParams.halo_height);
 
-    float3 hw = clamp(gParams.halo_weights.xyz, float3(0.0f), float3(0.85f));
-    float3 totalE = lerp(fineE, haloE, hw);
+    float3 totalE = max(fineE * gParams.direct_weights.xyz + haloE * gParams.halo_weights.xyz, float3(0.0f));
     float3 logH = log(max(totalE, float3(1e-6f))) * kInvLn10;
 
     float3 inhib = (gParams.has_dir != 0u)
@@ -144,6 +144,10 @@ void developFinalizeEmulsionU16(uint3 tid : SV_DispatchThreadID, uint gIdx : SV_
         uint seed = gParams.grain.flags.z;
 
         float3 levelT   = float3(0.0f);
+        float3 levelW   = float3(0.0f);
+        float3 rhoSelf  = float3(1.0f);
+        float3 rSelf0   = float3(0.0f);
+        float3 rSelf1   = float3(0.0f);
         float3 skewHalf = float3(0.0f);
         float3 sigG     = float3(0.0f);
         float3 tgtG     = float3(0.0f);
@@ -155,28 +159,45 @@ void developFinalizeEmulsionU16(uint3 tid : SV_DispatchThreadID, uint gIdx : SV_
             float4 tab0 = sGrainTable[rec * 16u + kIdx];
             float4 tab1 = sGrainTable[rec * 16u + kIdx + 1u];
             levelT[rec]   = t;
+            levelW[rec]   = w;
+            rhoSelf[rec]  = tab0.y;
+            rSelf0[rec]   = tab0.w;
+            rSelf1[rec]   = tab1.w;
             skewHalf[rec] = lerp(tab0.z, tab1.z, w);
             sigG[rec]     = lerp(tab0.x, tab1.x, w);
             tgtG[rec]     = lerp(tab0.x * tab0.w, tab1.x * tab1.w, w);
         }
-        // Variance-weighted effective Z slice for 1-fetch RGBA Texture3D sampling (exact per-channel sigma & skew!).
         float3 sigW = sigG * gParams.grain.layer_scale_and_coarse.xyz;
         float wSum = sigW.x + sigW.y + sigW.z;
         float zEff = (wSum > 1e-6f) ? (dot(levelT, sigW) / wSum) : ((levelT.x + levelT.y + levelT.z) * 0.33333334f);
         uint kEff = min(uint(floor(zEff)), 14u);
         float wEff = clamp(zEff - float(kEff), 0.0f, 1.0f);
-        float3 rhoNextEff = float3(sGrainTable[kEff].y, sGrainTable[16u + kEff].y, sGrainTable[32u + kEff].y);
-        float3 unitG = sampleEmulsionRgbUnit(gGrainAtlas, gGrainSampler, filmMM, zEff, wEff, rhoNextEff, skewHalf, seed, isoRot);
 
-        // Exact 48 um aperture RMS ratio of the trilinearly sampled slices (kEff, wEff), accounting for both
-        // cross-slice r48 changes and zEff != levelT[rec] on chromatic or multi-density emulsions.
-        float3 r0 = float3(sGrainTable[kEff].w, sGrainTable[16u + kEff].w, sGrainTable[32u + kEff].w);
-        float3 r1 = float3(sGrainTable[kEff + 1u].w, sGrainTable[16u + kEff + 1u].w, sGrainTable[32u + kEff + 1u].w);
-        float omw = 1.0f - wEff;
-        float3 rhoCl = clamp(rhoNextEff, float3(-0.5f), float3(1.0f));
-        float3 keptVar = float3(omw * omw + wEff * wEff) + (2.0f * wEff * omw) * rhoCl;
-        float3 rBlendSq = (omw * omw) * (r0 * r0) + (wEff * wEff) * (r1 * r1) + (2.0f * wEff * omw) * (r0 * r1 * rhoCl);
-        float3 rEff = sqrt(max(rBlendSq, float3(0.0f))) * rsqrt(max(keptVar, float3(0.05f)));
+        // Use exact per-layer density-slice sampling whenever C, M, Y densities diverge (blue skies,
+        // warm skin tones, saturated colours) so each layer exhibits its true density-dependent dye-cloud
+        // morphology; keep the 1-fetch RGBA fast path on neutral tones where all 3 layers share one slice!
+        float maxLayerSpread = max(abs(levelT.x - levelT.y), max(abs(levelT.y - levelT.z), abs(levelT.x - levelT.z)));
+        float3 unitG;
+        float3 rEff;
+        if (maxLayerSpread < 0.05f) {
+            float3 rhoNextEff = float3(sGrainTable[kEff].y, sGrainTable[16u + kEff].y, sGrainTable[32u + kEff].y);
+            unitG = sampleEmulsionRgbUnit(gGrainAtlas, gGrainSampler, filmMM, zEff, wEff, rhoNextEff, skewHalf, seed, isoRot);
+            float3 r0 = float3(sGrainTable[kEff].w, sGrainTable[16u + kEff].w, sGrainTable[32u + kEff].w);
+            float3 r1 = float3(sGrainTable[kEff + 1u].w, sGrainTable[16u + kEff + 1u].w, sGrainTable[32u + kEff + 1u].w);
+            float omw = 1.0f - wEff;
+            float3 rhoCl = clamp(rhoNextEff, float3(-0.5f), float3(1.0f));
+            float3 keptVar = float3(omw * omw + wEff * wEff) + (2.0f * wEff * omw) * rhoCl;
+            float3 rBlendSq = (omw * omw) * (r0 * r0) + (wEff * wEff) * (r1 * r1) + (2.0f * wEff * omw) * (r0 * r1 * rhoCl);
+            rEff = sqrt(max(rBlendSq, float3(0.0f))) * rsqrt(max(keptVar, float3(0.05f)));
+        } else {
+            unitG = sampleEmulsionRgbUnitPerLayer(gGrainAtlas, gGrainSampler, filmMM, levelT, levelW, rhoSelf, skewHalf, seed, isoRot);
+            float3 omw = float3(1.0f) - levelW;
+            float3 rhoCl = clamp(rhoSelf, float3(-0.5f), float3(1.0f));
+            float3 keptVar = omw * omw + levelW * levelW + (2.0f * levelW * omw) * rhoCl;
+            float3 rBlendSq = (omw * omw) * (rSelf0 * rSelf0) + (levelW * levelW) * (rSelf1 * rSelf1)
+                            + (2.0f * levelW * omw) * (rSelf0 * rSelf1 * rhoCl);
+            rEff = sqrt(max(rBlendSq, float3(0.0f))) * rsqrt(max(keptVar, float3(0.05f)));
+        }
 
         // Exact zero-bleed variance-preserving inter-record correlation mix (preserves unit variance & exact rho!).
         float rho = clamp(gParams.grain.geom.w, 0.0f, 0.999f);
@@ -189,6 +210,9 @@ void developFinalizeEmulsionU16(uint3 tid : SV_DispatchThreadID, uint gIdx : SV_
             float cOther = b * 0.33333334f;
             float3 r2 = rEff * rEff;
             float3 c48 = lerp(sGrainTable[64u + kEff].xyz, sGrainTable[64u + kEff + 1u].xyz, wEff);
+            c48.x *= exp(-0.22f * abs(levelT.x - levelT.y));
+            c48.y *= exp(-0.22f * abs(levelT.y - levelT.z));
+            c48.z *= exp(-0.22f * abs(levelT.x - levelT.z));
             float covRG = c48.x * rEff.x * rEff.y;
             float covGB = c48.y * rEff.y * rEff.z;
             float covRB = c48.z * rEff.x * rEff.z;

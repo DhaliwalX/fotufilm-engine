@@ -254,6 +254,7 @@ class RoundTrips {
       _photos[photo.source] = photo;
     }
     editor.notify();
+    editor.library.setOpen(false);
     await editor.strip.openRoll([
       for (final photo in request.photos)
         PhotoFile(photo.name, path: photo.source, negative: photo.negative),
@@ -303,6 +304,7 @@ class RoundTrips {
         photo
           ..saving -= 1
           ..saved = true;
+        editor.library.noteExported(photo.source);
         editor.notify();
         return photo.result;
       },

@@ -178,9 +178,9 @@ class NativeEngine implements EngineConnection, CameraCalls, LiveViewCalls {
     return completer.future;
   }
 
-  /// Half the cores, two to four: each thumbnail also spreads its own decode over the cores.
+  /// Half the cores, two to six: each thumbnail also spreads its own decode over the cores.
   Future<List<SendPort>> _startAside() async {
-    final count = math.min(4, math.max(2, Platform.numberOfProcessors ~/ 2));
+    final count = math.min(6, math.max(2, Platform.numberOfProcessors ~/ 2));
     _asideBusy = List.filled(count, 0);
     return Future.wait([for (var i = 0; i < count; i++) _startLane('fotufilm-thumbnails-$i')]);
   }

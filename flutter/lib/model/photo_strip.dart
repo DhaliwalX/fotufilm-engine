@@ -95,15 +95,19 @@ class PhotoStripModel extends ChangeNotifier {
   /// are chosen.
   Future<void> open(List<PhotoFile> files) async {
     if (files.isEmpty) return;
+    editor.library.setOpen(false);
     if (files.any((f) => f.path == null) || !libraryFilesAvailable) return editor.openFiles(files);
     if (files.length > 1) return openRoll(files, shown: files.first.path!);
     final file = files.single, path = file.path!;
-    var paths = [path];
-    try {
-      paths = folderItems(path, await listFolder(path.substring(0, path.lastIndexOf('/')), recursive: false));
-    } catch (_) {
-      // A folder that cannot be read opens the file alone.
-    }
+    final paths = await editor.beforeOpening(file.name, () async {
+      try {
+        return folderItems(path, await listFolder(path.substring(0, path.lastIndexOf('/')), recursive: false));
+      } catch (_) {
+        // A folder that cannot be read opens the file alone.
+        return [path];
+      }
+    });
+    if (paths == null) return;
     await openRoll([
       for (final p in paths)
         p == path ? file : PhotoFile(p.substring(p.lastIndexOf('/') + 1), path: p, negative: file.negative),

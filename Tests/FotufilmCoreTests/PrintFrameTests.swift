@@ -480,10 +480,27 @@ final class PrintFrameTests: XCTestCase {
                                       ("fuji200", "35mm", "FUJI 200"), ("fuji400", "35mm", "FUJI 400"),
                                       ("vision50d", "16mm", "ER"), ("vision200t", "super35", "5213"),
                                       ("vision500t5279", "super35", "5279"), ("exr100t", "super35", "5248"),
-                                      ("eternavivid160", "35mm", "FN43 FUJI 160")] {
+                                      ("eternavivid160", "35mm", "FN43 FUJI 160"),
+                                      ("vision500t5279", "16mm", "KU"), ("exr100t", "16mm", "KM"),
+                                      ("vision2500t5218", "super35", "5218"), ("vision2500t5218", "16mm", "EH"),
+                                      ("vision2expression500t", "super35", "5229"),
+                                      ("vision2expression500t", "16mm", "EB"),
+                                      ("f250", "35mm", "FN52 FUJI F-250"), ("f250", "16mm", "FN52")] {
             XCTAssertEqual(inscription(configuration(.film, format: format, stock: stock)),
                            text.replacingOccurrences(of: " ", with: ""), stock)
         }
+        for (stock, name) in [("portra160", "KODAKPORTRA160"), ("portra800", "KODAKPORTRA800"),
+                              ("portra160nc", "KODAKPORTRA160NC"), ("portra160vc", "KODAKPORTRA160VC"),
+                              ("portra400nc", "KODAKPORTRA400NC"), ("portra400vc", "KODAKPORTRA400VC"),
+                              ("ultracolor400", "KODAKPORTRA400UC"), ("panfplus50", "ILFORDPANFPLUS"),
+                              ("sfx200", "ILFORDSFX200")] {
+            for format in ["35mm", "120"] {
+                XCTAssertEqual(inscription(configuration(.film, format: format, stock: stock)), name, stock)
+            }
+        }
+        // Ultra Color 100UC's legend is not documented: numbers and a DX code, no name.
+        XCTAssertEqual(inscription(configuration(.film, stock: "ultracolor100")), "")
+        XCTAssertNotNil(configuration(.film, stock: "ultracolor100").edgePrinting?.dx)
         // Stocks without a documented inscription, and respools sold without one, stay unlettered.
         for stock in ["acros100", "aerocolor2460", "aerochrome1443", "cinestill400d", "agfachrome50"] {
             XCTAssertNil(configuration(.film, stock: stock).edgePrinting, stock)

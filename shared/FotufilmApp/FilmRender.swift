@@ -197,6 +197,7 @@ enum FilmRender {
         var estimatesCameraColour: Bool
         var digitalDenoise: Double
         var cleansBrightened: Bool
+        var developsProRAW: Bool
         var brightensNoise: Bool
 
         init(state: EditState, longEdge: Int?,
@@ -221,6 +222,7 @@ enum FilmRender {
             estimatesCameraColour = state.estimatesCameraColour
             digitalDenoise = state.digitalDenoise
             cleansBrightened = state.cleansBrightened
+            developsProRAW = state.developsProRAW
             brightensNoise = state.brightensNoise
         }
     }
@@ -552,6 +554,7 @@ enum FilmRender {
                                   correctingLens: lens.supersedesDecoder || !state.rawCorrections
                                       ? false : nil,
                                   rebuildingHighlights: state.rebuildHighlights,
+                                  developingProRAW: state.developsProRAW,
                                   removingNoise: Float(state.digitalDenoise),
                                   isBrightened: state.brightensNoise || isRaisedFar,
                                   isFinal: isFinal || longEdge == nil || requestedViewport != nil,
@@ -1896,16 +1899,31 @@ struct PhotoSource: @unchecked Sendable {
 
     /// What the app's own decoder (`RawDecode.developer`) made of this RAW, kept across copies: the
     /// last picture for previews, and the last for finished prints.
-    private let developed = Developed()
+    private var developed = Developed()
+
+    #if DEBUG || FOTUFILM_LOCAL_BUILD
+    /// The same photograph with `developer` as the app's own decoder, a ProRAW included, or with
+    /// none, so that Core Image opens it. For comparing decoders, in builds that stay on one's own device.
+    func opened(by developer: RawDecode.Developer?) -> PhotoSource {
+        var source = self
+        source.developed = Developed(only: .some(developer))
+        return source
+    }
+    #endif
 
     private final class Developed: @unchecked Sendable {
+        /// The decoder to use whatever the app's own is; the inner nil is for none.
+        private let only: RawDecode.Developer??
         private let lock = NSLock()
         private var developments: [(correctsLens: Bool?, value: RawDecode.Development?)] = []
         private var pictures: [(development: RawDecode.Development, made: RawDecode.Picture?)] = []
         private var matrix: [Float]?
         private var rebuiltHighlights = true
+        private var developedProRAW = true
         private let noteLock = NSLock()
         private var ownDecoderWasUsed: Bool?
+
+        init(only: RawDecode.Developer?? = nil) { self.only = only }
 
         var cameraMatrix: [Float]? { lock.withLock { matrix } }
 
@@ -1919,12 +1937,14 @@ struct PhotoSource: @unchecked Sendable {
             }
         }
 
-        /// Nil where there is no such decoder, or it left the file to Core Image. Where
-        /// `rebuildsHighlights` is nil either will do, and it is as in the last picture.
+        /// Nil where there is no such decoder, or it left the file to Core Image, or the file is a
+        /// ProRAW and `developsProRAW` is false. Where that or `rebuildsHighlights` is nil either
+        /// will do, and it is as in the last picture.
         func image(_ data: Data, hint: String?, longEdge: Int?, correctsLens: Bool?,
-                   rebuildsHighlights: Bool?, noiseRemoval: Float, isBrightened: Bool,
+                   rebuildsHighlights: Bool?, developsProRAW: Bool?,
+                   noiseRemoval: Float, isBrightened: Bool,
                    isFinal: Bool) -> RawDecode.Picture? {
-            guard let developer = RawDecode.developer else { return nil }
+            guard let developer = only ?? RawDecode.developer else { return nil }
             lock.lock()
             defer { lock.unlock() }
             let known: RawDecode.Development?
@@ -1935,7 +1955,8 @@ struct PhotoSource: @unchecked Sendable {
                                               recipe: .init(correctsLens: correctsLens))
                 developments.append((correctsLens, known))
             }
-            guard var wanted = known else { return nil }
+            developedProRAW = only != nil || developsProRAW ?? developedProRAW
+            guard var wanted = known, developedProRAW || !wanted.isProcessed else { return nil }
             wanted.isFinal = isFinal
             rebuiltHighlights = rebuildsHighlights ?? rebuiltHighlights
             wanted.rebuildsHighlights = rebuiltHighlights
@@ -2171,6 +2192,7 @@ struct PhotoSource: @unchecked Sendable {
                  decodeMode: DecodeMode = .expandedHDR,
                  correctingLens: Bool? = nil,
                  rebuildingHighlights: Bool? = nil,
+                 developingProRAW: Bool? = nil,
                  removingNoise: Float = RawDecode.usualNoiseRemoval,
                  isBrightened: Bool = false,
                  isFinal: Bool = false,
@@ -2183,6 +2205,7 @@ struct PhotoSource: @unchecked Sendable {
                   let own = developed.image(data, hint: rawHint, longEdge: longEdge,
                                             correctsLens: correctingLens,
                                             rebuildsHighlights: rebuildingHighlights,
+                                            developsProRAW: developingProRAW,
                                             noiseRemoval: removingNoise,
                                             isBrightened: isBrightened, isFinal: isFinal) {
             developed.note(usedOwnDecoder: true, isFinal: isFinal)

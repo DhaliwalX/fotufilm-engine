@@ -650,6 +650,7 @@ final class VogelDeveloperTests: XCTestCase {
         let lensClassicFine = try renderFine { $0.lensSoftness = .classic }
         let outputSharpFine = try renderFine { $0.outputSoftnessScale = 0 }
         let outputSoftFine = try renderFine { $0.outputSoftnessScale = 2 }
+        let fringeFine = try renderFine { $0.chromaticFringeAmount = 1 }
         let grainDefault = try render("portra400") {
             $0.paper = .ektacolorEdge
             $0.grainScale = 1.5
@@ -677,6 +678,8 @@ final class VogelDeveloperTests: XCTestCase {
         XCTAssertGreaterThan(maxAbsDiff(baseFine, outputSharpFine), 0.0005, "outputSoftnessScale 0 should remove the print's blur")
         XCTAssertGreaterThan(maxAbsDiff(outputSharpFine, outputSoftFine), maxAbsDiff(baseFine, outputSharpFine),
                              "outputSoftnessScale 2 should blur more than the print's own")
+        XCTAssertGreaterThan(maxAbsDiff(baseFine, fringeFine), 0.002,
+                             "chromaticFringeAmount alone should spread inhibition to the stock's own fringe radius")
         XCTAssertGreaterThan(maxAbsDiff(grainDefault, grainMottle), 0.01, "grainMottleShare/SizeRatio should alter grain texture")
         XCTAssertGreaterThan(maxAbsDiff(grainDefault, grainFilmModel), 0.01, "filmGrain Look controls should alter grain texture")
     }
