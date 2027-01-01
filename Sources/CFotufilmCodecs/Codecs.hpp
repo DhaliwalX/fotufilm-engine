@@ -136,21 +136,27 @@ Matrix xyzToRec2020();
 /// A 3x3 matrix, row major, from linear RGB in these chromaticities to linear Rec. 2020 (D65),
 /// with a Bradford adaptation when the white is not D65.
 std::array<float, 9> toRec2020(const std::array<float, 8> &chromaticities);
-/// The ICC profile every export carries: Display P3.
-const std::vector<uint8_t> &displayP3Profile();
+/// The ICC profile an export carries, and its name.
+struct StillProfile {
+    const char *name;
+    std::vector<uint8_t> icc;
+};
+/// The profile of one of the `FFC_COLOR_` spaces.
+const StillProfile &stillProfile(int32_t color);
 
 /// Runs `body(begin, end)` over row ranges on the machine's cores.
 void parallelRows(uint32_t rows, const std::function<void(uint32_t, uint32_t)> &body);
 
 void encodePNG(const std::string &path, const uint8_t *rgb, int bits, uint32_t width,
-               uint32_t height, const std::vector<uint8_t> &exif);
+               uint32_t height, const StillProfile &profile, const std::vector<uint8_t> &exif);
 void encodeJPEG(const std::string &path, const uint8_t *rgb, uint32_t width, uint32_t height,
-                float quality, const std::vector<uint8_t> &exif);
+                float quality, const StillProfile &profile, const std::vector<uint8_t> &exif);
 void encodeTIFF(const std::string &path, const uint8_t *rgb, int bits, uint32_t width,
-                uint32_t height, const std::vector<std::pair<uint16_t, std::string>> &text);
+                uint32_t height, const StillProfile &profile,
+                const std::vector<std::pair<uint16_t, std::string>> &text);
 void encodeHEIF(const std::string &path, const uint8_t *rgb, uint32_t width, uint32_t height,
-                float quality, const std::vector<uint8_t> &exif);
+                float quality, const StillProfile &profile, const std::vector<uint8_t> &exif);
 void encodeAVIF(const std::string &path, const uint8_t *rgb, uint32_t width, uint32_t height,
-                float quality, const std::vector<uint8_t> &exif);
+                float quality, const StillProfile &profile, const std::vector<uint8_t> &exif);
 
 } // namespace ffc

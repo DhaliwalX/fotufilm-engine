@@ -22,14 +22,19 @@ class _HoverTipState extends State<HoverTip> {
   void _show() {
     if (_entry != null || widget.message == null || !mounted) return;
     final palette = Palette.of(context);
+    // Under the middle of the control, or from its side where the window ends near it.
+    final overlay = Overlay.of(context), room = overlay.context.findRenderObject() as RenderBox;
+    final box = context.findRenderObject() as RenderBox;
+    final middle = box.localToGlobal(box.size.center(Offset.zero), ancestor: room).dx;
+    final side = middle < 80 ? -1.0 : (middle > room.size.width - 80 ? 1.0 : 0.0);
     _entry = OverlayEntry(
       builder: (_) => Positioned(
         left: 0,
         top: 0,
         child: CompositedTransformFollower(
           link: _link,
-          targetAnchor: Alignment.bottomCenter,
-          followerAnchor: Alignment.topCenter,
+          targetAnchor: Alignment(side, 1),
+          followerAnchor: Alignment(side, -1),
           offset: const Offset(0, 6),
           child: IgnorePointer(
             child: Appear(
@@ -49,7 +54,7 @@ class _HoverTipState extends State<HoverTip> {
         ),
       ),
     );
-    Overlay.of(context).insert(_entry!);
+    overlay.insert(_entry!);
   }
 
   void _hide() {

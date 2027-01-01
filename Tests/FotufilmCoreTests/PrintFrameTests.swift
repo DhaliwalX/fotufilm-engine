@@ -477,7 +477,10 @@ final class PrintFrameTests: XCTestCase {
                                       ("ektachromee100", "120", "KODAK E100"), ("provia100f", "35mm", "FUJI RDPIII"),
                                       ("pro400h", "120", "FUJI PRO400H"), ("delta3200", "120", "ILFORD DELTA 3200 PRO"),
                                       ("eterna500", "16mm", "FN73"), ("verita200d", "super35", "5206"),
-                                      ("fuji200", "35mm", "FUJI 200"), ("fuji400", "35mm", "FUJI 400")] {
+                                      ("fuji200", "35mm", "FUJI 200"), ("fuji400", "35mm", "FUJI 400"),
+                                      ("vision50d", "16mm", "ER"), ("vision200t", "super35", "5213"),
+                                      ("vision500t5279", "super35", "5279"), ("exr100t", "super35", "5248"),
+                                      ("eternavivid160", "35mm", "FN43 FUJI 160")] {
             XCTAssertEqual(inscription(configuration(.film, format: format, stock: stock)),
                            text.replacingOccurrences(of: " ", with: ""), stock)
         }

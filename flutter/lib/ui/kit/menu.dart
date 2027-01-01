@@ -29,7 +29,8 @@ class MenuItem {
       this.submenu,
       this.selection,
       this.description,
-      this.link = false})
+      this.link = false,
+      this.stays = false})
       : divider = false;
   const MenuItem.divider()
       : label = '',
@@ -41,6 +42,7 @@ class MenuItem {
         selection = null,
         description = null,
         link = false,
+        stays = false,
         divider = true;
 
   final String label;
@@ -57,6 +59,10 @@ class MenuItem {
 
   /// A line under the label (Spectrum's `slot="description"`).
   final String? description;
+
+  /// Choosing the row leaves the menu open, for others beside it. Its menu is built again with
+  /// what was chosen by whoever opened it.
+  final bool stays;
 
   /// Opens a page outside the app.
   final bool link;
@@ -98,15 +104,15 @@ class MenuList extends StatefulWidget {
 }
 
 class _MenuListState extends State<MenuList> {
-  /// The submenu on show, if any.
-  MenuItem? _sub;
+  /// The name of the submenu on show, if any.
+  String? _sub;
 
   VoidCallback get onClose => widget.onClose;
 
   @override
   Widget build(BuildContext context) {
     final palette = Palette.of(context);
-    final sub = _sub;
+    final sub = widget.items.where((i) => i.submenu != null && i.label == _sub).firstOrNull;
     final back = sub == null ? null : MenuItem(label: sub.label, icon: 'chevronLeft');
     final items = [
       if (back != null) ...[back, const MenuItem.divider()],
@@ -141,9 +147,9 @@ class _MenuListState extends State<MenuList> {
                     back: true,
                     checks: checks)
               else if (item.submenu != null)
-                _MenuRow(item: item, onClose: () => setState(() => _sub = item), checks: checks)
+                _MenuRow(item: item, onClose: () => setState(() => _sub = item.label), checks: checks)
               else
-                _MenuRow(item: item, onClose: onClose, checks: checks),
+                _MenuRow(item: item, onClose: item.stays ? () {} : onClose, checks: checks),
           ]),
         ),
       ),

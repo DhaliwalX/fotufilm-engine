@@ -23,7 +23,7 @@ abstract final class Metrics {
   static const toolbarGap = 2.0;
 
   // ── Panels ─────────────────────────────────────────────────────────────────────────────────
-  static const filmWidth = 236.0, filmMin = 180.0, filmMax = 480.0, filmCollapsed = 52.0;
+  static const foldersWidth = 250.0, foldersMin = 180.0, foldersMax = 480.0;
   static const inspectorWidth = 320.0, inspectorMin = 280.0, inspectorMax = 600.0;
   static const railWidth = 40.0;
   static const pictureMin = 420.0;
@@ -84,13 +84,14 @@ abstract final class Metrics {
   static const libraryHeadingPadding = EdgeInsets.symmetric(horizontal: 12);
   static const searchPadding = EdgeInsets.fromLTRB(8, 4, 8, 6);
   static const stockListPadding = EdgeInsets.fromLTRB(6, 0, 6, 8);
-  static const stockListCollapsedPadding = EdgeInsets.symmetric(vertical: 6, horizontal: 5);
   static const stockRowPadding = EdgeInsets.symmetric(horizontal: 6, vertical: 4);
   static const stockRowMinHeight = 40.0;
   static const stockRowGap = 1.0;
+
+  /// The most the films open under their card take of the window.
+  static const filmDropdownHeight = 640.0;
   static const normalRowGap = 6.0;
   static const stockThumb = Size(42, 32);
-  static const stockThumbCollapsed = Size(40, 40);
 
   /// The phone's strip of films: a tile's picture and name, and the dock that holds them.
   static const filmStripTile = 76.0, filmStripGap = 8.0, filmStripThumb = 57.0;

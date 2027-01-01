@@ -254,6 +254,7 @@ class RoundTrips {
       _photos[photo.source] = photo;
     }
     editor.notify();
+    editor.library.setOpen(false);
     await editor.strip.openRoll([
       for (final photo in request.photos)
         PhotoFile(photo.name, path: photo.source, negative: photo.negative),
@@ -285,6 +286,7 @@ class RoundTrips {
       written,
       type: 'image/tiff',
       metadata: 'preserve',
+      colorSpace: editor.exporter.colorSpaceFor('image/tiff'),
       title: 'Export to ${photo.sender}',
       to: photo.sender,
       finish: () async {

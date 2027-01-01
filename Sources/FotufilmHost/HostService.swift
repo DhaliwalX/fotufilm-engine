@@ -183,6 +183,8 @@ public final class HostService {
             return try answer([:])
         case "thumbnail":
             return try thumbnail(parameters, payload: payload)
+        case "photoInfo":
+            return try photoInfo(parameters)
         case "release":
             if let handle = parameters["handle"] as? Int {
                 let prefix = "\(handle)|"
@@ -2005,11 +2007,12 @@ public final class HostService {
         let exrDepth = (parameters["exrDepth"] as? Int).flatMap(HDREXRBitDepth.init) ?? .half16
         let hdrGamut = (parameters["hdrGamut"] as? String).flatMap(HDRColorGamut.init) ?? .rec2020
         var still = try developStill(parameters,
-                                     deep: type == "image/tiff" || type == "image/png",
+                                     deep: Self.deepStillTypes.contains(type),
                                      hdr: (hdrCapable && requestedHDR) || forceLinearEXR,
                                      hdrTransfer: hdrTransfer,
                                      exrDepth: exrDepth,
-                                     hdrGamut: hdrGamut)
+                                     hdrGamut: hdrGamut,
+                                     colorSpace: Self.stillColorSpace(parameters, type: type))
         still.metadata = (parameters["metadata"] as? String).flatMap(HostMetadataPolicy.init)
             ?? .default
         let written = try encoder.write(still, type: type, quality: quality,
@@ -2018,6 +2021,15 @@ public final class HostService {
                 "width": written.width,
                 "height": written.height, "hdr": still.isHDR]
     }
+
+    /// The colour space an export asks for (`colorSpace`), where a file of its type holds it.
+    static func stillColorSpace(_ parameters: [String: Any], type: String) -> StillColorSpace {
+        ((parameters["colorSpace"] as? String).flatMap(StillColorSpace.init) ?? .displayP3)
+            .offered(deep: deepStillTypes.contains(type))
+    }
+
+    /// The still types written at 16 bits a channel.
+    static let deepStillTypes: Set<String> = ["image/tiff", "image/png"]
 
     /// A Cineon Log edit as a 10-bit DPX negative scan for grading: the engine's code values
     /// written as they leave it, with no print frame, no shoulder and no transfer. Needs no
@@ -2150,7 +2162,8 @@ public final class HostService {
     private func developStill(_ parameters: [String: Any], deep: Bool, hdr: Bool,
                               hdrTransfer: HDRTransferFunction = .pq,
                               exrDepth: HDREXRBitDepth = .half16,
-                              hdrGamut: HDRColorGamut = .rec2020) throws
+                              hdrGamut: HDRColorGamut = .rec2020,
+                              colorSpace: StillColorSpace = .displayP3) throws
         -> HostStill {
         var body = parameters
         body["viewport"] = nil
@@ -2161,7 +2174,7 @@ public final class HostService {
         return try developStill(stillJob(prepared, scene: scene, body: body), deep: deep, hdr: hdr,
                                 exact: parameters["photoQuality"] as? String != "fast",
                                 hdrTransfer: hdrTransfer, exrDepth: exrDepth, hdrGamut: hdrGamut,
-                                engineOverride: engineOverride)
+                                colorSpace: colorSpace, engineOverride: engineOverride)
     }
 
     /// A still ready to develop: its framed scene, and the edit a print frame around it decides.
@@ -2217,7 +2230,11 @@ public final class HostService {
                       hdrTransfer: HDRTransferFunction = .pq,
                       exrDepth: HDREXRBitDepth = .half16,
                       hdrGamut: HDRColorGamut = .rec2020,
+                      colorSpace: StillColorSpace = .displayP3,
                       engineOverride: HostRenderEngine? = nil) throws -> HostStill {
+        // A standard-range file is the print with HDR Output off, whatever its format or colours.
+        var job = job
+        if !hdr { job.edit.profileRequest.controls?["printHdrEnabled"] = .flag(false) }
         // A Film Border develops its whole strip, as the preview does.
         let strip = job.plan.flatMap { HostFrames.strip($0, width: job.width, height: job.height) }
         let unexposedEdge = try strip.flatMap {
@@ -2249,14 +2266,15 @@ public final class HostService {
         }
         let stock = engine.stock(job.edit.edit.stock)
         let hdrSpec = resolvedPrintHDR(for: job.edit)
-        let knee = stock.flatMap { stock in
-            try? engine.options(job.edit, stock: stock, contentHeadroom: 1)
-                .sdrShoulderKnee(for: stock)
-        } ?? FilmSDRDelivery.boundedShoulderKnee
+        let options = stock.flatMap { try? engine.options(job.edit, stock: $0, contentHeadroom: 1) }
+        let knee = stock.flatMap { options?.sdrShoulderKnee(for: $0) } ?? FilmSDRDelivery.boundedShoulderKnee
         let wantsHDR = hdr && (hdrSpec.deliversHDR || !deliversCodeValues(job.edit))
         let deliverHDRMaster = hdr && hdrSpec.deliversHDR
-        // One develop in linear light serves deep files, OpenEXR, 32-bit float TIFF, and HDR gain maps.
-        var linear = (deep || wantsHDR)
+        // An HDR file's own rendition says its colours, and a Cineon Log scan has none.
+        let colorSpace = hdr || deliversCodeValues(job.edit) ? .displayP3 : colorSpace
+        // One develop in linear light serves deep files, OpenEXR, 32-bit float TIFF, HDR gain maps,
+        // and every colour space but the preview's own.
+        var linear = (deep || wantsHDR || colorSpace != .displayP3)
             ? try develop(.rgba32FloatLinearP3).withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
             : nil
         if deliverHDRMaster, var lin = linear, hdrSpec.enabled && (activeEngine != .vogel || stock == nil) {
@@ -2300,22 +2318,29 @@ public final class HostService {
                 fromHDRLinearDisplayP3: lin, width: width, height: height,
                 sdrRollOff: hdrSpec.sdrRollOff, sdrTrimEV: hdrSpec.sdrTrimEV)
             sdrPixels = .display16(HostExport.display16(linear: matchedSDR, width: width, height: height, knee: 1.0))
-        } else if deep, let lin = linear {
+        } else if deep || colorSpace != .displayP3, let lin = linear {
             var deepLin = lin
             if job.cameraHighlightRollOff {
                 ColorScience.applyCameraHighlightRollOff(&deepLin, pixelCount: width * height)
             }
-            let deepPixels = deliversCodeValues(job.edit)
-                ? HostExport.signal16(deepLin, width: width, height: height)
-                : HostExport.display16(linear: deepLin, width: width, height: height,
-                                       knee: job.cameraHighlightRollOff ? 1.0 : knee)
-            sdrPixels = .display16(deepPixels)
+            let deepKnee = job.cameraHighlightRollOff ? 1.0 : knee
+            if deliversCodeValues(job.edit) {
+                sdrPixels = .display16(HostExport.signal16(deepLin, width: width, height: height))
+            } else if colorSpace == .displayP3 {
+                sdrPixels = .display16(HostExport.display16(linear: deepLin, width: width,
+                                                            height: height, knee: deepKnee))
+            } else {
+                sdrPixels = HostExport.pixels(linear: deepLin, width: width, height: height,
+                                              knee: deepKnee, in: colorSpace, deep: deep,
+                                              seed: UInt32(truncatingIfNeeded: options?.seed ?? 0))
+            }
         } else {
             sdrPixels = .display8(try develop(.rgba8DisplayP3))
         }
         var still = HostStill(
             pixels: sdrPixels,
             width: width, height: height,
+            colorSpace: colorSpace,
             hdrTransfer: hdrTransfer,
             exrDepth: exrDepth,
             hdrGamut: hdrGamut,

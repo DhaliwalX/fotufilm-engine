@@ -370,9 +370,9 @@ void main() {
       await editor.crop.autoCrop();
       expect(editor.edit['crop'], fullCrop());
       expect(editor.edit['straighten'], closeTo(-3.2, 1e-6));
-      // Rotated 90° left maps raw (V=-12, H=+4) -> oriented (V=-4, H=-12).
-      expect(editor.edit['perspectiveV'], closeTo(-4.0, 1e-6));
-      expect(editor.edit['perspectiveH'], closeTo(-12.0, 1e-6));
+      // Rotated 90° left maps raw (V=-12, H=+4) -> oriented (V=+4, H=+12).
+      expect(editor.edit['perspectiveV'], closeTo(4.0, 1e-6));
+      expect(editor.edit['perspectiveH'], closeTo(12.0, 1e-6));
     });
   });
 

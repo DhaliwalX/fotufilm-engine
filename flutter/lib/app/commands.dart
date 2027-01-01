@@ -236,7 +236,8 @@ List<SubmenuNode> mainMenu(List<Json> plugins, {bool halide = true}) => [
         const CommandNode('toneCurve', 'Show Tone Curve'),
         const CommandNode('play', 'Play'),
         _separator,
-        const CommandNode('filmSidebar', 'Film Stocks', KeyEquivalent('s', control: true)),
+        const CommandNode('filmList', 'Film Stocks', KeyEquivalent('s', control: true)),
+        const CommandNode('filmsBeside', 'Films in Sidebar'),
         const CommandNode('inspector', 'Inspector', KeyEquivalent('i', alt: true)),
         // The inspector's stages, numbered as they are stacked and named for the shown
         // photograph (`CommandState.titles`: a scanned negative's are Negative, Adjust, Print),
@@ -437,7 +438,8 @@ class EditorCommands {
       'toneCurve': !e.library.open,
       'play': photo && e.active?.isMovie == true,
       'showNegative': photo && e.negatives.canShowNegativeNow,
-      'filmSidebar': !e.library.open,
+      'filmList': photo,
+      'filmsBeside': !e.layout.compact,
       'inspector': !e.library.open,
       for (var i = 1; i <= e.inspectorTabs.length && i <= Panel.tabs.length; i++)
         'stage:$i': !e.library.open,
@@ -454,7 +456,8 @@ class EditorCommands {
       if (e.toneCurveShown) 'toneCurve',
       if (isNegative(e.edit)) 'readAsNegative',
       if (e.negatives.showNegative) 'showNegative',
-      if (e.filmOpen) 'filmSidebar',
+      if (e.filmsShown || e.foldersShown) 'filmList',
+      if (e.filmsBeside) 'filmsBeside',
       if (e.inspectorOpen) 'inspector',
       if (e.inspectorOpen) 'panel:${e.panel.id}',
       if (e.inspectorOpen)
@@ -495,6 +498,8 @@ class EditorCommands {
       'redo': e.history.redo,
       // What it will do next, as the Mac app names it.
       'play': e.video.playing ? 'Pause' : 'Play',
+      // A scanned negative has its folders beside it, and its film in its reading.
+      if (isNegative(e.edit)) 'filmList': 'Folders',
       'pasteSettings': pasteTitle(e.selection.chosen.length),
       for (final (i, panel) in e.inspectorTabs.take(Panel.tabs.length).indexed)
         'stage:${i + 1}': e.panelTitle(panel),
@@ -652,10 +657,8 @@ class EditorCommands {
       c.editor.settings.set('estimatedHalation', on);
       if (c._filmModelled) c.editor.setProfile('estimatedHalation', on, grouped: false);
     },
-    'filmSidebar': (c) {
-      c.editor.endEdit();
-      c.editor.toggleFilm();
-    },
+    'filmList': (c) => c.editor.layout.toggleFilms(),
+    'filmsBeside': (c) => c.editor.setFilmsBeside(!c.editor.filmsBeside),
     'inspector': (c) => c.editor.layout.toggleInspector(),
   };
 

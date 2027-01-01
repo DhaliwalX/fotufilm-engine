@@ -222,9 +222,14 @@ const PRINT_CONTRAST = 3;
 
 const CINE_NEGATIVES = new Set([
   "vision500t",
+  "vision200t",
   "vision250d",
+  "vision50d",
+  "vision500t5279",
+  "exr100t",
   "eterna500",
   "eternavivid500",
+  "eternavivid160",
   "reala500d",
   "f64d",
   "verita200d",
@@ -241,6 +246,7 @@ const PRINT_ALIASES = {
   "eterna-cp-3521xd": "eterna-cp-3521xd",
   "exr-5386": "exr-5386",
   "agfa-cp30": "agfa-cp30",
+  "kodak-2302": "kodak-2302",
 };
 
 const FORMAT_GAUGES = {
@@ -911,6 +917,9 @@ export class VogelWebGpuDeveloper {
     if (!mediumId) {
       if (stock.polarity === 1) return { kind: MEDIUM_DIRECT, id: "" };
       if (stock.id === "phoenix200") return { kind: MEDIUM_DIGITAL, id: "" };
+      if (stock.id === "doublex5222" && this._hasPrint("kodak-2302")) {
+        return { kind: MEDIUM_PRINT, id: "kodak-2302" };
+      }
       if (stock.is_mono) {
         if (this._hasVcPaper("vc_bw_multigrade")) {
           return { kind: MEDIUM_PAPER_VC, id: "vc_bw_multigrade" };
@@ -918,13 +927,16 @@ export class VogelWebGpuDeveloper {
         return { kind: MEDIUM_DIGITAL, id: "" };
       }
       if (
-        (stock.id === "eterna500" || stock.id === "eternavivid500" || stock.id === "reala500d" || stock.id === "f64d") &&
+        (stock.id === "eterna500" || stock.id === "eternavivid500" || stock.id === "eternavivid160" || stock.id === "reala500d" || stock.id === "f64d") &&
         this._hasPrint("eterna-cp")
       ) {
         return { kind: MEDIUM_PRINT, id: "eterna-cp" };
       }
       if ((stock.id === "cinestill800t" || stock.id === "cinestill400d") && this._hasPaper("ektacolor-edge")) {
         return { kind: MEDIUM_PAPER_COLOR, id: "ektacolor-edge" };
+      }
+      if (stock.id === "exr100t" && this._hasPrint("exr-5386")) {
+        return { kind: MEDIUM_PRINT, id: "exr-5386" };
       }
       if (CINE_NEGATIVES.has(stock.id) && this._hasPrint("vision2383")) {
         return { kind: MEDIUM_PRINT, id: "vision2383" };
@@ -1480,7 +1492,7 @@ export class VogelWebGpuDeveloper {
     slots[SLOT.COUPLER_RG_SCALE] = clamp(Number(profile.couplerRedGreen ?? controls.couplerRedGreen ?? 1.0), 0, 3);
     slots[SLOT.COUPLER_GB_SCALE] = clamp(Number(profile.couplerGreenBlue ?? controls.couplerGreenBlue ?? 1.0), 0, 3);
     slots[SLOT.CHROMATIC_FRINGE_AMT] = clamp(Number(profile.chromaticFringeAmount ?? controls.chromaticFringeAmount ?? 0), 0, 1);
-    slots[SLOT.CHROMATIC_FRINGE_MM] = (Number(profile.chromaticFringeRadius ?? controls.chromaticFringeRadius ?? 0) || 0) * 0.001;
+    slots[SLOT.CHROMATIC_FRINGE_MM] = (Number(profile.chromaticFringeRadius ?? controls.chromaticFringeRadius ?? 100) || 0) * 0.001;
     slots[SLOT.CURVE_SHIFT_R] = curveShift[0];
     slots[SLOT.CURVE_SHIFT_G] = curveShift[1];
     slots[SLOT.CURVE_SHIFT_B] = curveShift[2];

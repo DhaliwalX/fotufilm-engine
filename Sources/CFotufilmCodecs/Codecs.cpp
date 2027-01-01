@@ -148,8 +148,8 @@ extern "C" int32_t ffc_can_encode(const char *mime) {
 }
 
 extern "C" int32_t ffc_encode(const char *path, const char *mime, const void *rgba, int32_t bits,
-                              uint32_t width, uint32_t height, float quality, const uint8_t *exif,
-                              size_t exif_length, int32_t keep_location, char *error,
+                              uint32_t width, uint32_t height, float quality, int32_t color,
+                              const uint8_t *exif, size_t exif_length, int32_t keep_location, char *error,
                               size_t error_size) {
     try {
         if (!path || !mime || !rgba || width == 0 || height == 0 || (bits != 8 && bits != 16))
@@ -179,14 +179,15 @@ extern "C" int32_t ffc_encode(const char *path, const char *mime, const void *rg
             }
         }
         const int written = deep ? 16 : 8;
-        if (type == "image/png") encodePNG(path, rgb.data(), written, width, height, record);
-        else if (type == "image/jpeg") encodeJPEG(path, rgb.data(), width, height, quality, record);
+        const StillProfile &profile = stillProfile(color);
+        if (type == "image/png") encodePNG(path, rgb.data(), written, width, height, profile, record);
+        else if (type == "image/jpeg") encodeJPEG(path, rgb.data(), width, height, quality, profile, record);
         else if (type == "image/tiff")
-            encodeTIFF(path, rgb.data(), written, width, height, exifText(record.data(), record.size()));
+            encodeTIFF(path, rgb.data(), written, width, height, profile, exifText(record.data(), record.size()));
         else if (type == "image/heic" && heifEncodes())
-            encodeHEIF(path, rgb.data(), width, height, quality, record);
+            encodeHEIF(path, rgb.data(), width, height, quality, profile, record);
         else if (type == "image/avif" && avifEncodes())
-            encodeAVIF(path, rgb.data(), width, height, quality, record);
+            encodeAVIF(path, rgb.data(), width, height, quality, profile, record);
         else throw Failure("This host cannot write " + type + ".");
         return 0;
     } catch (const std::bad_alloc &) {

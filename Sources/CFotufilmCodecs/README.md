@@ -1,8 +1,9 @@
 # Portable image codecs
 
-`ffc_decode` opens scene-linear Rec.2020 RGBA; `ffc_encode` writes Display P3. Apple hosts keep
-their ImageIO/Core Image path. The sources compile empty on Apple unless `FFC_PORTABLE_CODECS`
-is explicitly set for the portable codec host checks.
+`ffc_decode` opens scene-linear Rec.2020 RGBA; `ffc_encode` writes Display P3, sRGB, Adobe RGB or
+ProPhoto RGB pixels with their profile. Apple hosts keep their ImageIO/Core Image path. The
+sources compile empty on Apple unless `FFC_PORTABLE_CODECS` is explicitly set for the portable
+codec host checks.
 
 Hosts which already have ordinary image codecs can link only `RawDecode.cpp`, `Colour.cpp`,
 `Exif.cpp`, and `ImageMemory.cpp`, with LibRaw and lcms2. Call `ffc_decode_raw` with explicit file,

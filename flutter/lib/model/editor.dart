@@ -280,7 +280,18 @@ class EditorModel extends ChangeNotifier implements RenderHost {
 
   /// Which of the inspector's sections are folded (section_folds.dart).
   late final folds = SectionFolds(settings);
-  bool filmOpen = true;
+
+  /// Whether the films and presets are listed: in the Film & Lab stage, or in the compact layout
+  /// in a dock of their own.
+  bool filmOpen = false;
+
+  /// Whether the films and presets have the sidebar left of the photograph, instead of opening
+  /// under the Film & Lab stage's card.
+  bool get filmsBeside => !layout.compact && settings.get<bool>('filmsBeside') == true;
+
+  /// Whether the sidebar left of the picture is open: the library's folders beside a scanned
+  /// negative, or the films and presets beside a photograph where they are kept there.
+  bool sidebarOpen = true;
   bool inspectorOpen = true;
   bool histogramOpen = false;
 
@@ -294,7 +305,8 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   void attachDockedHistogram(bool attached) {
     final before = histogramShown;
     _dockedHistogramRefs = math.max(0, _dockedHistogramRefs + (attached ? 1 : -1));
-    if (!before && histogramShown) renderer?.schedule();
+    // It comes as the inspector is built, which no notice may interrupt.
+    if (!before && histogramShown) scheduleMicrotask(() => renderer?.schedule());
   }
 
   @override
@@ -443,7 +455,25 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   Json renderOptions(PhotoDocument doc) => {
         for (final source in renderOptionSources) ...source(doc),
       };
-  final List<Json Function(PhotoDocument doc)> renderOptionSources = [];
+  late final List<Json Function(PhotoDocument doc)> renderOptionSources = [
+    (doc) => identical(doc, _tried?.$1) ? {'edit': _tried!.$2} : const {},
+  ];
+
+  /// An edit the shown photograph is developed with while a film or preset is looked at in a list
+  /// of them. Its own edit, its history and what is kept of it stay as they are.
+  (PhotoDocument, Json)? _tried;
+
+  /// What `doc` is shown with: the edit being tried on it, or its own.
+  Json shownEdit(PhotoDocument doc) => identical(doc, _tried?.$1) ? _tried!.$2 : doc.edit;
+
+  /// Shows the photograph with `edit`, or null, with its own again.
+  void tryEdit(Json? edit) {
+    final doc = active;
+    if (doc == null || (edit == null && _tried == null)) return;
+    if (edit != null && sameEdit(edit, shownEdit(doc))) return;
+    _set(() => _tried = edit == null ? null : (doc, edit));
+    renderer?.schedule(glance: true);
+  }
 
   // ── Canvas tools ──────────────────────────────────────────────────────────────────────────
 
@@ -480,7 +510,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   /// The Presets tab's rows, while it is shown: each preset pasted onto the photograph.
   @override
   Map<String, Json> presetEdits(PhotoDocument doc) => {
-        if (filmOpen && presetsTab)
+        if (filmsShown && presetsTab)
           for (final preset in presets.visible)
             preset.id: ?presets.shownWith(preset, doc.edit),
       };
@@ -705,6 +735,8 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   Future<void> openFiles(List<PhotoFile> files, {bool negative = false, String? scanLight}) async {
     final engine = this.engine;
     if (engine == null || files.isEmpty) return;
+    // What went wrong with the photograph before is not said of these.
+    error = null;
     // A new photograph starts on the film the shown one is on, as the web editor's do.
     final stock = edit['stock'] as String?;
     final run = ++_imports;
@@ -940,6 +972,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     final doc = documents.removeAt(index);
     if (index < activeIndex || activeIndex >= documents.length) activeIndex--;
     if (activeIndex < 0 && documents.isNotEmpty) activeIndex = 0;
+    if (documents.isEmpty) histogram = null;
     comparing = false;
     roundTrips.closed(doc.path);
     notifyListeners();
@@ -1082,9 +1115,15 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     }
   }
 
+  /// What choosing film `id` changes of the edit.
+  Json _onStock(String? id) => {'stock': id, 'medium': mediumOnFilm(edit, stockById(id))};
+
+  /// The shown photograph's edit on film `id`, to try.
+  Json editOnStock(String? id) => copyEdit(edit)..addAll(_onStock(id));
+
   void chooseStock(String? id) {
     if (active == null) return;
-    change({'stock': id, 'medium': mediumOnFilm(edit, stockById(id))});
+    change(_onStock(id));
     // A negative's film is its whole roll's while the Negative panel says so.
     if (negatives.filmOnWholeRoll) negatives.filmOnRoll();
   }
@@ -1145,6 +1184,8 @@ class EditorModel extends ChangeNotifier implements RenderHost {
       if (!panel.isTool) _lastTab = panel;
       panel = next;
       inspectorOpen = true;
+      // Another stage puts the films away. The compact layout's docks follow its rail.
+      if (!layout.compact && next != Panel.film) filmOpen = false;
     });
     // A tool changes what the shown picture is developed with.
     if (leaving.isTool || next.isTool) renderer?.schedule();
@@ -1162,7 +1203,47 @@ class EditorModel extends ChangeNotifier implements RenderHost {
 
   /// The stage a canvas tool goes back to.
   Panel get toolReturnsTo => _lastTab;
-  void toggleFilm() => _set(() => filmOpen = !filmOpen);
+
+  /// Whether the films and presets are on show: under the Film & Lab stage's card, in the sidebar,
+  /// or in the compact layout's dock. A scanned negative's film is chosen in its reading.
+  bool get filmsShown =>
+      !isNegative(edit) &&
+      (filmsBeside
+          ? active != null && sidebarOpen
+          : filmOpen && (layout.compact || (inspectorOpen && panel == Panel.film)));
+
+  /// Whether a scanned negative's folders are on show beside it.
+  bool get foldersShown => !layout.compact && isNegative(edit) && sidebarOpen;
+
+  /// Whether the picture has the sidebar beside it.
+  bool get sidebarShown => foldersShown || (filmsBeside && filmsShown);
+
+  void toggleFilm() {
+    _set(() => filmOpen = !filmOpen);
+    // The preset rows' pictures develop in the background.
+    if (filmOpen && presetsTab) renderer?.schedule();
+  }
+
+  void toggleSidebar() {
+    _tried = null;
+    _set(() => sidebarOpen = !sidebarOpen);
+    renderer?.schedule();
+  }
+
+  /// Keeps the films and presets in the sidebar, or puts them back under the Film & Lab stage's
+  /// card; either way they are on show there.
+  void setFilmsBeside(bool value) {
+    _tried = null;
+    settings.set('filmsBeside', value);
+    final photograph = active != null && !isNegative(edit);
+    if (!value && photograph) setPanel(Panel.film);
+    _set(() {
+      filmOpen = !value && photograph;
+      if (value && photograph) sidebarOpen = true;
+    });
+    renderer?.schedule();
+  }
+
   void toggleInspector() {
     _set(() => inspectorOpen = !inspectorOpen);
     // A tool shows its picture only while the inspector does.

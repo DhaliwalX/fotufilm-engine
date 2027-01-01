@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import '../engine/engine.dart';
 import 'editor.dart';
+import 'negative_document.dart' show offersPanel;
 
 /// The adjustments a selection develops with in place of the photograph's (`selectionKeys`).
 final selectionKeys = [
@@ -102,7 +103,8 @@ class SelectiveTool extends ChangeNotifier {
       ];
 
   /// A picture is on show to sample (`!!shownResult`).
-  bool get canSample => editor.active?.shownRequest != null;
+  bool get canSample =>
+      editor.active?.shownRequest != null && offersPanel(editor.edit, Panel.selective.id);
 
   /// How many subjects the shown picture's develop found; null until it says.
   int? get subjects => (editor.active?.shownAnswer?['subjects'] as num?)?.toInt();

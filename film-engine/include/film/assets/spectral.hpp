@@ -36,6 +36,9 @@ const Spectrum81& illuminantXenonProjectionNorm() noexcept;
 // Three-beam additive cinema release printer spectral beams (3200K tungsten through R/G/B dichroic filters)
 const std::array<Spectrum81, 3>& releasePrinterBeams() noexcept;
 
+// The three beams together at `beam_gain`, for a print film with no published aim to balance them to
+Spectrum81 fixedReleasePrinterLamp(const std::array<double, 3>& beam_gain) noexcept;
+
 // Solve non-negative additive cinema release printer lamp hitting target receiver exposures through mid-grey film
 Spectrum81 solveAdditiveReleasePrinterLamp(const Spectrum81& midgrey_transmittance,
                                            const std::array<Spectrum81, 3>& print_sens,

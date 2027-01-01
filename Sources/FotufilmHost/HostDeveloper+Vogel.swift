@@ -493,8 +493,8 @@ final class VogelDeveloper: HostDeveloper {
             couplerRgScale = 1.0
             couplerGbScale = 1.0
         }
-        let fringeAmount: Float = options.chromaticFringeAmount.map { min(max(Self.finite($0), 0), 1) } ?? 0.0
-        let fringeRadiusMM: Float = options.chromaticFringeRadiusMM.map { max(Self.finite($0), 0) } ?? 0.0
+        let fringeAmount = min(max(Self.finite(options.chromaticFringeAmount ?? stock.chromaticFringeAmount), 0), 1)
+        let fringeRadiusMM = max(Self.finite(options.chromaticFringeRadiusMM ?? stock.chromaticFringeRadiusMM), 0)
 
         // Enlarger, optical printer, viewing illuminant, print preflash, print surface, print detail, negative viewing.
         let enlarged = Enlarger.illuminates(stock: stock, paper: paper)
@@ -2696,6 +2696,8 @@ final class VogelDeveloper: HostDeveloper {
             return try requirePrint("exr-5386", ctx: ctx)
         case .agfaCP30:
             return try requirePrint("agfa-cp30", ctx: ctx)
+        case .kodak2302:
+            return try requirePrint("kodak-2302", ctx: ctx)
         case .ektacolorEdge:
             if stock.isMonochrome {
                 return try requireVCPaper("vc_bw_multigrade", ctx: ctx)

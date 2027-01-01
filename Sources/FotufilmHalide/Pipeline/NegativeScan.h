@@ -57,7 +57,7 @@ struct NegativeScanPipeline {
 // Lit divides out the light source's unevenness, `light` (interleaved RGB cells, bilinear
 // between cell centres, the edges holding their outermost cell, as NegativeLightFrame.gain), in
 // linear sRGB. Plain then reads the scan as a plain positive's scene light (PlainNegativeScan),
-// a pixel passing no light in any channel black.
+// a pixel that is not a number black.
 // How many parameters ScanPreparePipeline reads.
 constexpr int kScanPrepareParameterCount = FOTUFILM_SCAN_PREPARE_PARAMETERS;
 struct ScanPreparePipeline {
@@ -98,12 +98,15 @@ struct ScanPreparePipeline {
         // A plain reading takes the scan's stray light off first.
         Expr lr = lit(x, y, 0) - parameters(18), lg = lit(x, y, 1) - parameters(19),
              lb = lit(x, y, 2) - parameters(20);
-        Expr passes = is_finite(lr) && is_finite(lg) && is_finite(lb)
-            && lr > 0.0f && lg > 0.0f && lb > 0.0f;
-        Expr density = parameters(9 + 3 * c) * scan_density_over_clear(lr, parameters(2), approximate)
-            + parameters(10 + 3 * c) * scan_density_over_clear(lg, parameters(3), approximate)
-            + parameters(11 + 3 * c) * scan_density_over_clear(lb, parameters(4), approximate);
-        Expr plain = select(passes,
+        Expr number = is_finite(lr) && is_finite(lg) && is_finite(lb);
+        Expr dr = min(scan_density_over_clear(lr, parameters(2), approximate), kScanOpaqueDensity);
+        Expr dg = min(scan_density_over_clear(lg, parameters(3), approximate), kScanOpaqueDensity);
+        Expr db = min(scan_density_over_clear(lb, parameters(4), approximate), kScanOpaqueDensity);
+        // A channel clearer than the clear film has no dye for the others to take out of theirs.
+        Expr density = parameters(9 + 3 * c) * max(dr, 0.0f) + parameters(10 + 3 * c) * max(dg, 0.0f)
+            + parameters(11 + 3 * c) * max(db, 0.0f)
+            + parameters(9 + 4 * c) * min(mux(c, {dr, dg, db}), 0.0f);
+        Expr plain = select(number,
             plain_negative_light(density, parameters(5 + c), parameters(8), parameters(21),
                                  parameters(22 + c), approximate), 0.0f);
         Func prepared("scan_prepared_rgb");

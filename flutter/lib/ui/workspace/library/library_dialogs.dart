@@ -117,6 +117,8 @@ class _RenameDialogState extends State<_RenameDialog> {
             child: EditableField(
               controller: _name,
               focusNode: _focus,
+              // The extension is left out of the selection.
+              selectsAll: false,
               style: editorText(context),
               onChanged: (_) => setState(() {}),
               onSubmitted: (_) => _submit(),

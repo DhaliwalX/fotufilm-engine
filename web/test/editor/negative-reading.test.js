@@ -280,21 +280,25 @@ test("without a film a negative reads as a plain positive, its densest end diffu
   assert.ok(Math.abs(reading.gains[2] - 1.1 / 0.88) < 1e-9);
   const step = gamma * Math.log10(2);
   const source = positiveSource(
-    scan(3, 1, (x) =>
+    scan(4, 1, (x) =>
       x === 0
         ? border.map((v, c) => v * 10 ** -dense[c])
         : x === 1
           ? border.map((v, c) => v * 10 ** -(dense[c] - step / reading.gains[c]))
-          : [0, 0.2, 0.1],
+          : x === 2
+            ? [0, 0, 0]
+            : border.map((v) => v * 1.2),
     ),
     reading,
     await preparation(),
   );
-  const light = source.read(0, 0, 3, 1);
+  const light = source.read(0, 0, 4, 1);
   for (let c = 0; c < 3; c++) {
     assert.ok(Math.abs(light[c] - highlight) < 1e-4);
     assert.ok(Math.abs(light[4 + c] - highlight / 2) < 1e-4);
-    assert.equal(light[8 + c], 0);
+    // A holder, which passes no light, is white, and light clearer than the clear film black.
+    assert.ok(Math.abs(light[8 + c] - highlight * 8) < 1e-4);
+    assert.ok(light[12 + c] < 0.03);
   }
   assert.equal(light[11], 1);
 });

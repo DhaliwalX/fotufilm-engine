@@ -6,4 +6,14 @@ import Foundation
 protocol HostThumbnailer {
     /// Upright RGBA8 Display P3 codes, no longer than `maxEdge` on the long edge.
     func thumbnail(_ url: URL, maxEdge: Int) throws -> (pixels: [UInt8], width: Int, height: Int)
+
+    /// Such a picture in a file's few bytes, to be kept, and drawn from them again; nil where the
+    /// host has no way to.
+    func packed(_ picture: ThumbnailPixels.Picture) -> Data?
+    func unpacked(_ data: Data) -> ThumbnailPixels.Picture?
+}
+
+extension HostThumbnailer {
+    func packed(_ picture: ThumbnailPixels.Picture) -> Data? { nil }
+    func unpacked(_ data: Data) -> ThumbnailPixels.Picture? { nil }
 }

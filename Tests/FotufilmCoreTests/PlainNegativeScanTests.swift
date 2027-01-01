@@ -23,7 +23,7 @@ final class PlainNegativeScanTests: XCTestCase {
         for c in 0..<3 { XCTAssertEqual(grey[c], PlainNegativeScan.highlight / 2, accuracy: 1e-4) }
     }
 
-    func testAFlatFrameReadsUnbalancedAndBlankSamplesAreBlack() {
+    func testAFlatFrameReadsUnbalancedAndASampleThatIsNoNumberIsBlack() {
         let flat = PlainNegativeScan(border: border, denseEnd: nil)
         XCTAssertEqual(flat.gains, .one)
         XCTAssertEqual(flat.reference, PlainNegativeScan.defaultReference)
@@ -31,8 +31,31 @@ final class PlainNegativeScanTests: XCTestCase {
         // Gains stay within what a scanner channel can plausibly be off by.
         XCTAssertEqual(PlainNegativeScan(border: border, denseEnd: SIMD3(0.1, 1, 3)).gains,
                        SIMD3(2, 1, 0.5))
-        XCTAssertEqual(flat.light(of: SIMD3(0, 0.2, 0.1)), .zero)
         XCTAssertEqual(flat.light(of: SIMD3(.nan, 0.2, 0.1)), .zero)
+    }
+
+    /// A scan's holder passes next to no light, whose noise is no colour: it reads white in every
+    /// channel, and light clearer than the clear film black in every channel.
+    func testAHolderReadsWhiteAndBareLightBlack() {
+        let flare = SIMD3<Float>(0.003, 0.002, 0.0012)
+        let dense = ApproximateNegativeScan.Tones(denseEnd: SIMD3(1.3, 1.2, 1.1))
+        for setup in setups {
+            let reading = PlainNegativeScan(border: border, setup: setup, separation: 1, mode: .frame,
+                                            tones: dense, flare: flare)
+            for noise in [SIMD3<Float>(0, 0, 0), SIMD3(4e-4, -3e-4, 1e-5), SIMD3(-2e-4, 5e-4, -1e-5),
+                          (border - flare) * SIMD3(0.004, 0.003, 0.005)] {
+                XCTAssertEqual(reading.light(of: flare + noise),
+                               SIMD3(repeating: PlainNegativeScan.ceiling))
+            }
+            // Film that passes nothing in one channel is film, and no brighter than any gets.
+            let clear = border - flare
+            let sky = reading.light(of: flare + SIMD3(clear.x * 0.3, clear.y * 0.25, 0))
+            XCTAssertEqual(sky.z, PlainNegativeScan.ceiling)
+            XCTAssertLessThan(sky.x, PlainNegativeScan.highlight)
+            for light in [SIMD3<Float>(1, 1, 1), SIMD3(0.9, 0.9, 0.9), SIMD3(0.81, 0.8, 0.21)] {
+                XCTAssertEqual(reading.light(of: light), .zero)
+            }
+        }
     }
 
     // MARK: - Read through the scan's light and camera
@@ -258,6 +281,7 @@ final class PlainNegativeScanTests: XCTestCase {
             let expected = clean.light(of: film), read = lifted.light(of: film + flare)
             for c in 0..<3 { XCTAssertEqual(read[c], expected[c], accuracy: 2e-3 * max(expected[c], 0.01)) }
         }
-        XCTAssertEqual(lifted.light(of: flare), .zero)
+        // Stray light and no more is a holder's, which passes none of its own.
+        XCTAssertEqual(lifted.light(of: flare), SIMD3(repeating: PlainNegativeScan.ceiling))
     }
 }

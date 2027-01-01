@@ -12,6 +12,10 @@ public struct PlainNegativeScan: Equatable, Sendable {
     public static let gamma: Float = 0.6
     /// Where the frame's densest end lands: diffuse white, two and a half stops over mid-grey.
     public static let highlight: Float = 0.18 * 5.656854
+    /// The most light a sample reads, three stops over diffuse white, the same in every channel.
+    /// What passes less light than film this dense, the scan's holder above all, shows the scan's
+    /// noise and no colour of its own: it is white, as the paper under a negative carrier is.
+    public static let ceiling: Float = highlight * 8
     /// The densest end's density when a frame is too small or flat to read one.
     public static let defaultReference: Float = 1
 
@@ -78,24 +82,29 @@ public struct PlainNegativeScan: Equatable, Sendable {
         self.reference = reference
     }
 
-    /// One linear scan sample's scene light; black where the sample passes no light over the
-    /// scan's stray light.
+    /// One linear scan sample's scene light, up to `ceiling` where the scan passes no light, and
+    /// black where a channel is no number. A channel clearer than the clear film has no dye for
+    /// the others to take out of theirs.
     @inlinable
     public func light(of sample: SIMD3<Float>) -> SIMD3<Float> {
         var scanner = SIMD3<Float>.zero
         for channel in 0..<3 {
             let value = sample[channel] - flare[channel]
-            guard value.isFinite, value > 0 else { return .zero }
-            scanner[channel] = -log10(value / (border[channel] - flare[channel]))
+            guard value.isFinite else { return .zero }
+            scanner[channel] = min(-log10(max(value, 1e-30) / (border[channel] - flare[channel])),
+                                   ApproximateNegativeScan.opaqueDensity)
         }
+        let dye = SIMD3(max(scanner.x, 0), max(scanner.y, 0), max(scanner.z, 0))
         let scales = lightScales
         var light = SIMD3<Float>.zero
         for channel in 0..<3 {
             let weight = weights[channel]
             let density = gains[channel]
-                * (weight.x * scanner.x + weight.y * scanner.y + weight.z * scanner.z)
-            light[channel] = max(0, Self.highlight
-                * (pow(10, (density - reference) / Self.gamma) - toeLight) * scales[channel])
+                * (weight.x * dye.x + weight.y * dye.y + weight.z * dye.z
+                    + weight[channel] * (scanner[channel] - dye[channel]))
+            light[channel] = min(max(0, Self.highlight
+                * (pow(10, (density - reference) / Self.gamma) - toeLight) * scales[channel]),
+                                 Self.ceiling)
         }
         return light
     }

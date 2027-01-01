@@ -94,7 +94,7 @@ final class CineonLogTests: XCTestCase {
     }
 
     func testMediumIsAnUnsharpenedScanOfferedToNegativesOnly() throws {
-        XCTAssertEqual(PrintPaper.allCases.last, .cineonLog, "append-only: hosts persist indices")
+        XCTAssertEqual(PrintPaper.allCases.firstIndex(of: .cineonLog), 15, "append-only: hosts persist indices")
         XCTAssertEqual(PrintPaper(rawValue: "cineon-log"), .cineonLog)
         let medium = PrintPaper.cineonLog
         XCTAssertTrue(medium.isScan)

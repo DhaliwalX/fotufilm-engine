@@ -96,13 +96,13 @@ class PrintFrame extends ChangeNotifier {
   /// The frame request for `doc`'s finished picture: only the photograph as it will print, never
   /// the crop tool's uncropped frame or a pipeline stage (and small pictures never ask).
   Json _options(PhotoDocument doc) {
-    if (!offered || !framesPicture(doc.edit)) return const {};
+    if (!offered || !framesPicture(editor.shownEdit(doc))) return const {};
     final others = {
       for (final source in editor.renderOptionSources)
         if (source != _options) ...source(doc),
     };
     if (others['cropMode'] == true || others['stage'] != null) return const {};
-    return {'printFrame': request(doc.edit)};
+    return {'printFrame': request(editor.shownEdit(doc))};
   }
 
   /// The frame an export of `edit` is developed in, or null.
@@ -128,8 +128,8 @@ class PrintFrame extends ChangeNotifier {
     final doc = editor.active;
     if (doc == null) return null;
     // The finished picture: cropped, straightened and turned.
-    final size = developedSize(doc, const {});
-    return jsonEncode(frameRequest(doc.edit, _printLights,
+    final size = developedSize(doc, {'edit': editor.shownEdit(doc)});
+    return jsonEncode(frameRequest(editor.shownEdit(doc), _printLights,
         width: size.width.round(), height: size.height.round()));
   }
 
@@ -201,7 +201,7 @@ class PrintFrame extends ChangeNotifier {
   /// frame never stretches the previous picture before its render lands), falling back to the
   /// planned frame before the first render arrives.
   ui.Size shown(PhotoDocument doc, ui.Size unframed) {
-    if (framesPicture(doc.edit) && _options(doc).isNotEmpty) follow();
+    if (framesPicture(editor.shownEdit(doc)) && _options(doc).isNotEmpty) follow();
     if (doc.shownSize != null) return doc.shownFramedSize ?? doc.shownSize!;
     return framed(unframed);
   }
@@ -210,7 +210,7 @@ class PrintFrame extends ChangeNotifier {
   /// framed picture's.
   ui.Size framed(ui.Size photo) {
     final doc = editor.active;
-    if (doc == null || !framesPicture(doc.edit) || _options(doc).isEmpty) return photo;
+    if (doc == null || !framesPicture(editor.shownEdit(doc)) || _options(doc).isEmpty) return photo;
     follow();
     final size = (plan?['placement'] as Map?)?['size'] as Map?;
     final configuration = plan?['configuration'] as Map?;
