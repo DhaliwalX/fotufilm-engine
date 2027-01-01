@@ -1,7 +1,5 @@
 // A file on a slow disk read ahead of the engine, and the part of it that has come.
-import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fotufilm_flutter/model/file_arrival_io.dart';
