@@ -27,6 +27,7 @@ class IconLibrary {
     'crop': 'fotu.tab.geometry',
     'lens': 'fotu.deck.lens',
     'negatives': 'fotu.tab.films',
+    'photoStrip': 'fotu.ui.contactsheet',
   };
 
   /// Bespoke two-tone 24×24 icons in Fotufilm's rounded-stroke glyph language.

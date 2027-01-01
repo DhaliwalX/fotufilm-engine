@@ -77,6 +77,8 @@ class AppSettings extends ChangeNotifier {
     'histogramDocked': true,
     'histogramCollapsed': false,
     'showToneCurve': false,
+    // The strip of photos under the picture.
+    'photoStrip': true,
     // Which inspector sections were opened or folded by hand (section_folds.dart).
     'inspectorSections': null,
     'videoBitrate': 'automatic',

@@ -295,6 +295,16 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   /// negative, or the films and presets beside a photograph where they are kept there.
   bool sidebarOpen = true;
   bool inspectorOpen = true;
+
+  /// Whether every panel around the picture is put away: the sidebar, the inspector with its rail
+  /// and the photo strip. Each keeps whether it is open, and comes back that way.
+  bool panelsHidden = false;
+
+  /// Whether the inspector is on show, rather than its rail or nothing.
+  bool get inspectorShown => inspectorOpen && !panelsHidden;
+
+  /// Whether the photo strip is on show, once it has photos to go between.
+  bool get stripShown => settings.get<bool>('photoStrip') != false && !panelsHidden;
   bool histogramOpen = false;
 
   /// Whether the Lightroom-style HDR histogram card is docked at the top of the right inspector.
@@ -1178,6 +1188,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   void setPanel(Panel next) {
     if (next == Panel.pipeline && !supportsPipelineStages) return;
     if (!next.isTool) _stageChosen = true;
+    setPanelsHidden(false);
     _showPanel(next);
   }
 
@@ -1211,13 +1222,15 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   /// Whether the films and presets are on show: under the Film & Lab stage's card, in the sidebar,
   /// or in the compact layout's dock. A scanned negative's film is chosen in its reading.
   bool get filmsShown =>
+      !panelsHidden &&
       !isNegative(edit) &&
       (filmsBeside
           ? active != null && sidebarOpen
           : filmOpen && (layout.compact || (inspectorOpen && panel == Panel.film)));
 
   /// Whether a scanned negative's folders are on show beside it.
-  bool get foldersShown => !layout.compact && isNegative(edit) && sidebarOpen;
+  bool get foldersShown =>
+      !panelsHidden && !layout.compact && isNegative(edit) && sidebarOpen;
 
   /// Whether the picture has the sidebar beside it.
   bool get sidebarShown => foldersShown || (filmsBeside && filmsShown);
@@ -1246,6 +1259,29 @@ class EditorModel extends ChangeNotifier implements RenderHost {
       if (value && photograph) sidebarOpen = true;
     });
     renderer?.schedule();
+  }
+
+  /// Whether there is a photograph to clear the panels from, or panels to bring back. A phone's
+  /// editor has none of them.
+  bool get canHidePanels => !gallery.phone && (active != null || panelsHidden);
+
+  /// Puts every panel away, or brings back those that were open.
+  void setPanelsHidden(bool value) {
+    if (value == panelsHidden) return;
+    endEdit();
+    _tried = null;
+    _set(() => panelsHidden = value);
+    // The films' and presets' pictures develop while they are on show.
+    renderer?.schedule();
+  }
+
+  /// Shows or hides the photo strip, for the next visit too. While every panel is away it brings
+  /// them back, the strip with them.
+  void toggleStrip() {
+    final shown = stripShown;
+    settings.set('photoStrip', !shown);
+    _set(() {});
+    if (!shown) setPanelsHidden(false);
   }
 
   void toggleInspector() {

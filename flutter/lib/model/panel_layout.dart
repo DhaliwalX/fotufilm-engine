@@ -168,7 +168,12 @@ class PanelLayout extends ChangeNotifier {
 
   /// Lists the films and presets, or puts them away: under the Film & Lab stage's card, in the
   /// sidebar, or in the compact layout's dock. For a scanned negative it is the folders beside it.
+  /// While every panel is away it brings them back, this one open.
   void toggleFilms() {
+    if (editor.panelsHidden) {
+      editor.setPanelsHidden(false);
+      if (compact ? railShowing(Panel.film) : editor.filmsShown || editor.foldersShown) return;
+    }
     if (compact) return railPressed(Panel.film);
     editor.endEdit();
     if (isNegative(editor.edit)) return editor.toggleSidebar();
@@ -206,9 +211,12 @@ class PanelLayout extends ChangeNotifier {
     if (!editor.inspectorOpen) editor.toggleInspector();
   }
 
-  /// Show or hide the inspector; in the compact layout the film dock gives way.
+  /// Show or hide the inspector; in the compact layout the film dock gives way. While every panel
+  /// is away it brings them back, the inspector open.
   void toggleInspector() {
-    editor.toggleInspector();
+    final hidden = editor.panelsHidden;
+    editor.setPanelsHidden(false);
+    if (!hidden || !editor.inspectorOpen) editor.toggleInspector();
     if (compact && editor.filmOpen) editor.toggleFilm();
   }
 }
