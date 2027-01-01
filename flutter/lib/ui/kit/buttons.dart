@@ -171,13 +171,16 @@ class _QuietButtonState extends State<QuietButton> with PointerTint {
             // Centred in its own width, so a text button under a stretching column stays its size.
             builder: (context, fg, _) => Center(
               widthFactor: 1,
-              child: widget.label != null
-                  ? Text(widget.label!, style: editorText(context, color: fg))
-                  : widget.busy
-                      ? ProgressRing(size: widget.iconSize * .8)
-                      : RotatedBox(
-                          quarterTurns: widget.upsideDown ? 2 : 0,
-                          child: AppIcon(widget.icon!, size: widget.iconSize, color: fg)),
+              child: Row(mainAxisSize: MainAxisSize.min, spacing: 5, children: [
+                if (widget.busy)
+                  ProgressRing(size: widget.iconSize * .8)
+                else if (widget.icon case final icon?)
+                  RotatedBox(
+                      quarterTurns: widget.upsideDown ? 2 : 0,
+                      child: AppIcon(icon, size: widget.iconSize, color: fg)),
+                if (widget.label case final label?)
+                  Flexible(child: Text(label, style: editorText(context, color: fg))),
+              ]),
             ),
           ),
           builder: (context, bg, child) => Container(

@@ -445,7 +445,7 @@ void main() {
                 alignment: Alignment.topCenter,
                 child: StatefulBuilder(
                   builder: (context, setState) => LibraryBar(
-                    sidebar: true, onSidebar: () {}, sort: 'name', onSort: (_) {}, //
+                    sidebar: true, onSidebar: () {}, imports: () => const [], sort: 'name', onSort: (_) {}, //
                     size: DeskSize.medium, photos: (_) => const [], onStep: ({required larger}) {},
                     filters: filters, onFilters: (f) => setState(() => filters = f),
                   ),
@@ -478,6 +478,36 @@ void main() {
         await tester.pumpAndSettle();
       }
       expect(filters.chosen, isFalse);
+    });
+
+    testWidgets('photos and negatives are imported from the bar and the sidebar', (tester) async {
+      final editor = await show(tester);
+      const items = ['Photo Folder…', 'Negatives Folder…', 'Negative Files…'];
+      Future<void> opens(Finder button) async {
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+        for (final item in items) {
+          expect(find.text(item), findsOneWidget);
+        }
+        await tester.tapAt(const Offset(700, 890));
+        await tester.pumpAndSettle();
+        expect(find.text(items.first), findsNothing);
+      }
+
+      await opens(find.text('Import'));
+      await opens(find.descendant(
+          of: find.byType(LibraryFolders),
+          matching: find.byWidgetPredicate((w) => w is QuietButton && w.icon == 'plus')));
+      // A narrow bar keeps the button without its name.
+      tester.view.physicalSize = const Size(480, 900);
+      await tester.pumpAndSettle();
+      expect(find.text('Import'), findsNothing);
+      expect(find.byWidgetPredicate((w) => w is QuietButton && w.icon == 'import'), findsOneWidget);
+      tester.view.physicalSize = const Size(1400, 900);
+      editor.library.folders.clear();
+      editor.library.show(allNegatives);
+      await tester.pumpAndSettle();
+      expect(find.text('Import Negatives Folder'), findsOneWidget);
     });
 
     testWidgets('a folder open in the sidebar can be folded, and stays so', (tester) async {

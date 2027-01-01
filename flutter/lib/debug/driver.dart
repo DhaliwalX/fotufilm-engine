@@ -30,7 +30,8 @@
 //   {"probe": "/path/x.png"}       logs the first pixel as Flutter decodes it
 //   {"export": ["/out.jpg", "image/jpeg"]}  exports the shown photograph with the dialog's settings
 //   {"exportSettings": {"type": "image/heic", "size": "0.5", "quality": 80,
-//                       "metadata": "strip", "hdr": true}}   the Export dialog's choices
+//                       "metadata": "strip", "hdr": true,
+//                       "colorSpace": "srgb"}}   the Export dialog's choices
 //   {"exportDir": "/dir"}           every export saves there without a panel
 //   {"exportAll": "/dir"}           Export All into a folder; add "cancelAfter": ms to cancel it
 //   {"exportOriginal": "/x.ARW"}    Export Original of the shown camera RAW
@@ -311,8 +312,10 @@ class Driver {
       if (settings['size'] case final String size) exporter.size = size;
       if (settings['quality'] case final num quality) exporter.quality = quality.round();
       if (settings['metadata'] case final String metadata) exporter.metadata = metadata;
-      if (settings['hdr'] case final bool hdr) exporter.hdr = hdr;
+      if (settings['colorSpace'] case final String space) exporter.colorSpace = space;
       await exporter.loadOptions();
+      // Loading the options goes back to the edit's own HDR.
+      if (settings['hdr'] case final bool hdr) exporter.hdr = hdr;
       final o = exporter.options;
       _log('exportOptions metadata=${o?.metadata} hdr=${o?.hdr} unavailable=${o?.unavailable} '
           'types=${exporter.types.map((t) => t.$1).toList()} batch=${exporter.batchCount}');

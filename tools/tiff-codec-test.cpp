@@ -82,7 +82,7 @@ void write(const std::filesystem::path &path, const Spec &s) {
     }
     if (s.photo == PHOTOMETRIC_SEPARATED) TIFFSetField(t, TIFFTAG_INKSET, INKSET_CMYK);
     if (s.profile) {
-        const auto p = s.photo == PHOTOMETRIC_SEPARATED ? cmykProfile() : ffc::displayP3Profile();
+        const auto p = s.photo == PHOTOMETRIC_SEPARATED ? cmykProfile() : ffc::stillProfile(FFC_COLOR_DISPLAY_P3).icc;
         TIFFSetField(t, TIFFTAG_ICCPROFILE, uint32_t(p.size()), p.data());
     }
     if (s.compression == COMPRESSION_JPEG) { TIFFSetField(t, TIFFTAG_JPEGQUALITY, 100); TIFFSetField(t, TIFFTAG_JPEGCOLORMODE, JPEGCOLORMODE_RGB); }

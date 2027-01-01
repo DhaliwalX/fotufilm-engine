@@ -210,3 +210,24 @@ machine's Vulkan driver. It needs no codecs.
 The app is the folder `build\windows\x64\runner\Release`. It needs a Vulkan 1.1 driver. Vogel refuses
 software drivers unless `FILM_VULKAN_ALLOW_SOFTWARE=1`; Mesa's lavapipe also needs
 `GALLIUM_OVERRIDE_CPU_CAPS=sse4.1` when Windows on ARM emulates x64.
+
+## Windows and Linux releases
+
+[Windows and Linux packages](../.github/workflows/desktop-release.yml) builds both packages on
+GitHub's runners, then starts each on a machine that built nothing and develops a photograph with it
+(`tool/try-package.py`). On GitHub, open Actions → Windows and Linux packages → Run workflow on
+`main`, with the release's tag (`v2.0-beta.7`, or `v2.0`) and a build number higher than every
+earlier release's. Or:
+
+```sh
+gh workflow run desktop-release.yml -f tag=v2.0-beta.7 -f build=1061
+```
+
+The packages and their checksums go to the draft release of that tag, made if it isn't there, for
+the Mac's files and the notes to join. Publishing stays a step of its own, and a release that is
+already published is left alone. The runners have no graphics card: try the packages on real ones
+before publishing.
+
+The same build runs on every change to the engine or the editor on `main`, and on pull requests
+that touch packaging, without making a release. The Linux kernels are cached until their sources
+change or go a week unused; a run without them takes much longer.

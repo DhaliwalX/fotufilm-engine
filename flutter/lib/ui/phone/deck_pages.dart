@@ -15,7 +15,6 @@ import '../inspector/print_panel.dart';
 import '../inspector/roll_panel.dart';
 import '../inspector/selective_panel.dart';
 import '../inspector/tone_curve_chart.dart';
-import '../kit/kit.dart';
 import 'phone_films.dart';
 import 'phone_media.dart';
 
@@ -40,7 +39,7 @@ List<Widget> deckPage(DeckPage page, InspectorControls c) => switch (page) {
       DeckPage.output => [
           if (c.editor.toneCurveShown) ToneCurveChart(editor: c.editor),
           ...printOutputControls(c, strip: c.hasFilm ? PhoneMedia(controls: c) : null),
-          InfoRow('Color space', printColorSpaceLabel(c)),
+          printColorSpace(c),
         ],
       DeckPage.printAdjust => printAdjustControls(c),
       DeckPage.printHdr => [?hdrSection(c)],

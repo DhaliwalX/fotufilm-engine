@@ -238,6 +238,7 @@ void main() {
                   height: 400,
                   child: LibraryFolders(
                     library: library,
+                    imports: () => const [],
                     scope: (folderId: 'f1', path: ''),
                     onSelect: (_) {},
                   ),

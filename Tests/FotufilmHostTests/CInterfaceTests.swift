@@ -498,6 +498,71 @@ extension CInterfaceTests {
         XCTAssertNotEqual(try render(nil), try render("35mm"))
     }
 
+    /// Export's Color Space: the file carries the space's profile and the same picture, and ProPhoto
+    /// RGB is kept to the 16-bit formats.
+    func testExportWritesTheChosenColorSpace() throws {
+        let engine = try makeEngine()
+        defer { fotufilm_engine_destroy(engine) }
+        let service = Unmanaged<HostEngine>.fromOpaque(UnsafeRawPointer(engine))
+            .takeUnretainedValue().service
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fotufilm-spaces-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("ramp.jpg")
+        try writeRamp(to: url, width: 240, height: 180, type: .jpeg)
+        let opened = try service.call("importPath", params: Data(#"{"path": "\#(url.path)"}"#.utf8), payload: nil)
+        let descriptor = try XCTUnwrap(JSONSerialization.jsonObject(with: opened.json) as? [String: Any])
+        let handle = try XCTUnwrap(descriptor["handle"] as? Int)
+
+        func exported(_ space: String, _ type: String, frame: Bool = false) throws -> (image: CGImage, profile: String?) {
+            let file = folder.appendingPathComponent("\(space)-\(frame).\(type)")
+            var request: [String: Any] = [
+                "handle": handle, "maxEdge": NSNull(), "type": "image/\(type)", "quality": 1, "path": file.path,
+                "colorSpace": space, "edit": ["stock": "gold200", "params": ["grain": 0]],
+                "profileRequest": ["controls": [String: Any](), "medium": "ektacolor-edge"],
+            ]
+            if frame {
+                request["printFrame"] = ["kind": "print-frame", "stock": "gold200", "frame": "film",
+                                         "width": 1, "height": 1]
+            }
+            _ = try service.call("export", params: JSONSerialization.data(withJSONObject: request), payload: nil)
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(file as CFURL, nil))
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+            return (try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil)),
+                    properties?[kCGImagePropertyProfileName] as? String)
+        }
+        /// The picture in Display P3 at 8 bits, whatever the file holds.
+        func seen(_ image: CGImage) throws -> [UInt8] {
+            var out = [UInt8](repeating: 0, count: image.width * image.height * 4)
+            try out.withUnsafeMutableBytes { bytes in
+                let context = try XCTUnwrap(CGContext(
+                    data: bytes.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8,
+                    bytesPerRow: image.width * 4, space: XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3)),
+                    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+                context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            }
+            return out
+        }
+        let profiles = ["display-p3": "Display P3", "srgb": "sRGB", "adobe-rgb": "Adobe RGB", "prophoto-rgb": "ROMM RGB"]
+        for type in ["tiff", "png", "jpeg"] {
+            for frame in [false, true] {
+                let reference = try seen(exported("display-p3", type, frame: frame).image)
+                for (space, profile) in profiles {
+                    let (image, written) = try exported(space, type, frame: frame)
+                    let expected = type == "jpeg" && space == "prophoto-rgb" ? "Display P3" : profile
+                    XCTAssertEqual(written?.hasPrefix(expected), true, "\(space) \(type) says \(written ?? "nothing")")
+                    XCTAssertEqual(image.bitsPerComponent, type == "jpeg" ? 8 : 16, "\(space) \(type)")
+                    let picture = try seen(image)
+                    XCTAssertEqual(picture.count, reference.count)
+                    let apart = zip(picture, reference).map { abs(Int($0) - Int($1)) }
+                    XCTAssertLessThan(Double(apart.reduce(0, +)) / Double(apart.count), type == "jpeg" ? 1.5 : 0.6,
+                                      "\(space) \(type) frame \(frame) shows another picture")
+                }
+            }
+        }
+    }
+
     /// The Output panel's chart: the edit's grey ramp through its film and medium, rising from
     /// black to white, landing on the output levels.
     func testToneCurveFollowsTheEditsOutput() throws {
