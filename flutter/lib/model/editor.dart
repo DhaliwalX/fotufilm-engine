@@ -46,6 +46,7 @@ import 'section_folds.dart';
 import 'selective.dart';
 import 'settings.dart';
 import 'vogel_intro.dart';
+import 'whats_new.dart';
 import 'startup.dart';
 import 'strip_selection.dart';
 import 'updates.dart';
@@ -198,6 +199,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   late final plugins = Plugins(this);
   late final updates = Updates(this);
   late final vogelIntro = VogelIntro(this);
+  late final whatsNew = WhatsNew(this);
   late final layout = PanelLayout(this);
   final startup = ValueNotifier(StartupState.initial);
 
@@ -649,11 +651,13 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     }
     notifyListeners();
     if (engine != null && !headless) {
-      // 2.0's question about Vogel comes first; the other offers wait for its answer.
+      // 2.0's question about Vogel comes first, then What's New; the other offers wait for both.
       vogelIntro.launch(then: () {
-        filmPacks.launch();
-        plugins.launch();
-        updates.launch();
+        whatsNew.launch(then: () {
+          filmPacks.launch();
+          plugins.launch();
+          updates.launch();
+        });
       });
       filmSuggestion.refresh();
     }
