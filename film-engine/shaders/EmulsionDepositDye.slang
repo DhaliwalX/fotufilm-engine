@@ -18,11 +18,11 @@ struct EmulsionDepositParams {
     float  cell_size_texels;      // float(tile_side) / float(cells)
     float  edge;                  // Peak demand / capacity for a mark-1 crystal
     float  mean_per_texel;        // Expected coated half-coat crystals per texel (used if continuous)
-    float  mottle_amp;            // Physical coating/developer-agitation mottle modulation amplitude (0..0.45)
-    float  mottle_cycles;         // Spatial frequency scale of coating mottle across tile (e.g. 6..16)
-    float  pad0;
-    float  pad1;
-    float  pad2;
+    float  mottle_amp;            // Physical coating/developer-agitation Cox modulation amplitude (0..0.45)
+    float  mottle_cycles;         // Spatial frequency scale of coating Cox fluctuation across tile (e.g. 6..18)
+    float  nucleation_spread_tex; // Organic 2-site sub-crystal / oil-globule nucleation offset in fine texels
+    float  mass_scale_a;          // Stoichiometric oxidized-developer conservation (k0 / k_eff(level_a))^2
+    float  mass_scale_b;          // Stoichiometric oxidized-developer conservation (k0 / k_eff(level_b))^2
     float4 thresholds[8];         // 32 exact Poisson CDF thresholds packed in 8 float4s
     float4 fractions[4];          // 16 per-level forming fractions packed in 4 float4s
 };
@@ -52,34 +52,44 @@ float mottleCornerGauss(int2 c, uint sBase)
     return hashToGauss2(h ^ 0x13579BDFu, h ^ 0x2468ACE0u).x;
 }
 
-// Smooth periodic low-frequency coating/developer mottle field on [0, 512)^2 with zero mean & unit variance.
-float evalPeriodicMottle(uint2 g, float cycles, uint seed, uint record)
+float evalPeriodicOctave(float2 p, int n, uint sBase)
 {
-    int n = max(int(round(cycles)), 2);
-    float2 p = (float2(g) + float2(0.5f)) * (float(n) / float(gParams.tile_side));
     int2 i0 = int2(floor(p));
     float2 f = p - float2(i0);
-    // Quintic smoothstep interpolation for C2 smooth periodic coating mottle.
+    // Quintic smoothstep interpolation for C2 smooth periodic Cox fluctuation.
     float2 u = f * f * f * (f * (f * 6.0f - 15.0f) + 10.0f);
     int2 c0 = int2(wrapMod(i0.x, n), wrapMod(i0.y, n));
     int2 c1 = int2(wrapMod(i0.x + 1, n), wrapMod(i0.y + 1, n));
-    uint sBase = seed ^ ((700u + record) * 0x9E3779B9u);
 
     float v00 = mottleCornerGauss(int2(c0.x, c0.y), sBase);
     float v10 = mottleCornerGauss(int2(c1.x, c0.y), sBase);
     float v01 = mottleCornerGauss(int2(c0.x, c1.y), sBase);
     float v11 = mottleCornerGauss(int2(c1.x, c1.y), sBase);
-    float val = lerp(lerp(v00, v10, u.x), lerp(v01, v11, u.x), u.y);
-    // Renormalize quintic-interpolated 2D standard normal to unit variance (~1.67).
-    return val * 1.67f;
+    return lerp(lerp(v00, v10, u.x), lerp(v01, v11, u.x), u.y) * 1.67f;
 }
 
-// Exact Wilson-Hilferty compound-Poisson-Gamma increment (mean = lam * edge, var = 1.25 * lam * edge^2).
+// 2-octave smooth periodic coating/developer Cox modulation field on [0, 512)^2 with zero mean & unit variance.
+// Combining an octave at `cycles` (~28-40 um) and a phase-shifted octave at `2 * cycles` (~14-20 um)
+// removes single-frequency lattice appearance while preserving natural mesoscale clumping.
+float evalPeriodicMottle(uint2 g, float cycles, uint seed, uint record)
+{
+    int n0 = max(int(round(cycles)), 3);
+    int n1 = max(n0 * 2, 6);
+    float2 uv = (float2(g) + float2(0.5f)) * (1.0f / float(gParams.tile_side));
+    uint s0 = seed ^ ((700u + record) * 0x9E3779B9u);
+    uint s1 = seed ^ ((733u + record) * 0x85EBCA6Bu);
+
+    float m0 = evalPeriodicOctave(uv * float(n0), n0, s0);
+    float m1 = evalPeriodicOctave(uv * float(n1) + float2(0.37f, 0.61f), n1, s1);
+    return 0.78f * m0 + 0.6258f * m1;
+}
+
+// Exact Wilson-Hilferty compound-Poisson-Gamma(3) increment (mean = lam * edge, var = (4/3) * lam * edge^2).
 float sampleCompoundGamma(float lam, float edge, uint h0, uint h1)
 {
     if (lam <= 1e-6f) return 0.0f;
-    // Shape k = lam / 1.25 matches exact compound Poisson(lam) x Gamma(4) mean, variance, and skewness!
-    float k = max(lam * 0.8f, 0.25f);
+    // Shape k = lam / (4/3) = 0.75 * lam matches exact compound Poisson(lam) x Gamma(3) mean, variance, and skewness!
+    float k = max(lam * 0.75f, 0.25f);
     float z = hashToGauss2(h0, h1).x;
     float d = 1.0f / (9.0f * k);
     float t = max(1.0f - d + z * sqrt(d), 0.0f);
@@ -119,14 +129,17 @@ void emulsionDepositDye(uint3 tid : SV_DispatchThreadID)
             prevF = max(prevF, curF);
         }
     } else {
-        // Exact discrete crystal-by-crystal Poisson deposition with bilinear sub-texel splatting.
+        // Exact discrete crystal-by-crystal Poisson deposition with bilinear sub-texel splatting
+        // and organic 2-site eccentric crystal / oil-globule nucleation on fast/mid sublayers.
         float sx = float(tid.x) + 0.5f;
         float sy = float(tid.y) + 0.5f;
         float cs = max(gParams.cell_size_texels, 1.0f);
-        int cx0 = int(floor((sx - 1.0f) / cs));
-        int cx1 = int(floor((sx + 1.0f) / cs));
-        int cy0 = int(floor((sy - 1.0f) / cs));
-        int cy1 = int(floor((sy + 1.0f) / cs));
+        float nucSpread = max(gParams.nucleation_spread_tex, 0.0f);
+        float reach = 1.0f + nucSpread;
+        int cx0 = int(floor((sx - reach) / cs));
+        int cx1 = int(floor((sx + reach) / cs));
+        int cy0 = int(floor((sy - reach) / cs));
+        int cy1 = int(floor((sy + reach) / cs));
         int cells = int(gParams.cells);
 
         for (int uy = cy0; uy <= cy1; ++uy) {
@@ -148,19 +161,33 @@ void emulsionDepositDye(uint3 tid : SV_DispatchThreadID)
                     float ry = hashToUnitFloat(pcgHash(cryKey ^ ((first + 1u) * 0x9E3779B9u)));
                     float px = (float(ux) + rx) * cs;
                     float py = (float(uy) + ry) * cs;
-                    float share = max(0.0f, 1.0f - abs(px - sx)) * max(0.0f, 1.0f - abs(py - sy));
+                    if (abs(px - sx) >= reach || abs(py - sy) >= reach) continue;
+
+                    float share = 0.0f;
+                    if (nucSpread > 0.05f) {
+                        uint nh = pcgHash(cryKey ^ ((first + 6u) * 0x9E3779B9u));
+                        float ang = hashToUnitFloat(nh) * 6.28318530718f;
+                        float rad = nucSpread * (0.45f + 0.55f * hashToUnitFloat(pcgHash(nh ^ 0xA24BAED4u)));
+                        float w0  = 0.36f + 0.28f * hashToUnitFloat(pcgHash(nh ^ 0x9FB21C65u));
+                        float ox = rad * cos(ang);
+                        float oy = rad * sin(ang);
+                        float s0 = max(0.0f, 1.0f - abs((px + ox) - sx)) * max(0.0f, 1.0f - abs((py + oy) - sy));
+                        float s1 = max(0.0f, 1.0f - abs((px - ox) - sx)) * max(0.0f, 1.0f - abs((py - oy) - sy));
+                        share = w0 * s0 + (1.0f - w0) * s1;
+                    } else {
+                        share = max(0.0f, 1.0f - abs(px - sx)) * max(0.0f, 1.0f - abs(py - sy));
+                    }
                     if (share <= 0.0f) continue;
 
                     float devDraw = hashToUnitFloat(pcgHash(cryKey ^ ((first + 2u) * 0x9E3779B9u)));
                     if (devDraw >= fracA && devDraw >= fracB) continue;
 
-                    // Gamma(shape=4, mean=1) developed crystal mass mark (Dainty & Shaw second moment = 1.25).
+                    // Gamma(shape=3, mean=1) developed crystal volume mark (second moment = 4/3, CV = 0.577).
                     float m = 0.0f;
                     m -= log(max(hashToUnitFloat(pcgHash(cryKey ^ ((first + 3u) * 0x9E3779B9u))), 1e-6f));
                     m -= log(max(hashToUnitFloat(pcgHash(cryKey ^ ((first + 4u) * 0x9E3779B9u))), 1e-6f));
                     m -= log(max(hashToUnitFloat(pcgHash(cryKey ^ ((first + 5u) * 0x9E3779B9u))), 1e-6f));
-                    m -= log(max(hashToUnitFloat(pcgHash(cryKey ^ ((first + 6u) * 0x9E3779B9u))), 1e-6f));
-                    float amount = share * gParams.edge * (m * 0.25f);
+                    float amount = share * gParams.edge * (m * 0.33333334f);
                     if (devDraw < fracA) sumA += amount;
                     if (devDraw < fracB) sumB += amount;
                 }
@@ -170,10 +197,18 @@ void emulsionDepositDye(uint3 tid : SV_DispatchThreadID)
 
     if (gParams.mottle_amp > 1e-4f) {
         float mot = evalPeriodicMottle(tid.xy, gParams.mottle_cycles, gParams.seed, gParams.record_index);
-        float mult = max(1.0f + gParams.mottle_amp * mot, 0.25f);
+        float amp = min(gParams.mottle_amp, 0.45f);
+        // Exact mean-preserving log-normal Cox intensity modulation (E[mult] = 1.0, strictly positive!).
+        float mult = exp(clamp(amp * mot - 0.5f * amp * amp, -1.2f, 1.2f));
         sumA *= mult;
         sumB *= mult;
     }
+
+    // Conserve oxidized-developer stoichiometry across reaction-diffusion coupler-depletion broadening:
+    // EmulsionFft512 integrates each level's Jarvis filter with area 2*pi*k_eff^2, so scaling deposited
+    // crystal demand by (k0 / k_eff)^2 preserves exact total oxidized developer mass per developed AgX grain!
+    sumA *= (gParams.mass_scale_a > 0.0f) ? gParams.mass_scale_a : 1.0f;
+    sumB *= (gParams.mass_scale_b > 0.0f) ? gParams.mass_scale_b : 1.0f;
 
     gComplexOut.Store(tid.xy, float4(sumA, 0.0f, sumB, 0.0f));
 }

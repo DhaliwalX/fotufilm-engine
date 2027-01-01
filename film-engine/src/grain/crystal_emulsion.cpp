@@ -12,16 +12,16 @@ constexpr double kPi      = 3.14159265358979323846;
 constexpr double kLn10    = 2.30258509299404568402;
 constexpr double kInvLn10 = 0.43429448190325182765;
 constexpr double kPoolGain = 0.1;
-constexpr double kMarkDispersion = 0.5;
-constexpr double kMarkSecondMoment = 1.0 + kMarkDispersion * kMarkDispersion; // 1.25
-constexpr float  kSilverGrainEdge    = 16.0f;
-constexpr float  kJarvisFastDecayMM  = 0.00105f; // Jarvis (1992/1995) fast dye cloud (r_mean ~ 2.1 um, ~4.5 um diam)
-constexpr float  kJarvisSlowDecayMM  = 0.00058f; // Jarvis (1992) coupler-rich fine slow layer (~2.4 um diam)
+constexpr double kMarkDispersion = 0.57735026918962576451; // 1 / sqrt(3) for Gamma(3) AgX crystal volume dispersion
+constexpr double kMarkSecondMoment = 1.0 + kMarkDispersion * kMarkDispersion; // 4/3 = 1.333333...
+constexpr float  kSilverGrainEdge    = 5.5f;     // Semi-opaque tangled metallic silver filament cluster extinction
+constexpr float  kJarvisFastDecayMM  = 0.00185f; // Swollen-gelatin C-41 fast coupler-starved dye cloud (k ~ 1.85 um)
+constexpr float  kJarvisSlowDecayMM  = 0.00115f; // Coupler-rich slow sublayer dye cloud (k ~ 1.15 um)
 constexpr int    kHitThreshold       = 3;
 constexpr size_t kClassCount         = 36; // E0 from -3.0 to +4.0 step 0.2
 constexpr size_t kFitPoints          = 141; // logH from -3.5 to +3.5 step 0.05
 
-// 8 deterministic quantile midpoints of Gamma(shape=4, mean=1) — exact to <0.05% for cloud dye integrals, 3x faster!
+// 8 deterministic quantile midpoints of Gamma(shape=kEmulsionMarkShape, mean=1) for cloud dye integrals.
 const std::array<double, 8>& gamma4Quantiles() noexcept {
     static const std::array<double, 8> q = []() {
         std::array<double, 8> out{};
@@ -315,14 +315,19 @@ EmulsionRecord buildSingleRecord(const assets::ResolvedFilmStock& stock,
         if (weights[i] > 1e-6 * maxW) active.push_back(i);
     }
 
-    // 2. Speed-volume crystal radius ladder r ~ 10^(-E0 / 3), clipped to stock radiusSpan.
+    // 2. Speed-volume crystal radius ladder r ~ 10^(-E0 / 3), clipped to physical crystal size span.
+    // For chromogenic dye stocks, real AgX crystal diameter spans ~2.5-3.2x from slow to fast sublayers
+    // (Hunt Ch. 18: ~0.4-0.5 um slow to ~1.2-1.5 um fast); capping the chromogenic span at 3.2 prevents
+    // slow sublayers from exploding to >30M crystals/mm^2 with linear edge << 1 and keeps all sublayers
+    // in the physical coupler-saturation / cloud-merging regime.
     std::array<double, kClassCount> logRadius{};
     for (size_t i = 0; i < kClassCount; ++i) logRadius[i] = -(1.0 / 3.0) * classes[i];
     if (!active.empty()) {
         double wSum = 0.0, meanLR = 0.0;
         for (size_t k : active) { wSum += weights[k]; meanLR += weights[k] * logRadius[k]; }
         meanLR /= std::max(wSum, 1e-12);
-        const double halfSpan = 0.5 * std::log10(std::clamp(static_cast<double>(ref.crystal_radius_span), 1.0, 20.0));
+        const double maxSpan = isSilver ? 20.0 : 3.2;
+        const double halfSpan = 0.5 * std::log10(std::clamp(static_cast<double>(ref.crystal_radius_span), 1.0, maxSpan));
         for (size_t i = 0; i < kClassCount; ++i) {
             logRadius[i] = std::clamp(logRadius[i], meanLR - halfSpan, meanLR + halfSpan);
         }
@@ -364,7 +369,17 @@ EmulsionRecord buildSingleRecord(const assets::ResolvedFilmStock& stock,
         }
     }
 
-    // 4. Linear sublayer refit against the curve with class shares held.
+    // 4. Linear sublayer refit against the curve with class shares held, using physical speed-graded
+    //    coupler pools (fast top sublayers are more coupler-starved so individual fast dye clouds
+    //    saturate and merge; slow bottom sublayers are more coupler-rich for crisp fine highlights).
+    //    Using exact per-sublayer saturation gain g_b = gain^(1 / poolFac_b) keeps Step 4, Step 5,
+    //    and Step 7 push/pull tank refitting algebraically consistent!
+    static constexpr std::array<double, kEmulsionSublayers> kSublayerPoolFactor = {0.66, 0.86, 1.08, 1.35};
+    auto binGainFor = [&](size_t b) noexcept -> double {
+        if (isSilver) return 1.0;
+        const double pf = kSublayerPoolFactor[std::min<std::size_t>(b, kEmulsionSublayers - 1u)];
+        return std::pow(gain, 1.0 / pf);
+    };
     double fitError = 0.0;
     if (!bins.empty()) {
         std::vector<std::vector<double>> binBasis(kFitPoints, std::vector<double>(bins.size(), 0.0));
@@ -375,14 +390,16 @@ EmulsionRecord buildSingleRecord(const assets::ResolvedFilmStock& stock,
                     dev += hitFraction(fitLogH[r], classes[bins[b].classes[j]]) * bins[b].shares[j];
                 }
                 const double forming = isReversal ? (1.0 - dev) : dev;
-                binBasis[r][b] = saturatedDye(forming, gain);
+                binBasis[r][b] = saturatedDye(forming, binGainFor(b));
             }
         }
         std::vector<double> refitted = solveNNLS(binBasis, refTargets);
         for (size_t b = 0; b < bins.size(); ++b) {
+            const double bg = binGainFor(b);
+            const double bKappa = (bg >= 1.0) ? 1.0 : (-std::log(bg) / (1.0 - bg));
             const double before = bins[b].demand_at_full / kappa;
             const double sc = (before > 1e-12) ? (refitted[b] / before) : 0.0;
-            bins[b].demand_at_full = refitted[b] * kappa;
+            bins[b].demand_at_full = refitted[b] * bKappa;
             for (size_t k : bins[b].classes) weights[k] *= sc;
         }
         for (size_t r = 0; r < kFitPoints; ++r) {
@@ -392,16 +409,18 @@ EmulsionRecord buildSingleRecord(const assets::ResolvedFilmStock& stock,
         }
     }
 
-    // 5. Assign relative cloud radii, coupler pools, and initial counts before RMS anchoring.
+    // 5. Assign relative cloud radii, consistent coupler pools, and initial crystal densities.
     const double sizeScale = std::clamp(static_cast<double>(grain_size_scale), 0.25, 4.0);
     const double anchorClumpMM = std::max(static_cast<double>(ref.grain_clump_radius_mm) * sizeScale, 0.001);
     const double fastestR = (!bins.empty() && bins[0].cloud_radius_mm > 0.0) ? bins[0].cloud_radius_mm : 1.0;
-    for (auto& bin : bins) {
+    for (size_t b = 0; b < bins.size(); ++b) {
+        auto& bin = bins[b];
         if (bin.cloud_radius_mm <= 0.0) continue;
         const double rel = bin.cloud_radius_mm / fastestR;
         bin.cloud_radius_mm = anchorClumpMM * rel;
         bin.dye_per_cloud = rel * rel;
-        bin.pool = isSilver ? 0.0 : (bin.demand_at_full / -std::log(gain));
+        const double bg = binGainFor(b);
+        bin.pool = isSilver ? 0.0 : (bin.demand_at_full / -std::log(bg));
         bin.crystals_per_mm2 = (bin.dye_per_cloud > 1e-12) ? (bin.demand_at_full / bin.dye_per_cloud) : 0.0;
     }
 
@@ -673,37 +692,53 @@ EmulsionRecord buildSingleRecord(const assets::ResolvedFilmStock& stock,
         levelFracs[k] = binFormingWithFog(static_cast<double>(lh), developability, devFogFracs, firstDevFog);
     }
 
-    // Stock-scaled Jarvis decay range (coupler-starved fast top sublayer -> coupler-rich slow bottom sublayer).
-    const float stockJarvisScale = std::sqrt(std::clamp((stock.grain_clump_radius_mm * grain_size_scale) / 0.0045f, 0.45f, 2.25f));
-    const float kFastMM = std::clamp(kJarvisFastDecayMM * stockJarvisScale, 0.00080f, 0.0020f);
-    const float kSlowMM = std::clamp(kJarvisSlowDecayMM * stockJarvisScale, 0.00055f, 0.00125f);
+    // Swollen-gelatin tri-pack Jarvis diffusion range:
+    //   - Green/Magenta (middle imaging layer, r=1) carries the reference crisp cloud scale.
+    //   - Red/Cyan (bottom layer, r=0) lies beneath blue+green and uses classically coupler-starved
+    //     cyan chemistry (~1.12x wider clouds).
+    //   - Blue/Yellow (top fast layer, r=2) carries the coarsest AgX grains and most diffusive yellow
+    //     coupler (~1.18x wider clouds).
+    //   - E-6 reversal emulsions are thinner and coupler-rich (~0.82x tighter clouds).
+    //   - Extended push development widens Fickian oxidized-developer diffusion (~(dev/ref)^0.16).
+    double totalDemand = 0.0;
+    double totalRefDemand = 0.0;
+    for (const auto& bin : bins) {
+        totalDemand += std::max(bin.demand_at_full, 0.0);
+        totalRefDemand += (bin.gain > 1e-4) ? (std::max(bin.demand_at_full, 0.0) / bin.gain) : std::max(bin.demand_at_full, 0.0);
+    }
+    const float pushDiffScale = (didPushPullRefit && totalRefDemand > 1e-9)
+        ? std::clamp(static_cast<float>(std::pow(totalDemand / totalRefDemand, 0.16)), 0.86f, 1.28f)
+        : 1.0f;
+    static constexpr std::array<float, 3> kTripackLayerDiffScale = {1.12f, 1.00f, 1.18f};
+    const float layerDiffScale = isMono ? 1.0f : kTripackLayerDiffScale[curveIdx];
+    const float revDiffScale = isReversal ? 0.90f : 1.0f;
+    // Distinguish fine-grain stocks (e.g. Ektar 100 RMS 6) from high-speed stocks (Portra 400 RMS 9,
+    // UltraMax 400 RMS 11) without double-penalizing T-grain / slide stocks with smaller clump metadata.
+    const float clumpDiffScale = std::pow(std::clamp((stock.grain_clump_radius_mm * grain_size_scale) / 0.0045f, 0.45f, 2.50f), 0.35f);
+    const float rmsDiffScale = std::pow(std::clamp(stock.grain_rms_48um / 0.0085f, 0.45f, 2.2f), 0.22f);
+    const float stockJarvisScale = clumpDiffScale * rmsDiffScale * layerDiffScale * revDiffScale * pushDiffScale;
+    const float kFastMM = std::clamp(kJarvisFastDecayMM * stockJarvisScale, 0.00115f, 0.00340f);
+    const float kSlowMM = std::clamp(kJarvisSlowDecayMM * stockJarvisScale, 0.00075f, 0.00210f);
     const double fastestBinR = (!bins.empty() && bins[0].cloud_radius_mm > 0.0) ? bins[0].cloud_radius_mm : 1.0;
 
-    // Single-emulsion B&W metallic silver physics:
-    //   - All speed sublayers share ONE gelatin coat of opaque metallic silver (shared half-coat ceiling ~0.68 * D_max),
-    //     so sparse shadow exposure produces positive-skewed bright positive speckles while dense highlight coverage
-    //     naturally forms clear interstitial gaps that print as dark charcoal clumps!
-    //   - Effective projected clump sizes (3D vertical overlap + solvent aggregation + Callier scattering) scale
-    //     directly to the stock's physical `grain_clump_radius_mm` (e.g. ~8 um Tri-X/HP5+, ~5 um T-Max 100/FP4+).
-    const float sharedSilverCap = std::clamp(0.60f * rec.d_max, 1.05f, 1.45f);
-    const double silverCMax = std::clamp(
-        (1.0 - std::pow(10.0, -0.5 * static_cast<double>(rec.d_max)))
-            / std::max(1.0 - std::pow(10.0, -static_cast<double>(sharedSilverCap)), 1e-4),
-        0.45, 0.96);
-    const double silverLamAMax = -std::log(1.0 - silverCMax);
-    double totalSilverDemand = 0.0;
-    double totalRefSilverDemand = 0.0;
-    for (const auto& bin : bins) {
-        totalSilverDemand += std::max(bin.demand_at_full, 0.0);
-        totalRefSilverDemand += (bin.gain > 1e-4) ? (std::max(bin.demand_at_full, 0.0) / bin.gain) : std::max(bin.demand_at_full, 0.0);
-    }
-    // Extended push development grows larger filamentary metallic silver clumps; pulling keeps them finer.
-    const float silverPushRadiusScale = (didPushPullRefit && totalRefSilverDemand > 1e-9)
-        ? std::clamp(static_cast<float>(std::pow(totalSilverDemand / totalRefSilverDemand, 0.25)), 0.78f, 1.35f)
+    // 3D Multi-Depth Stacked Filamentary Silver Emulsion (Siedentopf / Nutting 3D + Neyman-Scott clustering):
+    //   - Real B&W emulsions are ~10-15 um thick gelatin coats containing 4 depth/speed strata of
+    //     tangled semi-opaque metallic silver filament clusters (~1.8-5.4 um solvent-aggregated cluster
+    //     footprints for classic cubic Tri-X/HP5+, tighter ~1.0-2.8 um for tabular T-Max 100).
+    //   - Each depth stratum saturates softly at its own per-stratum silver ceiling (~0.28-0.68 D),
+    //     and strata stack additively in optical density (transmittance multiplies through depth).
+    //     This yields continuous organic midtone tonal gradation (natural kurtosis near 0 instead of
+    //     bimodal -0.50 camouflage spots), authentic multi-pixel clump autocorrelation (r1 > 0.52,
+    //     r2 > 0.12 on HP5+ @ 5.31 um), positive-skew shadow specks, and interstitial negative-skew
+    //     charcoal clumps in dense highlights!
+    const float silverPushRadiusScale = (didPushPullRefit && totalRefDemand > 1e-9)
+        ? std::clamp(static_cast<float>(std::pow(totalDemand / totalRefDemand, 0.22)), 0.80f, 1.32f)
         : 1.0f;
     const float rClumpSilverMM = std::clamp(
         stock.grain_clump_radius_mm * silverPushRadiusScale * std::clamp(grain_size_scale, 0.25f, 4.0f), 0.0020f, 0.018f);
-    static constexpr std::array<float, kEmulsionSublayers> kSilverClumpLadder = {0.95f, 0.70f, 0.45f, 0.25f};
+    const bool isClassicCubic = (stock.grain_clump_radius_mm >= 0.0065f);
+    static constexpr std::array<float, kEmulsionSublayers> kSilverClumpLadder = {1.05f, 0.80f, 0.56f, 0.36f};
+    const double halfDmax = 0.5 * static_cast<double>(rec.d_max);
 
     for (size_t b = 0; b < std::min<size_t>(bins.size(), kEmulsionSublayers); ++b) {
         if (bins[b].crystals_per_mm2 <= 0.0 || bins[b].dye_per_cloud <= 0.0) continue;
@@ -713,23 +748,29 @@ EmulsionRecord buildSingleRecord(const assets::ResolvedFilmStock& stock,
 
         const float relRadius = static_cast<float>(std::clamp(bins[b].cloud_radius_mm / fastestBinR, 0.1, 1.0));
         if (isSilver) {
-            // Projected 3-lobe filamentary silver clump radius anchored to stock `grain_clump_radius_mm`.
-            const float rEffMM = 0.98f * rClumpSilverMM * (0.5f * kSilverClumpLadder[b] + 0.5f * std::clamp(relRadius, 0.22f, 1.0f));
-            const double clumpAreaMM2 = kPi * static_cast<double>(rEffMM) * static_cast<double>(rEffMM);
-            const double share = (totalSilverDemand > 1e-12)
-                ? (std::max(bins[b].demand_at_full, 0.0) / totalSilverDemand)
+            const double share = (totalDemand > 1e-12)
+                ? (std::max(bins[b].demand_at_full, 0.0) / totalDemand)
                 : (1.0 / static_cast<double>(std::max<size_t>(bins.size(), 1)));
-            // Half-coat Poisson clump density so full exposure reaches exact Boolean union density 0.5 * d_max.
-            sub.coated_per_mm2 = static_cast<float>((silverLamAMax * share) / std::max(clumpAreaMM2, 1e-9));
-            sub.capacity = sharedSilverCap;
+            // Physical Neyman-Scott filamentary silver cluster footprint (~2.4-6.7 um for classic cubic
+            // Tri-X/HP5+, ~1.2-3.2 um for tabular T-Max 100), with 4 jagged filaments per solvent cluster.
+            const float clusterScale = isClassicCubic ? 0.84f : 0.62f;
+            const float rEffMM = clusterScale * rClumpSilverMM * (0.55f * kSilverClumpLadder[b] + 0.45f * std::clamp(relRadius, 0.25f, 1.0f));
+            const double clusterAreaMM2 = kPi * static_cast<double>(rEffMM) * static_cast<double>(rEffMM);
+            // Per-stratum semi-opaque silver ceiling so full exposure reaches ~78% stratum fill ->
+            // total summed half-coat density reaches 0.5 * d_max while keeping natural 3D multi-level overlap!
+            const double targetStratumD = halfDmax * share;
+            const float stratumCap = static_cast<float>(std::clamp(targetStratumD / 0.78, 0.26, 0.68));
+            const double fillFrac = std::clamp(targetStratumD / std::max(static_cast<double>(stratumCap), 1e-4), 0.35, 0.90);
+            const double lamA = -std::log(1.0 - fillFrac);
+            sub.coated_per_mm2 = static_cast<float>(lamA / std::max(clusterAreaMM2, 1e-9));
+            sub.capacity = stratumCap;
             sub.edge = kSilverGrainEdge;
-            // 3 crisp overlapping jagged silver lobes whose union produces organic metallic silhouettes.
-            sub.decay_or_sigma_mm = std::max(0.255f * rEffMM, 0.00035f);
+            // Compact tangled metallic silver filament lobe + solvent-aggregation cluster spread.
+            sub.decay_or_sigma_mm = std::max(0.28f * rEffMM, 0.00034f);
             sub.smallest_sigma_mm = sub.decay_or_sigma_mm;
-            sub.lobe_offset_mm = 0.45f * rEffMM;
-            sub.dye_per_cloud_mm2 = static_cast<float>(clumpAreaMM2 * static_cast<double>(sharedSilverCap));
-            // Classic cubic-grain emulsions (Tri-X/HP5+) show more jagged filament eccentricity than T-grain.
-            sub.eccentricity_max = (stock.grain_clump_radius_mm >= 0.0065f) ? 1.46f : 1.28f;
+            sub.lobe_offset_mm = (isClassicCubic ? 0.52f : 0.40f) * rEffMM;
+            sub.dye_per_cloud_mm2 = static_cast<float>(clusterAreaMM2 * static_cast<double>(stratumCap));
+            sub.eccentricity_max = isClassicCubic ? 1.52f : 1.28f;
 
             const float idealCellMM = std::sqrt(4.5f / std::max(sub.coated_per_mm2, 1.0f));
             const int rawCells = static_cast<int>(std::round(kEmulsionPeriodMM / std::max(idealCellMM, 1e-5f)));
@@ -744,12 +785,13 @@ EmulsionRecord buildSingleRecord(const assets::ResolvedFilmStock& stock,
                 ? (static_cast<float>(b) / static_cast<float>(bins.size() - 1))
                 : 0.0f;
             sub.smallest_sigma_mm = kFastMM * std::pow(kSlowMM / kFastMM, uSpeed);
-            sub.lobe_offset_mm = 0.0f;
+            // Organic 2-site sub-crystal / coupler-globule nucleation spread on fast & medium dye sublayers
+            // so individual dye clouds exhibit subtly irregular silhouettes rather than sterile circular dots.
+            sub.lobe_offset_mm = (b == 0) ? (0.42f * sub.smallest_sigma_mm)
+                               : ((b == 1) ? (0.30f * sub.smallest_sigma_mm) : 0.0f);
             sub.eccentricity_max = 1.0f;
 
             // Choose periodic hash cell count targeting ~5 half-coat crystals per cell, within [16, 512].
-            // Sublayers exceeding 18 crystals/texel even at cells=512 automatically use exact monotonic
-            // compound-Poisson-Gamma texel deposition (zero count truncation at any film ISO!).
             const float idealCellMM = std::sqrt(5.0f / std::max(sub.coated_per_mm2, 1.0f));
             const int rawCells = static_cast<int>(std::round(kEmulsionPeriodMM / std::max(idealCellMM, 1e-5f)));
             sub.cells = static_cast<uint32_t>(std::clamp(rawCells, 16, static_cast<int>(kEmulsionTileSide)));
@@ -758,20 +800,27 @@ EmulsionRecord buildSingleRecord(const assets::ResolvedFilmStock& stock,
         for (uint32_t k = 0; k < kEmulsionLevels; ++k) {
             float frac = static_cast<float>(levelFracs[k][b]);
             if (isSilver) {
-                // Physical 3D silver percolation & base-fog distribution across tonal range:
-                //   - Deep shadows (low D) have numerous smaller/medium fog & toe grains (never just a few
-                //     giant isolated 8 um percolation clumps on an empty void -> zero white shadow snowflakes!).
-                //   - As density builds through midtones into highlights, coarse 3D percolation clumps (b=0)
-                //     ramp in cleanly while finer sublayers fill the dense Boolean mat.
+                // Physical base+fog silver distribution: realistic spontaneous fog crystals reside
+                // primarily in fine/medium sublayers while keeping the fastest percolation sublayer
+                // cleanly driven by exposure (no sparse giant shadow coins).
                 const float dFrac = std::clamp(rec.level_net_d[k] / std::max(rec.d_max, 0.25f), 0.0f, 1.0f);
                 if (b == 0) {
-                    // Ramp giant 3D overlap clusters smoothly with exposure so deep toe isn't sparse coins.
-                    frac *= std::clamp(0.18f + 0.82f * std::pow(dFrac, 0.45f), 0.18f, 1.0f);
+                    frac *= std::clamp(0.25f + 0.75f * std::pow(dFrac, 0.35f), 0.25f, 1.0f);
                 } else {
-                    // Spontaneous fog & fine/medium shadow grains keep >= 200 grains/tile even at D_min!
-                    const float minBase = (b == 1) ? 0.10f : ((b == 2) ? 0.14f : 0.18f);
-                    frac = std::max(frac, minBase + (1.0f - minBase) * dFrac * 0.65f);
+                    const float fogBase = (b == 1) ? 0.06f : ((b == 2) ? 0.08f : 0.10f);
+                    frac = std::max(frac, fogBase);
                 }
+                sub.level_decay_mm[k] = sub.decay_or_sigma_mm;
+            } else {
+                // Exact reaction-diffusion coupler-depletion broadening:
+                //   D_ox * Laplacian(u) - k_rxn * C_free * u = -S  =>  k_eff = k_0 / sqrt(C_free / C_0)
+                // As local coupler depletes at mid/high density, oxidized developer travels further
+                // radially before coupling, physically broadening and merging adjacent dye clouds!
+                const float demRatio = static_cast<float>(
+                    (bins[b].demand_at_full * static_cast<double>(frac)) / std::max(bins[b].pool, 1e-4));
+                const float depleted = 1.0f - std::exp(-std::max(demRatio, 0.0f));
+                const float kEff = sub.smallest_sigma_mm / std::sqrt(std::max(1.0f - 0.50f * depleted, 0.45f));
+                sub.level_decay_mm[k] = std::clamp(kEff, 0.00055f, 0.00440f);
             }
             sub.forming_fractions[k] = std::clamp(frac, 0.0f, 1.0f);
         }

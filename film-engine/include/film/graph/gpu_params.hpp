@@ -1985,12 +1985,12 @@ inline ResolvedGrainParams resolveEffectiveGrain(const assets::ResolvedFilmStock
     // midtones while eliminating anti-correlated purple/magenta grain blotches in blue skies.
     // Intentionally uncalibrated/artistic low-rho stocks (< 0.30, e.g. Phoenix 200) keep their
     // authored value. Color reversal slides view positive dyes directly without negative unmixing,
-    // so they retain physical ~0.15 base dye-cloud independence. Explicit grain_luma_corr_override
-    // and grain_colour_scale still override cleanly.
+    // retaining natural tri-pack optical/dye-overlap coherence (~0.28 base) without excess yellow/blue
+    // chroma speckle. Explicit grain_luma_corr_override and grain_colour_scale still override cleanly.
     const bool isColorNeg = (stock.material &&
                              stock.material->polarity == core::FilmPolarity::Negative &&
                              stock.material->layout != core::DensityLayout::MonoSilver);
-    constexpr float kReversalBaseRho = 0.15f;
+    constexpr float kReversalBaseRho = 0.28f;
     const float clampedStockRho = std::clamp(stock.grain_luma_corr_share, 0.0f, 0.999f);
     const float colorNegRho = (clampedStockRho >= 0.30f)
         ? (1.0f - 0.40f * (1.0f - clampedStockRho))

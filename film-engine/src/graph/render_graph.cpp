@@ -472,9 +472,15 @@ std::optional<grain::PitchGrainAtlas> FilmEngineRuntime::prepareEmulsionPitchAtl
     greq.px_per_mm_y           = static_cast<float>(full_h) / std::max(gateH, 1.0f);
     greq.grain_size_scale      = std::clamp(sim.grain_size_scale, 0.25f, 8.0f);
     greq.grain_softness        = std::clamp(sim.grain_softness, 0.0f, 3.0f);
+    // Subtle physical intrinsic coating/developer-agitation Cox clumping (~8% 48 um variance share on
+    // negative emulsions & B&W silver, ~5% on tighter E-6 reversal emulsions) reproduces natural
+    // 18-48 um mesoscale grain grouping unless explicitly overridden by the caller.
+    const bool isMonoStock = (stock.material && stock.material->layout == DensityLayout::MonoSilver);
+    const bool isRevStock  = (stock.material && stock.material->polarity == FilmPolarity::Positive);
+    const float defaultCoxShare = isMonoStock ? 0.08f : (isRevStock ? 0.05f : 0.08f);
     greq.mottle_share          = (sim.grain_mottle_share_override >= 0.0f)
                                    ? std::clamp(sim.grain_mottle_share_override, 0.0f, 0.9f)
-                                   : 0.0f; // Default: pure physical crystals (stock mottle_share is for legacy Gaussian fallback)
+                                   : defaultCoxShare;
     greq.mottle_ratio          = gEff.mottle_ratio;
     greq.include_bleach_silver = (stock.material && stock.material->layout == DensityLayout::ColorCMY_Silver
                                   && sim.bleach_bypass > 1e-4f);
