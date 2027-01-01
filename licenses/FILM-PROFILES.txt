@@ -1,7 +1,7 @@
 Fotufilm film profiles
 Copyright 2026 MUAStudio Inc.
 
-The following 54 runtime film profiles, distributed in
+The following 65 runtime film profiles, distributed in
 Sources/FotufilmCore/Stocks/, are licensed under Creative Commons
 Attribution-ShareAlike 4.0 International (CC BY-SA 4.0).
 
@@ -16,6 +16,7 @@ Attribution-ShareAlike 4.0 International (CC BY-SA 4.0).
   cinestill400d.json
   cinestill800t.json
   delta3200.json
+  delta400.json
   doublex5222.json
   ektachromee100.json
   ektar100.json
@@ -40,17 +41,27 @@ Attribution-ShareAlike 4.0 International (CC BY-SA 4.0).
   lomochromepurple.json
   lomochrometurquoise.json
   lomocolor100.json
+  panfplus50.json
   phoenix200.json
+  portra160.json
+  portra160nc.json
+  portra160vc.json
   portra400.json
+  portra400nc.json
+  portra400vc.json
+  portra800.json
   pro160ns.json
   pro400h.json
   provia100f.json
   reala100.json
   reala500d.json
+  sfx200.json
   superia200.json
   superia400.json
   tmax100.json
   trix400.json
+  ultracolor100.json
+  ultracolor400.json
   ultramax400.json
   velvia50.json
   verita200d.json

@@ -484,6 +484,18 @@ final class PrintFrameTests: XCTestCase {
             XCTAssertEqual(inscription(configuration(.film, format: format, stock: stock)),
                            text.replacingOccurrences(of: " ", with: ""), stock)
         }
+        for (stock, name) in [("portra160", "KODAKPORTRA160"), ("portra800", "KODAKPORTRA800"),
+                              ("portra160nc", "KODAKPORTRA160NC"), ("portra160vc", "KODAKPORTRA160VC"),
+                              ("portra400nc", "KODAKPORTRA400NC"), ("portra400vc", "KODAKPORTRA400VC"),
+                              ("ultracolor400", "KODAKPORTRA400UC"), ("panfplus50", "ILFORDPANFPLUS"),
+                              ("sfx200", "ILFORDSFX200")] {
+            for format in ["35mm", "120"] {
+                XCTAssertEqual(inscription(configuration(.film, format: format, stock: stock)), name, stock)
+            }
+        }
+        // Ultra Color 100UC's legend is not documented: numbers and a DX code, no name.
+        XCTAssertEqual(inscription(configuration(.film, stock: "ultracolor100")), "")
+        XCTAssertNotNil(configuration(.film, stock: "ultracolor100").edgePrinting?.dx)
         // Stocks without a documented inscription, and respools sold without one, stay unlettered.
         for stock in ["acros100", "aerocolor2460", "aerochrome1443", "cinestill400d", "agfachrome50"] {
             XCTAssertNil(configuration(.film, stock: stock).edgePrinting, stock)

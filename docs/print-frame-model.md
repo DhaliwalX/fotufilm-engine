@@ -150,7 +150,10 @@ up for notch identification; sheet lettering has not been verified and is omitte
 
 | Stock | Gauges with verified inscriptions | Inscription |
 | --- | --- | --- |
-| Portra 400 | 135, 120 | KODAK PORTRA 400 |
+| Portra 160, 400, 800 | 135, 120 | KODAK PORTRA 160, 400, 800 |
+| Portra 160NC, 160VC, 400NC, 400VC | 135, 120 | KODAK PORTRA 160NC, 160VC, 400NC, 400VC |
+| Ultra Color 400UC | 135, 120 | KODAK PORTRA 400UC, the name it was sold under first |
+| Ultra Color 100UC | 135, 120 | Frame numbers only (see below) |
 | Ektar 100 | 135, 120 | KODAK EKTAR 100 |
 | Gold 200 | 135, 120 | KODAK GB 200-7 on 135; KODAK 200 on 120 |
 | UltraMax 400 | 135 | KODAK GC 400 |
@@ -162,6 +165,8 @@ up for notch identification; sheet lettering has not been verified and is omitte
 | T-Max 100 | 135, 120 | KODAK 100TMX |
 | HP5 Plus | 135 | ILFORD HP5 PLUS |
 | FP4 Plus | 135, 120 | ILFORD FP4 PLUS |
+| Delta 400 | 135, 120 | ILFORD / DELTA 400 PROFESSIONAL on 135; ILFORD DELTA 400 PRO on 120 (see below) |
+| Pan F Plus, SFX 200 | 135, 120 | ILFORD PAN F PLUS, ILFORD SFX 200 (see below) |
 | Delta 3200 | 135, 120 | ILFORD / DELTA 3200 PROFESSIONAL on 135; ILFORD DELTA 3200 PRO on 120 |
 | Harman Phoenix 200 | 135, 120 | HARMAN PHOENIX 200 |
 | Velvia 50 | 135, 120 | FUJI / RVP50 |
@@ -194,12 +199,16 @@ Sources:
 
 - [Kodak Portra 400 product specification](https://www.kodakprofessional.com/photographers/film/color/kodak-professional-portra-400-film/516)
   and [Ektar 100 specification](https://www.kodakprofessional.com/photographers/film/color/kodak-professional-ektar-100-film/530): literal edge-print names.
+  The [Portra 160](https://kodakprofessional.com/photographers/film/color/kedazhuanyebanportra-160jiaopian/529)
+  and [Portra 800](https://kodakprofessional.com/photographers/film/color/kedazhuanyebanportra-800jiaopian/528)
+  specifications give theirs; both take Portra 400's layout.
 - [Kodak T-Max 100 specification](https://kodakprofessional.com/photographers/film/black-white/kodak-professional-t-max-100-film/525)
   and [Tri-X specification](https://www.kodakprofessional.com/photographers/film/black-white/kodak-professional-tri-x-films/515):
   compact 100TMX and 400TX edge-print identifiers.
 - [Kodak Professional catalog, L-9 (2003)](https://filmcolors.org/wp-content/uploads/2025/11/2003KodakProfessionalCatalog_L9.pdf),
   printed pp. 6R and 16R: 135 and 120 layout families and black-and-white stock inscriptions.
-  The old Portra NC/VC product names are not reused. Kodak's 120 dual numbering is distinct
+  Page 6R also lists the Portra 160NC, 160VC, 400NC, 400VC and 400UC legends, and its diagrams show
+  KODAK PORTRA 400UC in place. Kodak's 120 dual numbering is distinct
   from its 135 full/half-frame numbering; full/half-frame spacing on 135 is 38/19 mm.
 - [Ilford's processing examples](https://www.ilfordphoto.com/common-film-processing-problems/):
   HP5 Plus lettering and full/half-frame locations in the overexposure example.
@@ -228,6 +237,10 @@ Sources:
 - Kodachrome 25 and 200 use the Kodachrome 64 layout with Kodak's K-14 product codes 5073/KM and
   5001/KL from a [Kodak process table](https://www.dagiebrundert.de/alle%20Bilder/Kodachromemagicbath.pdf);
   no legible developed edge of either has been found.
+- Delta 400, Pan F Plus and SFX 200 use the layouts read from Delta 3200 and FP4 Plus rolls, with the
+  names in the I3A DX code list; no legible developed edge of the three has been found.
+- Ultra Color 100UC came after the 2003 catalog and its legend is not documented, so it carries Kodak's
+  frame numbers and DX barcode without a name.
 - Fujifilm's [Motion Picture Film Manual KB-0707E](https://www.theodoropoulos.info/attachments/076_fujifilm_motion_picture_film_manual.pdf),
   PDF pp. 2, 7, 13–19 and 31–34 (KB-1101E for Eterna Vivid 500), gives the FN identification mark
   and film name on 35 mm and 16 mm. Key numbers, emulsion and roll numbers are omitted.
@@ -283,7 +296,10 @@ examples of [Wikipedia's DX number article](https://en.wikipedia.org/wiki/DX_num
 | Reala 100 | 36-7 | I3A DX code list (2009) |
 | UltraMax 400 | 96-1 | I3A DX code list (2009), MAX 400 |
 | HP5 Plus, FP4 Plus, Delta 3200 | 109-9, 109-12, 108-10 | I3A DX code list (2009) |
-| Portra 400, Kodacolor 100, Phoenix 200 | 95-13, 91-1, 105-1 | Community Big Film Database |
+| Portra 160NC, 160VC, 400NC, 400VC, 800 | 96-7, 96-8, 96-9, 96-10, 43-7 | I3A DX code list (2009) |
+| Ultra Color 100UC, 400UC | 95-6, 95-4 | I3A DX code list (2009) |
+| Delta 400, Pan F Plus, SFX 200 | 109-8, 109-13, 108-7 | I3A DX code list (2009) |
+| Portra 160, Portra 400, Kodacolor 100, Phoenix 200 | 95-14, 95-13, 91-1, 105-1 | Community Big Film Database |
 
 The [I3A list](https://mips.di.unimi.it/photofire/archive/additional_material/IIIA_DX_Codes_for_135-size_film_2009.pdf)
 assigns cartridge numbers; the edge code carries the same two parts. The
@@ -306,7 +322,7 @@ developed 135 rolls for three layouts:
 
 - Gold 200: a wide bold KODAK, a lighter film code and extended bold numerals. UltraMax 400 and
   Kodacolor 100 take the same layout as the same consumer family.
-- Kodak's current professional 400 film: geometric bold capitals. Portra 400 takes it; the Kodak
+- Kodak's current professional 400 film: geometric bold capitals. The Portra and Ultra Color films take it; the Kodak
   symbol printed before the name is omitted.
 - Fujifilm 400: a bold FUJI beside light, widely spaced figures. Fujifilm 200 takes it.
 
