@@ -61,9 +61,9 @@ class EditorToolbar extends StatelessWidget {
                           : editor.filmsBeside && editor.active != null)
                   ? QuietButton(
                       icon: 'sidebar',
-                      tooltip: '${editor.sidebarOpen ? 'Hide' : 'Show'} '
+                      tooltip: '${editor.sidebarShown ? 'Hide' : 'Show'} '
                           '${isNegative(editor.edit) ? 'Folders' : 'Films'}',
-                      expanded: editor.sidebarOpen,
+                      expanded: editor.sidebarShown,
                       onPressed: editor.layout.toggleFilms,
                     )
                   : null,
@@ -558,7 +558,7 @@ class _EditGroup extends StatelessWidget {
       QuietButton(
         icon: 'inspector',
         tooltip: 'Toggle adjustments',
-        selected: editor.inspectorOpen,
+        selected: editor.inspectorShown,
         onPressed: editor.layout.toggleInspector,
       ),
     ]);
@@ -770,6 +770,24 @@ void showMoreOptions(BuildContext anchor, EditorCommands commands) {
           checked: editor.negatives.showNegative,
           onSelected: noPhoto ? null : editor.negatives.toggleShowNegative,
         ),
+      if (!mobilePlatform && !editor.gallery.phone) ...[
+        MenuItem(
+          label: 'Photo Strip',
+          icon: 'photoStrip',
+          selection: MenuSelection.multiple,
+          checked: editor.stripShown,
+          description: shortcutLabel('⌥⌘P'),
+          onSelected: noPhoto ? null : editor.toggleStrip,
+        ),
+        MenuItem(
+          label: editor.panelsHidden ? 'Show Panels' : 'Hide Panels',
+          icon: 'sidebar',
+          description: 'Tab',
+          onSelected: exporting || !editor.canHidePanels
+              ? null
+              : () => editor.setPanelsHidden(!editor.panelsHidden),
+        ),
+      ],
       if (editor.supportsPipelineStages)
         MenuItem(label: 'Inspect pipeline', icon: 'pipeline', onSelected: () => open(Panel.pipeline)),
       if (kDebugMode && editor.negatives.negative != null)

@@ -130,6 +130,39 @@ void main() {
     expect(engine.calls.where((c) => c.$1 == 'release').single.$2['handle'], 1);
   });
 
+  test('a library photo exported is marked so, and one that was not is not', () async {
+    editor.settings.set('library.folders', [
+      {'id': 'f', 'path': '/roll', 'name': 'roll'},
+    ]);
+    bool? marked(String name) => editor.library.records['f/$name']?['exported'] as bool?;
+    final one = editor.exporter.exportPhoto(path: '/out/a.png');
+    await settle();
+    engine.background.last.$3.completeError(const FotufilmCancelled());
+    await one;
+    expect(marked('a.png'), isNull);
+
+    final all = editor.exporter.exportAll(directory: '/out');
+    await settle();
+    expect(engine.background.last.$1, 'exportBatch');
+    engine.background.last.$3.complete(EngineReply(<String, dynamic>{
+      'written': [
+        {'path': '/out/b.png'},
+      ],
+      'failed': [
+        {'name': 'a.png', 'error': 'The disk is full.'},
+      ],
+    }, null));
+    await all;
+    expect((marked('a.png'), marked('b.png')), (null, true));
+
+    final again = editor.exporter.exportPhoto(path: '/out/a.png');
+    await settle();
+    engine.background.last.$3.complete(EngineReply(<String, dynamic>{}, null));
+    await again;
+    expect(marked('a.png'), true);
+    expect((editor.settings.get<Map>('library.records')!['f/a.png'] as Map)['exported'], true);
+  });
+
   group('on Android, where the save panel answers a document', () {
     const files = MethodChannel('fotufilm/files');
     final asked = <MethodCall>[];

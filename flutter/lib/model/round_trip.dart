@@ -286,6 +286,7 @@ class RoundTrips {
       written,
       type: 'image/tiff',
       metadata: 'preserve',
+      colorSpace: editor.exporter.colorSpaceFor('image/tiff'),
       title: 'Export to ${photo.sender}',
       to: photo.sender,
       finish: () async {
@@ -303,6 +304,7 @@ class RoundTrips {
         photo
           ..saving -= 1
           ..saved = true;
+        editor.library.noteExported(photo.source);
         editor.notify();
         return photo.result;
       },

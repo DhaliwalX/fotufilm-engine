@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/widgets.dart';
 
 import '../../../model/desk.dart';
+import '../../../model/library_model.dart' show PhotoFlag;
 import '../../theme/theme.dart';
 import 'desk_pictures.dart';
 
@@ -17,6 +18,7 @@ typedef PrintState = ({
   bool focused,
   bool checkHovered,
   int rating,
+  PhotoFlag flag,
   bool edited,
   bool video,
   bool raw,
@@ -91,6 +93,10 @@ class DeskBrush {
     canvas.drawRect(at, Paint()..color = DeskColors.paper);
     final inside = at.deflate(size.border);
     _picture(canvas, inside, picture);
+    // A rejected one is faded into its paper, at every size.
+    if (state.flag == PhotoFlag.rejected) {
+      canvas.drawRect(inside, Paint()..color = DeskColors.paper.withValues(alpha: .66));
+    }
     if (picture?.none == true && picture?.image == null && !size.far) {
       final kind = _written(name.split('.').last.toUpperCase(), 11, FontWeight.w700,
           const Color(0xFF6E6E6E), inside.width - 8);
@@ -116,7 +122,8 @@ class DeskBrush {
       }
       return;
     }
-    if (state.raw) _rawMark(canvas, inside);
+    if (state.flag != PhotoFlag.unflagged) _flagMark(canvas, inside, state.flag);
+    if (state.raw) _rawMark(canvas, inside, after: state.flag == PhotoFlag.unflagged ? 0 : 26);
     if (state.rating > 0) _rating(canvas, inside, state.rating);
     var right = inside.right - 8;
     if (state.video) {
@@ -166,10 +173,37 @@ class DeskBrush {
       RRect.fromRectAndRadius(place, Radius.circular(place.height / 2)),
       Paint()..color = const Color(0x8C000000));
 
-  /// At the corner across from the check.
-  void _rawMark(Canvas canvas, Rect inside) {
+  /// At the corner across from the check: a flag, or a rejected photo's cross.
+  void _flagMark(Canvas canvas, Rect inside, PhotoFlag flag) {
+    final pill = Rect.fromLTWH(inside.left + 7, inside.top + 7, 22, 17), at = pill.center;
+    _pill(canvas, pill);
+    final ink = Paint()
+      ..color = const Color(0xFFFFFFFF)
+      ..strokeWidth = 1.5
+      ..strokeCap = StrokeCap.round;
+    if (flag == PhotoFlag.rejected) {
+      canvas
+        ..drawLine(at + const Offset(-3.2, -3.2), at + const Offset(3.2, 3.2), ink)
+        ..drawLine(at + const Offset(3.2, -3.2), at + const Offset(-3.2, 3.2), ink);
+      return;
+    }
+    canvas
+      ..drawLine(at + const Offset(-3.5, -5), at + const Offset(-3.5, 5), ink)
+      ..drawPath(
+          Path()
+            ..moveTo(at.dx - 3.5, at.dy - 5)
+            ..lineTo(at.dx + 4.5, at.dy - 5)
+            ..lineTo(at.dx + 2.5, at.dy - 2)
+            ..lineTo(at.dx + 4.5, at.dy + 1)
+            ..lineTo(at.dx - 3.5, at.dy + 1)
+            ..close(),
+          ink);
+  }
+
+  /// At the same corner, `after` a flag.
+  void _rawMark(Canvas canvas, Rect inside, {required double after}) {
     final raw = _written('RAW', 9.5, FontWeight.w700, const Color(0xFFFFFFFF), 40);
-    final pill = Rect.fromLTWH(inside.left + 7, inside.top + 7, raw.width + 13, 17);
+    final pill = Rect.fromLTWH(inside.left + 7 + after, inside.top + 7, raw.width + 13, 17);
     _pill(canvas, pill);
     raw.paint(canvas, pill.center - Offset(raw.width / 2, raw.height / 2));
   }

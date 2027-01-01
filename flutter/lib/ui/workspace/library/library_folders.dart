@@ -46,16 +46,37 @@ Future<String?> chooseLibraryFolder(PhotoLibrary library, {required bool negativ
   }
 }
 
+/// What can be imported from the library: a folder of photos or of scanned negatives, which is
+/// then shown by `onAdded`, and scans, which open in the editor.
+List<MenuItem> libraryImports(EditorModel editor, ValueChanged<LibraryScope> onAdded) {
+  Future<void> add({required bool negative}) async {
+    final id = await chooseLibraryFolder(editor.library, negative: negative);
+    if (id != null) onAdded((folderId: id, path: ''));
+  }
+
+  final scans = editor.negatives;
+  return [
+    MenuItem(label: 'Photo Folder…', onSelected: () => add(negative: false)),
+    MenuItem(label: 'Negatives Folder…', onSelected: () => add(negative: true)),
+    const MenuItem.divider(),
+    MenuItem(label: 'Negative Files…', onSelected: scans.canImport ? scans.chooseNegatives : null),
+  ];
+}
+
 class LibraryFolders extends StatefulWidget {
   const LibraryFolders({
     super.key,
     required this.library,
     required this.scope,
     required this.onSelect,
+    required this.imports,
     this.inEditor = false,
   });
 
   final PhotoLibrary library;
+
+  /// The menu of what can be imported.
+  final List<MenuItem> Function() imports;
 
   /// The place or the folder that reads as chosen, none with an empty id.
   final LibraryScope scope;
@@ -113,15 +134,10 @@ class _LibraryFoldersState extends State<LibraryFolders> {
 
   void _toggle(String id) => setState(() => _expanded.contains(id) ? _expanded.remove(id) : _expanded.add(id));
 
-  Future<void> _add({required bool negative}) async {
-    final id = await chooseLibraryFolder(library, negative: negative);
-    if (id != null && mounted) widget.onSelect((folderId: id, path: ''));
-  }
-
   void _remove(LibraryFolder folder) => showConfirmDialog(
         context,
         title: 'Remove “${folder.name}”?',
-        body: 'Fotufilm forgets this folder with its ratings and saved edits. '
+        body: 'Fotufilm forgets this folder with its ratings, flags and saved edits. '
             'The files themselves are not changed.',
         action: 'Remove',
         onConfirm: () => library.removeFolder(folder.id),
@@ -220,17 +236,13 @@ class _LibraryFoldersState extends State<LibraryFolders> {
     );
   }
 
-  /// A folder of scanned negatives is added as one.
   Widget _addButton(Color color) => Builder(
         builder: (anchor) => QuietButton(
           icon: 'plus',
           color: color,
-          tooltip: 'Add Folder',
+          tooltip: 'Import',
           opensMenu: true,
-          onPressed: () => showMenu(anchor, width: 210, [
-            MenuItem(label: 'Add Folder…', onSelected: () => _add(negative: false)),
-            MenuItem(label: 'Add Negatives Folder…', onSelected: () => _add(negative: true)),
-          ]),
+          onPressed: () => showMenu(anchor, width: 190, widget.imports()),
         ),
       );
 

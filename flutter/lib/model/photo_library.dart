@@ -1,5 +1,5 @@
 // The photo library: the folders the person chose, read in place, their photos and per-photo
-// ratings, and the file actions (rename, show in the Finder, move to the Trash). The grid's own
+// ratings and flags, and the file actions (rename, show in the Finder, move to the Trash). The grid's own
 // state (filters, selection) is the view's. Opening a photo hands it to the editor
 // with its roll.
 import 'dart:ui' as ui;
@@ -226,6 +226,21 @@ class PhotoLibrary extends ChangeNotifier {
         edited: doc.edit['negative'] == null || editor.strip.frames.editedAt(doc.path) != false);
   }
 
+  /// Whether the record of the photo at `file` says it was edited.
+  bool recordedEdited(String file) {
+    final key = keyOf(file);
+    if (key == null) return false;
+    _loadRecords();
+    return records[key]?['edit'] == true;
+  }
+
+  /// The photo at `file` was opened, so it is on this computer: what could not be read of it
+  /// before is asked again.
+  void arrived(String file) {
+    thumbnails.arrived(file);
+    _infos.removeWhere((key, _) => key.startsWith('$file|'));
+  }
+
   /// Whether the photo at `file` was edited is known: its record follows.
   void noteEdited(String file, {required bool edited}) {
     final key = keyOf(file);
@@ -259,6 +274,23 @@ class PhotoLibrary extends ChangeNotifier {
   int ratingOf(String key) {
     _loadRecords();
     return (records[key]?['rating'] as num?)?.toInt() ?? 0;
+  }
+
+  /// A photo's flag.
+  PhotoFlag flagAt(String key) {
+    _loadRecords();
+    return flagOf(records, key);
+  }
+
+  /// The photo at `file` was exported: its record says so from now on.
+  void noteExported(String file) {
+    final key = keyOf(file);
+    if (key == null) return;
+    _loadRecords();
+    if (records[key]?['exported'] == true) return;
+    records = {...records, key: {...?records[key], 'exported': true}};
+    _saveRecords();
+    notifyListeners();
   }
 
   void _saveFolders() =>
@@ -355,7 +387,7 @@ class PhotoLibrary extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Forgets a folder with its ratings; its files are not changed.
+  /// Forgets a folder with its ratings and flags; its files are not changed.
   void removeFolder(String id) {
     final folder = folderById(id);
     if (folder != null) forgetFolder(folder.path);
@@ -369,7 +401,7 @@ class PhotoLibrary extends ChangeNotifier {
   }
 
   /// Resets every saved and open edit inside `folderId` (or its subfolder `path` when non-empty):
-  /// clears kept edits, negative roll leadership, library edited markers (keeping ratings), cached
+  /// clears kept edits, negative roll leadership, library edited markers (keeping ratings and flags), cached
   /// waiting frames, and resets any open photographs from that directory back to fresh defaults.
   Future<void> resetDirectoryEdits(String folderId, {String path = ''}) async {
     if (editor.exporting) return;
@@ -509,6 +541,19 @@ class PhotoLibrary extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Flags or rejects photos, or takes that back.
+  void flag(Iterable<String> keys, PhotoFlag flag) {
+    _loadRecords();
+    records = {...records};
+    for (final key in keys) {
+      final record = {...?records[key]}..remove('flag');
+      if (flag != PhotoFlag.unflagged) record['flag'] = flag.name;
+      record.isEmpty ? records.remove(key) : records[key] = record;
+    }
+    _saveRecords();
+    notifyListeners();
+  }
+
   /// Renames a photo in its folder; its rating follows it, and an open photograph or a waiting
   /// one in the strip keeps its place. Answers its new key, or null when the name was refused.
   Future<String?> renamePhoto(LibraryPhoto photo, String name) async {
@@ -598,6 +643,20 @@ class PhotoLibrary extends ChangeNotifier {
     await editor.strip.trashed(gone);
     notifyListeners();
     return gone;
+  }
+
+  /// The photos picked in the library, in its order: what the Edit menu's Copy Settings and Paste
+  /// Settings act on while it is open.
+  final picked = ValueNotifier<List<LibraryPhoto>>(const []);
+
+  /// The edit of a photo, open or not, as it would open; null, and a notice, where it cannot be
+  /// read.
+  Future<Json?> editOf(LibraryPhoto photo) async {
+    final doc = editor.documents.where((d) => d.path == photo.file).firstOrNull;
+    final edit = doc?.edit ??
+        await editor.strip.frames.exportEdit(StripItem(photo.file, negative: photo.negative));
+    if (edit == null) _set(() => error = 'Settings not copied. ${photo.name} could not be read.');
+    return edit;
   }
 
   /// Pastes the copied settings onto photos, open or not: an open one's is a step Undo reverses,
