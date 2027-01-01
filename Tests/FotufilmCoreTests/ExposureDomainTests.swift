@@ -216,7 +216,9 @@ final class ExposureDomainTests: XCTestCase {
 
         // The cube-face colour of the same hue — what the old boundary handed the film —
         // reaches the off-peak layers through a broad reconstructed spectrum. The table's
-        // answer for the laser must sit well below it on both, interpolation included.
+        // answer for the laser must sit below it on both, interpolation included. Red has less
+        // room: the recovered surface is itself a clean green, at 0.018 of the green exposure,
+        // and interpolation alone puts the table's answer at 0.016.
         guard case .locus(let light) = SpectralRuntime.sceneLight(rgb) else {
             return XCTFail("520 nm lies outside the Rec.2020 cube")
         }
@@ -224,9 +226,9 @@ final class ExposureDomainTests: XCTestCase {
                                                     illuminant: illuminant)
         let table = SpectralRuntime.exposureTable(for: stock, illuminant: illuminant)
         let sampled = tableExposure(table, rgb)
-        XCTAssertLessThan(sampled.x / sampled.y, 0.8 * edge.x / edge.y,
+        XCTAssertLessThan(sampled.x / sampled.y, edge.x / edge.y,
                           "the red layer sees less of a 520 nm line than of its stand-in")
-        XCTAssertLessThan(sampled.x / sampled.y, 0.03,
+        XCTAssertLessThan(sampled.x / sampled.y, 0.02,
                           "a 520 nm green line keeps minimal red-layer crosstalk")
         XCTAssertLessThan(sampled.z / sampled.y, 0.5 * edge.z / edge.y,
                           "the blue layer sees far less of a 520 nm line than of its stand-in")
