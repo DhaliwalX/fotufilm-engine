@@ -109,6 +109,11 @@ abstract final class HostWindow {
   /// Opens a file in the app the system chooses for it.
   static Future<bool> openFile(String path) async => await _call('openFile', path) == true;
 
+  /// How much of the file at `path` iCloud has downloaded, 0 to 1. Null where the system does not
+  /// say: for a file already here, one another service keeps, and on other systems.
+  static Future<double?> downloadedPart(String path) async =>
+      _macApp ? (await _call('downloadedPart', path) as num?)?.toDouble() : null;
+
   /// Opens a web address in the browser.
   static Future<bool> openUrl(String url) async => await _call('openURL', url) == true;
 

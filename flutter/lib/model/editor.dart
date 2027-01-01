@@ -8,6 +8,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 
+import '../app/host_window.dart';
 import '../engine/engine.dart';
 import '../engine/presenter.dart';
 import 'app_dialogs.dart';
@@ -20,6 +21,7 @@ import 'document.dart';
 import 'edit.dart';
 import 'edit_history.dart';
 import 'export.dart';
+import 'file_arrival.dart';
 import 'film_packs.dart';
 import 'film_suggestion.dart';
 import 'film_types.dart';
@@ -28,6 +30,7 @@ import 'gallery.dart';
 import 'histogram.dart';
 import 'kept_edits.dart';
 import 'lens.dart';
+import 'library_files.dart' show libraryFilesAvailable;
 import 'negatives.dart';
 import 'panel_layout.dart';
 import 'photo_library.dart';
@@ -434,6 +437,18 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   bool get importing => status != null && _importStatus == status;
   String? _importStatus;
 
+  /// How much of the file being opened has come from a slow disk, 0 to 1; null while unknown.
+  double? get importPart => importing ? _importPart : null;
+  double? _importPart;
+
+  /// Reads a file ahead of the engine, for [importPart]; null leaves files to the engine alone.
+  @visibleForTesting
+  Future<Future<void> Function()?> Function(String path,
+      {required bool whole,
+      required void Function(double? part) onPart,
+      required bool Function() cancelled,
+      required Future<double?> Function(String path) downloaded})? readAhead;
+
   void cancelImport() {
     _cancelledImports = _imports;
     _set(() => status = null);
@@ -443,6 +458,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   /// on a cloud or network disk it can take as long as the file. Null once Cancel stopped it.
   Future<T?> beforeOpening<T>(String name, Future<T> Function() work) async {
     final run = ++_imports;
+    _importPart = null;
     _set(() => status = _importStatus = 'Opening $name…');
     try {
       final answer = await work();
@@ -639,6 +655,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
             : await NativePresenter.attachWeb();
       }
       this.engine = engine;
+      if (engine.opensPaths && libraryFilesAvailable) readAhead = bringIn;
       renderer = Renderer(engine: engine, catalogue: catalogue, host: this, presenter: presenter);
       if (presenter != null && address == null) {
         displayHeadroom = presenter!.displayHeadroom;
@@ -767,8 +784,12 @@ class EditorModel extends ChangeNotifier implements RenderHost {
         continue;
       }
       status = _importStatus = 'Opening ${file.name}…';
+      _importPart = null;
       notifyListeners();
+      Future<void> Function()? close;
       try {
+        close = await _readAhead(engine, file, run);
+        if (cancelled()) break;
         var answer = await _import(engine, file, negative: asNegative);
         if (cancelled()) {
           await _letGo(engine, answer);
@@ -812,6 +833,8 @@ class EditorModel extends ChangeNotifier implements RenderHost {
       } catch (e) {
         failed.add(file);
         failures.add('${file.name} could not be opened. $e');
+      } finally {
+        await close?.call();
       }
     }
     if (failed.isNotEmpty) {
@@ -821,6 +844,23 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     // A later opening's status stays.
     if (run == _imports) status = null;
     notifyListeners();
+  }
+
+  /// Reads `file` ahead for the opening `run`, and answers what closes it once it is imported.
+  /// The engine is free for the photographs already open meanwhile.
+  Future<Future<void> Function()?> _readAhead(
+      EngineConnection engine, PhotoFile file, int run) async {
+    final path = file.path;
+    if (!engine.opensPaths || path == null) return null;
+    int? percent(double? part) => part == null ? null : (part * 100).floor();
+    return readAhead?.call(path,
+        whole: !isVideoName(path),
+        cancelled: () => run <= _cancelledImports,
+        downloaded: HostWindow.downloadedPart,
+        onPart: (part) {
+          if (run != _imports || percent(part) == percent(_importPart)) return;
+          _set(() => _importPart = part);
+        });
   }
 
   Future<EngineReply> _import(EngineConnection engine, PhotoFile file,
@@ -895,6 +935,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     final run = ++_imports;
     bool gone() => run <= _cancelledImports || !documents.contains(from);
     status = _importStatus = 'Opening ${from.name}…';
+    _importPart = null;
     notifyListeners();
     try {
       final answer = await _import(engine, file, negative: negative);

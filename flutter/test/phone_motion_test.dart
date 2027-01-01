@@ -138,7 +138,7 @@ void main() {
         child: Center(
           child: Stack(key: stack, children: const [
             Positioned.fill(child: SizedBox()),
-            StatusPill(text: 'Opening a.png…', waits: true),
+            StatusPill(text: 'Opening a.png…', part: .429, waits: true),
           ]),
         ),
       ),
@@ -147,7 +147,8 @@ void main() {
     expect(tester.getSize(find.byKey(stack)), const Size(800, 600));
     await tester.pump(const Duration(milliseconds: 700));
     expect(find.text('Opening a.png…'), findsOneWidget);
-    expect(find.byType(ProgressRing), findsOneWidget, reason: 'it turns while the work goes on');
+    expect(find.byType(ProgressRing), findsOneWidget);
+    expect(find.text('42%'), findsOneWidget);
   });
 
   test('everything that moves is on a spring', () {

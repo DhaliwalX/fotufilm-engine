@@ -78,6 +78,7 @@ class EditorViewer extends StatelessWidget {
               if (editor.status != null)
                 StatusPill(
                     text: editor.status!,
+                    part: editor.importPart,
                     // A picture on its way here says as much.
                     waits: editor.library.handoff != null,
                     onCancel: editor.importing ? editor.cancelImport : null),

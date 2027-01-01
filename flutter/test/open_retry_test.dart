@@ -128,4 +128,52 @@ void main() {
     expect(editor.status, isNull);
     expect(editor.documents.single.path, '/roll/a.jpg');
   });
+
+  test('a file coming from a slow disk says how much is here, then the engine opens it', () async {
+    late void Function(double?) part;
+    final here = Completer<Future<void> Function()?>();
+    var closed = false;
+    editor.readAhead = (path, {required whole, required onPart, required cancelled,
+        required downloaded}) {
+      expect(whole, isTrue);
+      part = onPart;
+      return here.future;
+    };
+    final opening = editor.openFiles([file('a.jpg')]);
+    await settle();
+    part(.42);
+    expect(editor.status, 'Opening a.jpg…');
+    expect(editor.importPart, .42);
+    expect(engine.imports, isEmpty, reason: 'the engine is free meanwhile');
+
+    part(null);
+    here.complete(() async => closed = true);
+    await settle();
+    expect(editor.importPart, isNull);
+    expect(closed, isFalse);
+    engine.answer();
+    await opening;
+    expect(closed, isTrue);
+    expect(editor.documents.single.path, '/roll/a.jpg');
+  });
+
+  test('Cancel while a file is still coming leaves it out of the engine', () async {
+    final here = Completer<Future<void> Function()?>();
+    late bool Function() stopped;
+    editor.readAhead = (path, {required whole, required onPart, required cancelled,
+        required downloaded}) {
+      stopped = cancelled;
+      onPart(.1);
+      return here.future;
+    };
+    final opening = editor.openFiles([file('a.jpg')]);
+    await settle();
+    editor.cancelImport();
+    expect(stopped(), isTrue);
+    expect(editor.importPart, isNull);
+    here.complete(null);
+    await opening;
+    expect(engine.imports, isEmpty);
+    expect(editor.documents, isEmpty);
+  });
 }
