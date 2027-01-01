@@ -86,17 +86,45 @@ final class AutoAdjustmentTests: XCTestCase {
             stops += [Float](repeating: 2.0, count: 280)
             stops += [Float](repeating: 2.5, count: 80)
             let solution = AutoAdjustment.solve(regionStops: stops, stock: stock)
-            let bright: Float = 2.5
-            let landed = bright + solution.exposureEV
+            let landed = Float(2.5) + solution.exposureEV
+            XCTAssertEqual(-1.3 + solution.exposureEV, AutoAdjustment.kMedianTarget, accuracy: 0.06,
+                           "\(stock.name): the sky darkened the ground under it")
             XCTAssertLessThanOrEqual(
-                landed, window.highlights + 1e-3,
-                "\(stock.name): exposure pushed the sky past the latitude edge")
-            let t = min(max(landed / 6, 0), 1)
-            let recovered = landed + 3 * t * t * (3 - 2 * t) * solution.highlights
-            XCTAssertLessThanOrEqual(
-                recovered, window.highlights - AutoAdjustment.kHighlightHeadroom + 0.3,
-                "\(stock.name): recovery left the sky on the shoulder")
+                landed + 3 * AutoAdjustment.toneMask(landed) * solution.highlights,
+                window.highlights, "\(stock.name): recovery left the sky past the latitude edge")
         }
+    }
+
+    /// The report behind it: a sky, a window or a lamp pulled the whole frame down with it, by
+    /// as many stops as it stood past the film's highlights.
+    func testSolveKeepsABrightWindowFromDarkeningTheRoom() {
+        for stock in TestStocks.all {
+            let window = AutoAdjustment.latitude(stock: stock)
+            for bright in stride(from: Float(2), through: 7, by: 0.5) {
+                for median in stride(from: Float(-1.8), through: 0.5, by: 0.1) {
+                    let scene = AutoAdjustment.SceneStops(median: median, bright: bright, dark: -5)
+                    let landed = median + AutoAdjustment.solve(scene: scene, window: window).exposureEV
+                    XCTAssertGreaterThanOrEqual(
+                        landed, AutoAdjustment.medianTarget(scene) - AutoAdjustment.kHighlightPull - 1e-3,
+                        "\(stock.name): median \(median) under highlights at \(bright)")
+                }
+            }
+        }
+    }
+
+    func testSolveKeepsAPaleSceneLight() {
+        let window = AutoAdjustment.latitude(stock: TestStocks.negative)
+        let snow = AutoAdjustment.SceneStops(median: 1.1, bright: 1.8, dark: -0.1)
+        XCTAssertEqual(1.1 + AutoAdjustment.solve(scene: snow, window: window).exposureEV,
+                       AutoAdjustment.kDiffuseWhiteStops - 2, accuracy: 0.01)
+    }
+
+    func testSolveLeavesANightDark() {
+        let window = AutoAdjustment.latitude(stock: TestStocks.negative)
+        let night = AutoAdjustment.SceneStops(median: -3.5, bright: 1.5, dark: -6)
+        let landed = -3.5 + AutoAdjustment.solve(scene: night, window: window).exposureEV
+        XCTAssertGreaterThan(landed, -3)
+        XCTAssertLessThan(landed, -2)
     }
 
     func testSolveRecoversHighlightsBeyondTheLatitude() {

@@ -270,12 +270,13 @@ final class PrintTimingTests: XCTestCase {
                        "Rendered -2 EV Auto Levels frame should match reference midtone")
 
         // 3. High-contrast frame (bright 5.0 over median 0): Auto Levels' toneCompression pulls
-        // bright down to white = 3.5, so the print is already well-exposed (~0 EV, not ~-1 EV).
+        // bright down to white = 3.5, so the print is already well-exposed (~0 EV, not ~-1 EV),
+        // its median a little under where a meter places it.
         let highContrast = AutoAdjustment.SceneStops(median: 0, bright: 5.0, dark: -2.5)
         let hcSol = try PrintTiming.autoExposure(scene: highContrast, stock: stock, options: baseOpts)
         let hcEV = try XCTUnwrap(hcSol.screenExposureEV)
         XCTAssertGreaterThan(hcEV, -0.35, "High-contrast Auto Levels frame must model toneCompression")
-        XCTAssertLessThan(hcEV, 0.35)
+        XCTAssertLessThan(hcEV, 0.5)
 
         // 4. Night frame (dark median, modest highlights): Auto Levels must not darken it.
         let night = AutoAdjustment.SceneStops(median: -4.5, bright: 1.0, dark: -6.0)
@@ -657,6 +658,40 @@ final class PrintTimingTests: XCTestCase {
         let specEV = try XCTUnwrap(specSol.screenExposureEV)
         XCTAssertGreaterThan(specEV, -0.8, "Isolated specular glint must not crush daylight midtones")
         XCTAssertLessThan(specEV, 0.4)
+    }
+
+    /// Auto-exposure lands a contrasty frame's median where a meter would, whatever its sky does,
+    /// so a frame already there is left alone.
+    func testAutoExposureDoesNotDarkenAFrameForItsSky() throws {
+        for paper in [PrintPaper.screen, .labScan, .ektacolorEdge, .vision2383] {
+            var options = FotufilmEngine.Options()
+            options.paper = paper
+            options.digitalReference = .gradedPrint
+            for bright in [Float(3), 3.5, 4.2, 5, 6] {
+                let scene = AutoAdjustment.SceneStops(
+                    median: AutoAdjustment.kMedianTarget, bright: bright, dark: -4)
+                let solved = try PrintTiming.autoPrintExposure(scene: scene, stock: negativeStock,
+                                                               options: options)
+                XCTAssertGreaterThan(solved.stops, -0.1, "\(paper) under a sky at \(bright)")
+                XCTAssertLessThan(solved.stops, 0.7, "\(paper) under a sky at \(bright)")
+            }
+        }
+    }
+
+    /// The scanner sets every frame up itself: auto-exposure may open a frame it left dark, but
+    /// used to darken all of them, against a standard frame read without that setup.
+    func testAutoExposureDoesNotDarkenWhatTheScannerSet() throws {
+        var options = FotufilmEngine.Options()
+        options.paper = .labScan
+        for median in [Float(-2), -1.2, -0.6, 0, 0.5] {
+            for span in [Float(2.4), 3.2, 4, 5] {
+                let scene = AutoAdjustment.SceneStops(median: median, bright: median + span,
+                                                      dark: median - 3)
+                let solved = try PrintTiming.autoPrintExposure(scene: scene, stock: negativeStock,
+                                                               options: options)
+                XCTAssertGreaterThan(solved.stops, -0.05, "median \(median), span \(span)")
+            }
+        }
     }
 
     func testAutoExposureWorksAcrossLabScanEnlargerAndCinemaPrinterLights() throws {
