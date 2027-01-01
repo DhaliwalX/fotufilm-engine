@@ -135,6 +135,35 @@ final class MappedBufferTests: XCTestCase {
         }
     }
 
+    func testLargeMemoryIsWholePagesAndReturnedAtOnce() throws {
+        #if canImport(Darwin)
+        let count = (64 << 20) + 5, page = Int(getpagesize())
+        let before = ProcessMemory.footprintBytes()
+        do {
+            let buffer = try XCTUnwrap(MappedBuffer(byteCount: count, storage: .boundedMemory(upTo: count)))
+            XCTAssertFalse(buffer.isMapped)
+            XCTAssertEqual(buffer.residentByteCount, count)
+            XCTAssertEqual(Int(bitPattern: buffer.baseAddress) % page, 0)
+            XCTAssertEqual(buffer.ownedByteCount, (count + page - 1) / page * page)
+            XCTAssertEqual(buffer.bound(to: UInt8.self)[count - 1], 0)
+            memset(buffer.baseAddress, 7, buffer.ownedByteCount)
+            XCTAssertGreaterThan(ProcessMemory.footprintBytes(), before + (48 << 20))
+        }
+        XCTAssertLessThan(ProcessMemory.footprintBytes(), before + (32 << 20))
+        #endif
+    }
+
+    func testMemoryComesFromTheAllocatorWhereThereAreNoPages() throws {
+        var allocation = MappedBuffer.Allocation.system
+        allocation.pages = { _ in nil }
+        let count = MappedBuffer.pagedThreshold + 1
+        let buffer = try XCTUnwrap(MappedBuffer(byteCount: count, storage: .memory(upTo: count),
+                                                allocation: allocation))
+        XCTAssertFalse(buffer.isMapped)
+        XCTAssertEqual(buffer.ownedByteCount, count)
+        XCTAssertTrue(buffer.bound(to: UInt8.self).allSatisfy { $0 == 0 })
+    }
+
     func testSmallBuffersAreNotMapped() throws {
         let buffer = try XCTUnwrap(MappedBuffer(byteCount: 4096))
         XCTAssertFalse(buffer.isMapped)
