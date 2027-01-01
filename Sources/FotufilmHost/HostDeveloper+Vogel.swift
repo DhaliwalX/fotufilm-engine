@@ -550,6 +550,7 @@ final class VogelDeveloper: HostDeveloper {
             gdesc.lens_bloom_sigma_px = film.lens_bloom_sigma_px
             gdesc.lens_use_custom_filter = film.lens_use_custom_filter
             gdesc.lens_custom_filter_trans = film.lens_custom_filter_trans
+            gdesc.lens_filter_metering = film.lens_filter_metering
             switch options.printSurface.resolved(for: stock, paper: paper) {
             case .clean, .glossy: gdesc.finishing_surface = FF_FINISH_GLOSSY
             case .lustre:         gdesc.finishing_surface = FF_FINISH_LUSTRE

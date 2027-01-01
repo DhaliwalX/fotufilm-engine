@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { RenderSession } from '../../src/render-session.js'
-import { VogelWebGpuDeveloper, resolveVogelFormatSupport } from '../../src/vogel-webgpu-developer.js'
+import { VogelWebGpuDeveloper, lensTransmittance, resolveVogelFormatSupport } from '../../src/vogel-webgpu-developer.js'
 import {
   PRINT_TONE_FIXED,
   patchNegativeVogelPlan,
@@ -412,4 +412,16 @@ test('resolveVogelFormatSupport matches FilmFormat base overrides across 35mm, 1
   assert.deepEqual(resolveVogelFormatSupport('4x5', portra), [190, 1.61, 0])
   assert.deepEqual(resolveVogelFormatSupport('35mm', instax), [0, 0, 0])
   assert.deepEqual(resolveVogelFormatSupport('35mm', portra, 2), [0, 0, 2])
+})
+
+test('Vogel gets lens filters as spectra, multiplied through the stack', () => {
+  assert.equal(lensTransmittance(undefined), null)
+  assert.equal(lensTransmittance(['blackpromist-1/2']), null, 'diffusion absorbs no band')
+  const red = lensTransmittance(['w25'])
+  assert.equal(red.length, 81)
+  assert.ok(red[0] < 0.01 && red[60] > 0.8, 'a #25 stops blue and passes 680 nm')
+  const infrared = lensTransmittance(['r72'])
+  assert.ok(infrared[54] < 0.001 && infrared[80] > 0.8, 'an R72 stops 650 nm and passes 780 nm')
+  const both = lensTransmittance(['w25', 'nd03'])
+  assert.ok(Math.abs(both[60] - red[60] * lensTransmittance(['nd03'])[60]) < 1e-9)
 })

@@ -24,6 +24,7 @@ public enum EditorLensFilters {
         ("w21", "#21 Orange", "Monochrome contrast"),
         ("w25", "#25 Red", "Monochrome contrast"),
         ("w29", "#29 Deep Red", "Monochrome contrast"),
+        ("r72", "R72", "Infrared films"),
         ("w58", "#58 Green", "Monochrome contrast"),
     ].map { id, name, detail in
         Choice(id: id, name: name, detail: detail, kind: "absorbing",
@@ -81,6 +82,8 @@ public enum EditorLensFilters {
             let supported: [String]
             let names: [String: String]
             let meterings: [Metering]
+            /// What each absorbing filter lets through, 380 to 780 nm by 5, in parts per 100,000.
+            let transmittance: [String: [Int]]
         }
         let supported = LensFilter.catalogue.map(\.id) + DiffusionFilter.Family.allCases.flatMap { family in
             DiffusionFilter.Grade.allCases.map { "\(family.rawValue)-\($0.rawValue)" }
@@ -90,7 +93,10 @@ public enum EditorLensFilters {
                 DiffusionFilter.Grade.allCases.map { ("\(family.rawValue)-\($0.rawValue)", "\(family.label) \($0.rawValue)") }
             })
         let value = Catalogue(choices: absorbing + diffusion, supported: supported, names: names,
-            meterings: LensFilterCompensation.allCases.map { Metering(id: $0.rawValue, name: $0.label) })
+            meterings: LensFilterCompensation.allCases.map { Metering(id: $0.rawValue, name: $0.label) },
+            transmittance: Dictionary(uniqueKeysWithValues: LensFilter.catalogue.map { filter in
+                (filter.id, filter.transmittance.map { Int(($0 * 100_000).rounded()) })
+            }))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return try encoder.encode(value)

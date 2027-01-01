@@ -534,6 +534,7 @@ private:
     float                      prepared_push_pull_ = 0.0f;
     bool                       prepared_match_wb_ = true;
     uint64_t                   prepared_camera_sensor_hash_ = 0;
+    graph::LensFilterSpectrum    prepared_lens_filter_{};
     std::string                prepared_print_id_;
     std::string                prepared_paper_id_;
     bool                       prepared_use_additive_ = true;

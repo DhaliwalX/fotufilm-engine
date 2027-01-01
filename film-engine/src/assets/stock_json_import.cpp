@@ -798,7 +798,7 @@ bool isAsciiDigit(char c) noexcept { return c >= '0' && c <= '9'; }
 double inferStockIso(const std::string& stock_id, const std::string& display_name) {
     static const std::pair<const char*, double> known[] = {
         {"aerocolor2460", 125.0}, {"aerochrome1443", 400.0}, {"doublex5222", 250.0},
-        {"infraredcolor", 400.0}, {"instaxmini", 800.0}, {"instaxwide", 800.0},
+        {"hie", 80.0}, {"infraredcolor", 400.0}, {"instaxmini", 800.0}, {"instaxwide", 800.0},
         {"lomochromemetropolis", 200.0}, {"lomochromepurple", 400.0}, {"lomochrometurquoise", 200.0},
     };
     for (const auto& k : known) if (stock_id == k.first) return k.second;

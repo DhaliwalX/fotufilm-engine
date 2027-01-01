@@ -57,6 +57,20 @@ extension LensFilter {
     public static let wratten29 = cutOn(id: "w29", name: "#29 Deep Red", halfHeightNM: 623)
     public static let wratten70 = cutOn(id: "w70", name: "#70 Dark Red", halfHeightNM: 662)
 
+    /// The infrared filter: black to the eye, clear from about 720 nm. R72 is Hoya's name for what Kodak sells as
+    /// No. 89B, whose transmittance from 700 nm is the table in Kodak publication F-13. Below that the curve is
+    /// carried on at the slope the table starts with.
+    public static let infrared72: LensFilter = {
+        let density: [(nm: Float, density: Float)] = [
+            (670, 4.0), (680, 2.9), (690, 1.75), (700, 0.951), (710, 0.489), (720, 0.240), (730, 0.161),
+            (740, 0.110), (750, 0.080), (760, 0.071), (770, 0.065), (780, 0.060),
+        ]
+        return LensFilter(id: "r72", name: "R72 Infrared",
+                          internalTransmittance: SpectralCurve.resampled(density.map {
+                              SpectralControlPoint(nm: $0.nm, value: $0.density)
+                          }).map { pow(10, -$0) })
+    }()
+
     /// The band filters: the tricolour separation pair and the greens. Their peak transmittance
     /// is stated because a dye narrow enough to pass a third of the spectrum absorbs inside its
     /// own passband as well — these are dark filters, and their cost is most of what makes them
@@ -142,7 +156,7 @@ extension LensFilter {
         wratten81, wratten81A, wratten81B, wratten81C, wratten81EF,
         wratten82, wratten82A, wratten82B, wratten82C,
         wratten8, wratten11, wratten12, wratten15, wratten16, wratten21,
-        wratten23A, wratten25, wratten29, wratten70,
+        wratten23A, wratten25, wratten29, wratten70, infrared72,
         wratten47, wratten47B, wratten58, wratten61,
         wratten2B, wratten2E,
         nd03, nd06, nd09, nd12, nd18, nd30,

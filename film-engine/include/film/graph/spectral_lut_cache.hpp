@@ -40,6 +40,28 @@ struct CameraSensorObservation {
     std::array<float, 9>            rec2020_to_cam{1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
 };
 
+// How the exposure was set behind a lens filter.
+enum class LensFilterMetering : uint8_t {
+    None           = 0, // The film gets only the light the filter lets through
+    ThroughTheLens = 1, // A meter cell behind the filter gives back the brightness it loses
+    FilmSpeed      = 2, // The film's own filter factor, on its green-sensitive record
+};
+
+// The filters in front of the lens. They absorb by wavelength, so the exposure tables take them band by band.
+struct LensFilterSpectrum {
+    bool               active   = false;
+    LensFilterMetering metering = LensFilterMetering::None;
+    core::Spectrum81   transmittance{};
+
+    bool operator==(const LensFilterSpectrum&) const = default;
+};
+
+// The exposure given for a filter, as LensFilterStack.exposureGain gives it. A filter that passes no visible light
+// leaves a meter cell nothing to read, so the film's fastest record sets the exposure, by at most eight stops: an
+// ordinary film goes dark behind it, as it does in the camera.
+double lensFilterExposureGain(const std::array<core::Spectrum81, 3>& film_sensitivities,
+                              const LensFilterSpectrum& filter) noexcept;
+
 // Fit normalized nonnegative luminance weights `luma_weights` (sum == 1) mapping white-balanced
 // camera-linear RGB -> CIE luminance Y under `capture_illum`.
 std::array<float, 3> fitCameraLumaWeights(const std::array<core::Spectrum81, 3>& camera_ssf,
@@ -81,13 +103,15 @@ public:
     compute::GpuTextureHandle getOrBuildExposureLUT(const assets::ResolvedFilmStock& stock,
                                                     bool match_working_white_balance = true,
                                                     compute::DispatchStats* out_build_stats = nullptr,
-                                                    const CameraSensorObservation* camera_obs = nullptr);
+                                                    const CameraSensorObservation* camera_obs = nullptr,
+                                                    const LensFilterSpectrum* lens_filter = nullptr);
 
     // AP0-D65 / Camera-Linear Spectral Donor Layer ExposureLUT (packs up to 3 donor sensitivities into channels 0..2)
     compute::GpuTextureHandle getOrBuildDonorExposureLUT(const assets::ResolvedFilmStock& stock,
                                                          bool match_working_white_balance = true,
                                                          compute::DispatchStats* out_build_stats = nullptr,
-                                                         const CameraSensorObservation* camera_obs = nullptr);
+                                                         const CameraSensorObservation* camera_obs = nullptr,
+                                                         const LensFilterSpectrum* lens_filter = nullptr);
 
     // AP0-D65 / Camera-Linear 81-band Spectral Halation Launch ExposureLUT for S_c^halo(lambda) = S_c(lambda) * F_c(lambda).
     // Normalized identically to the direct ExposureLUT under L_ref so neutral uniform fields evaluate to exact 1.0.
@@ -95,7 +119,8 @@ public:
                                                             const std::array<core::Spectrum81, 3>& halo_sensitivities,
                                                             bool match_working_white_balance = true,
                                                             compute::DispatchStats* out_build_stats = nullptr,
-                                                            const CameraSensorObservation* camera_obs = nullptr);
+                                                            const CameraSensorObservation* camera_obs = nullptr,
+                                                            const LensFilterSpectrum* lens_filter = nullptr);
 
     // Tier 1B camera-linear exposure table read back to the CPU, laid out as the GPU texture is:
     // [(face * albedo + slice) * N + v] * N + u with N = kCameraExposureGridN, .xyz = exposure per unit
@@ -226,7 +251,8 @@ private:
         const char* rpr1_label,
         const char* maxent_label,
         compute::DispatchStats* out_build_stats,
-        const CameraSensorObservation* camera_obs = nullptr);
+        const CameraSensorObservation* camera_obs = nullptr,
+        const core::Spectrum81* filter_light = nullptr);
     static core::Spectrum81 cameraCaptureIlluminant(const CameraSensorObservation& camera_obs,
                                                     float reference_illuminant_kelvin,
                                                     bool match_working_white_balance) noexcept;
@@ -237,7 +263,8 @@ private:
                                 const CameraSensorObservation& camera_obs,
                                 compute::GpuBufferHandle out_buf,
                                 compute::GpuTextureHandle out_tex,
-                                compute::DispatchStats* out_build_stats);
+                                compute::DispatchStats* out_build_stats,
+                                const core::Spectrum81* filter_light);
     // Runs a Tier 1B pass over its voxels in short dispatches, adding what they took to `total`.
     bool dispatchBayesRanges(compute::GpuComputePipelineHandle pso,
                              compute::GpuBufferHandle params_ubo,

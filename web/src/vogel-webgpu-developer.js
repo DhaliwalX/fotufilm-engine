@@ -11,6 +11,7 @@
 // or unsupported media throw explicit Errors rather than silently falling back to Halide WASM/CPU.
 
 import { assetUrl, decodeRGBA } from "./engine.js";
+import { LENS_FILTERS } from "./generated/controls.js";
 import { whiteBalanceGains, packedGrade } from "./color-controls.js";
 import { WebGpuPhotoPresenter } from "./vogel-webgpu-presenter.js";
 
@@ -210,7 +211,10 @@ const SLOT = {
   BASE_THICKNESS_UM_OVERRIDE: 189,
   BASE_REFRACTIVE_INDEX_OVERRIDE: 190,
   BASE_SUPPORT_MODE: 191,
-  COUNT: 192,
+  LENS_FILTER: 192,
+  LENS_FILTER_METERING: 193,
+  LENS_TRANSMITTANCE: 194,
+  COUNT: 275,
 };
 
 const MEDIUM_DIRECT = 0;
@@ -603,48 +607,11 @@ function applyColorGradeChannel(v, lift, gain, invGamma, encoded) {
   return encoded ? gradingDecode(graded) : graded;
 }
 
-function lensFilterGains(filters, metering) {
-  if (!Array.isArray(filters) || filters.length === 0) return [1, 1, 1];
-  const table = {
-    w85b: [0.88, 0.56, 0.28],
-    w85: [0.89, 0.60, 0.33],
-    w81a: [0.90, 0.80, 0.67],
-    w81b: [0.90, 0.76, 0.60],
-    w80a: [0.17, 0.32, 0.56],
-    w80b: [0.24, 0.40, 0.62],
-    w82a: [0.72, 0.82, 0.90],
-    w25: [0.86, 0.03, 0.005],
-    w21: [0.88, 0.25, 0.01],
-    w15: [0.90, 0.68, 0.03],
-    w8: [0.90, 0.84, 0.12],
-    w11: [0.35, 0.68, 0.22],
-    fld: [0.78, 0.48, 0.82],
-    nd03: [0.5, 0.5, 0.5],
-    nd06: [0.25, 0.25, 0.25],
-    nd09: [0.125, 0.125, 0.125],
-    cc20m: [0.88, 0.63, 0.88],
-    cc20g: [0.63, 0.88, 0.63],
-  };
-  const g = [1, 1, 1];
-  let applied = false;
-  for (const item of filters) {
-    const id = typeof item === "string" ? item : item?.id;
-    const f = id && table[id];
-    if (f) {
-      g[0] *= f[0];
-      g[1] *= f[1];
-      g[2] *= f[2];
-      applied = true;
-    }
-  }
-  if (!applied) return [1, 1, 1];
-  let comp = 1;
-  if (metering === "throughTheLens" || metering === 2) {
-    comp = 1 / Math.max(0.2627 * g[0] + 0.6780 * g[1] + 0.0593 * g[2], 1e-4);
-  } else if (metering === "filmSpeed" || metering === 3) {
-    comp = 1 / Math.max(g[1], 1e-4);
-  }
-  return [g[0] * comp, g[1] * comp, g[2] * comp];
+// What the absorbing filters on the lens let through together, 380 to 780 nm by 5, or null without any.
+export function lensTransmittance(filters) {
+  const bands = (filters ?? []).map((id) => LENS_FILTERS.transmittance[id]).filter(Boolean);
+  if (!bands.length) return null;
+  return bands[0].map((_, band) => bands.reduce((through, filter) => through * filter[band] / 100000, 1));
 }
 
 function resolveDigitalStyleCode(mediumId, digitalReference) {
@@ -1282,7 +1249,7 @@ export class VogelWebGpuDeveloper {
     const gateWmm = fullW / effPxPerMM;
     const gateHmm = fullH / effPxPerMM;
 
-    // Scene light + white balance + lens filter spectral gains (matches HostDeveloper+Vogel.swift)
+    // Scene light + white balance (matches HostDeveloper+Vogel.swift)
     const baseTemp = Number.isFinite(controls.temperature) ? controls.temperature : 6504;
     const wbUser = whiteBalanceGains(baseTemp, controls.tint);
     let sceneGain = [1, 1, 1];
@@ -1297,12 +1264,7 @@ export class VogelWebGpuDeveloper {
         gRef[2] / Math.max(gScene[2], 1e-6),
       ];
     }
-    const filtG = lensFilterGains(controls.filters, controls.filterMetering);
-    const wb = [
-      wbUser[0] * sceneGain[0] * filtG[0],
-      wbUser[1] * sceneGain[1] * filtG[1],
-      wbUser[2] * sceneGain[2] * filtG[2],
-    ];
+    const wb = wbUser.map((gain, channel) => gain * sceneGain[channel]);
 
     const exposureEv = controls.ev ?? controls.exposure ?? 0;
     const effGrainScale = clamp((controls.grain ?? 1.0) * expiredGrainMult, 0, 3);
@@ -1681,6 +1643,13 @@ export class VogelWebGpuDeveloper {
     slots[SLOT.BASE_THICKNESS_UM_OVERRIDE] = baseThickUM;
     slots[SLOT.BASE_REFRACTIVE_INDEX_OVERRIDE] = baseRefrIdx;
     slots[SLOT.BASE_SUPPORT_MODE] = baseSupportMode;
+    const throughLens = lensTransmittance(controls.filters);
+    if (throughLens) {
+      slots[SLOT.LENS_FILTER] = 1;
+      slots[SLOT.LENS_FILTER_METERING] =
+        LENS_FILTERS.meterings.findIndex((rule) => rule.id === (controls.filterMetering ?? "throughTheLens"));
+      slots.set(throughLens, SLOT.LENS_TRANSMITTANCE);
+    }
     if (Array.isArray(controls.meterRegion) && controls.meterRegion.length === 4 &&
         controls.meterRegion[2] > 0.01 && controls.meterRegion[3] > 0.01) {
       slots[SLOT.METER_RECT_X] = clamp(Number(controls.meterRegion[0]), 0, 1) * width;

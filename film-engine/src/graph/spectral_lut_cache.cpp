@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -230,6 +231,25 @@ uint64_t hashPod(const T& v, uint64_t h) noexcept {
     return fnv1a(&v, sizeof(T), h);
 }
 
+double filterAt(const Spectrum81* filter_light, size_t band) noexcept {
+    return filter_light ? static_cast<double>((*filter_light)[band]) : 1.0;
+}
+
+uint64_t hashFilterLight(const Spectrum81* filter_light, uint64_t h) noexcept {
+    return filter_light ? hashPod(*filter_light, h) : h;
+}
+
+// What a lens filter leaves of each band's light, times the exposure given for it. Empty without one.
+std::optional<Spectrum81> lensFilterLight(const ResolvedFilmStock& stock, const LensFilterSpectrum* filter) noexcept {
+    if (!filter || !filter->active) return std::nullopt;
+    const double gain = lensFilterExposureGain(stock.spectral_sensitivities, *filter);
+    Spectrum81 light{};
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        light[i] = static_cast<float>(gain * static_cast<double>(filter->transmittance[i]));
+    }
+    return light;
+}
+
 // Compute 3x3 Bradford chromatic adaptation matrix from srcWhite -> dstWhite
 void computeBradfordMatrix(const std::array<double, 3>& srcW,
                            const std::array<double, 3>& dstW,
@@ -244,6 +264,34 @@ void computeBradfordMatrix(const std::array<double, 3>& srcW,
 }
 
 } // namespace
+
+double lensFilterExposureGain(const std::array<Spectrum81, 3>& film_sensitivities,
+                              const LensFilterSpectrum& filter) noexcept
+{
+    if (!filter.active || filter.metering == LensFilterMetering::None) return 1.0;
+    const auto& d65  = illuminantD65Norm();
+    const auto& yBar = cieYBar();
+    double through = 0.0, open = 0.0, peak = 0.0;
+    std::array<double, 3> recordThrough{}, recordOpen{};
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        const double light = static_cast<double>(d65[i]);
+        const double t     = static_cast<double>(filter.transmittance[i]);
+        peak     = std::max(peak, t);
+        open    += light * static_cast<double>(yBar[i]);
+        through += light * static_cast<double>(yBar[i]) * t;
+        for (size_t c = 0; c < 3; ++c) {
+            const double s = light * static_cast<double>(film_sensitivities[c][i]);
+            recordOpen[c]    += s;
+            recordThrough[c] += s * t;
+        }
+    }
+    auto record = [&](size_t c) { return recordThrough[c] / std::max(recordOpen[c], 1e-12); };
+    const double luminous = through / std::max(open, 1e-12);
+    if (luminous < 1e-3 * peak) {
+        return 1.0 / std::max({record(0), record(1), record(2), 1.0 / 256.0});
+    }
+    return 1.0 / std::max(filter.metering == LensFilterMetering::FilmSpeed ? record(1) : luminous, 1e-6);
+}
 
 std::array<float, 3> fitCameraLumaWeights(const std::array<Spectrum81, 3>& camera_ssf,
                                           const Spectrum81& capture_illum) noexcept
@@ -634,8 +682,10 @@ void SpectralLUTCache::insertLru(uint64_t key, GpuTextureHandle tex) {
 GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUT(const ResolvedFilmStock& stock,
                                                          bool match_working_white_balance,
                                                          DispatchStats* out_build_stats,
-                                                         const CameraSensorObservation* camera_obs)
+                                                         const CameraSensorObservation* camera_obs,
+                                                         const LensFilterSpectrum* lens_filter)
 {
+    const auto light = lensFilterLight(stock, lens_filter);
     return getOrBuildExposureLUTForSensitivities(
         stock.spectral_sensitivities,
         stock.reference_illuminant_kelvin,
@@ -643,14 +693,17 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUT(const ResolvedFilmStock
         "ExposureLUT_RPR1_3x33x33",
         "ExposureLUT_3x97x97",
         out_build_stats,
-        camera_obs);
+        camera_obs,
+        light ? &*light : nullptr);
 }
 
 GpuTextureHandle SpectralLUTCache::getOrBuildDonorExposureLUT(const ResolvedFilmStock& stock,
                                                               bool match_working_white_balance,
                                                               DispatchStats* out_build_stats,
-                                                              const CameraSensorObservation* camera_obs)
+                                                              const CameraSensorObservation* camera_obs,
+                                                              const LensFilterSpectrum* lens_filter)
 {
+    const auto light = lensFilterLight(stock, lens_filter);
     if (stock.donor_layers.empty()) return {};
     std::array<Spectrum81, 3> donorSens{};
     for (size_t m = 0; m < 3u; ++m) {
@@ -664,7 +717,8 @@ GpuTextureHandle SpectralLUTCache::getOrBuildDonorExposureLUT(const ResolvedFilm
         "DonorExposureLUT_RPR1_3x33x33",
         "DonorExposureLUT_3x97x97",
         out_build_stats,
-        camera_obs);
+        camera_obs,
+        light ? &*light : nullptr);
 }
 
 GpuTextureHandle SpectralLUTCache::getOrBuildHalationExposureLUT(
@@ -672,8 +726,10 @@ GpuTextureHandle SpectralLUTCache::getOrBuildHalationExposureLUT(
     const std::array<Spectrum81, 3>& halo_sensitivities,
     bool match_working_white_balance,
     DispatchStats* out_build_stats,
-    const CameraSensorObservation* camera_obs)
+    const CameraSensorObservation* camera_obs,
+    const LensFilterSpectrum* lens_filter)
 {
+    const auto light = lensFilterLight(stock, lens_filter);
     return getOrBuildExposureLUTForSensitivities(
         halo_sensitivities,
         stock.reference_illuminant_kelvin,
@@ -681,7 +737,8 @@ GpuTextureHandle SpectralLUTCache::getOrBuildHalationExposureLUT(
         "HalationExposureLUT_RPR1_3x33x33",
         "HalationExposureLUT_3x97x97",
         out_build_stats,
-        camera_obs);
+        camera_obs,
+        light ? &*light : nullptr);
 }
 
 Spectrum81 SpectralLUTCache::cameraCaptureIlluminant(const CameraSensorObservation& camera_obs,
@@ -702,7 +759,8 @@ bool SpectralLUTCache::dispatchCameraExposure(const std::array<Spectrum81, 3>& s
                                               const CameraSensorObservation& camera_obs,
                                               GpuBufferHandle out_buf,
                                               GpuTextureHandle out_tex,
-                                              DispatchStats* out_build_stats)
+                                              DispatchStats* out_build_stats,
+                                              const Spectrum81* filter_light)
 {
     const Spectrum81 refIll   = illuminantAtLocusNorm(reference_illuminant_kelvin);
     const Spectrum81 sceneIll = match_working_white_balance ? refIll : illuminantD65Norm();
@@ -819,7 +877,7 @@ bool SpectralLUTCache::dispatchCameraExposure(const std::array<Spectrum81, 3>& s
         const float o2 = static_cast<float>((ec * std::max(static_cast<double>(camera_obs.camera_ssf[2][i]), 0.0)) / camWhite[2]);
         params.obs_cam[i] = {o0, o1, o2, o0 + o1 + o2};
 
-        const double sl = static_cast<double>(sceneIll[i]) / sceneY;
+        const double sl = static_cast<double>(sceneIll[i]) * filterAt(filter_light, i) / sceneY;
         const double fw0 = (sl * static_cast<double>(sensitivities[0][i])) / refDenom[0];
         const double fw1 = (sl * static_cast<double>(sensitivities[1][i])) / refDenom[1];
         const double fw2 = (sl * static_cast<double>(sensitivities[2][i])) / refDenom[2];
@@ -893,7 +951,7 @@ bool SpectralLUTCache::readCameraExposureTable(const std::array<Spectrum81, 3>& 
     auto buf = device_.createBuffer({bytes, BufferUsage::Storage | BufferUsage::CopySrc, "BayesExposureReadback"});
     if (!buf.valid()) return false;
     const bool ok = dispatchCameraExposure(sensitivities, reference_illuminant_kelvin, match_working_white_balance,
-                                           camera_obs, buf, {}, nullptr)
+                                           camera_obs, buf, {}, nullptr, nullptr)
         && device_.readbackBuffer(buf, std::span<uint8_t>(reinterpret_cast<uint8_t*>(out_table.data()), bytes));
     device_.destroyBuffer(buf);
     return ok;
@@ -906,7 +964,8 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUTForSensitivities(
     const char* rpr1_label,
     const char* maxent_label,
     DispatchStats* out_build_stats,
-    const CameraSensorObservation* camera_obs)
+    const CameraSensorObservation* camera_obs,
+    const Spectrum81* filter_light)
 {
     const bool useTier1B = (camera_obs != nullptr && camera_obs->active
                             && reflectance_prior_ != nullptr && reflectance_prior_->isRPR3()
@@ -925,6 +984,7 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUTForSensitivities(
         key = hashPod(camera_obs->camera_ssf, key);
         key = hashPod(capIll, key);
         key = hashPod(lumaW, key);
+        key = hashFilterLight(filter_light, key);
 
         if (auto cached = lookupLru(key); cached.valid()) return cached;
         constexpr uint32_t kGridN = kCameraExposureGridN;
@@ -942,7 +1002,7 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUTForSensitivities(
         auto tex = device_.createTexture(td);
         const bool ok = outBuf.valid() && tex.valid()
             && dispatchCameraExposure(sensitivities, reference_illuminant_kelvin, match_working_white_balance,
-                                      *camera_obs, outBuf, tex, out_build_stats);
+                                      *camera_obs, outBuf, tex, out_build_stats, filter_light);
         if (outBuf.valid()) device_.destroyBuffer(outBuf);
         if (!ok) {
             if (tex.valid()) device_.destroyTexture(tex);
@@ -958,6 +1018,7 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUTForSensitivities(
         key = hashPod(sensitivities, key);
         key = hashPod(match_working_white_balance, key);
         key = hashPod(reference_illuminant_kelvin, key);
+        key = hashFilterLight(filter_light, key);
 
         if (auto cached = lookupLru(key); cached.valid()) return cached;
 
@@ -970,7 +1031,8 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUTForSensitivities(
         std::vector<Float4> table(static_cast<size_t>(depth) * kGridN * kGridN);
         reflectance_prior_->evalDomainExposureTable3D(kGridN, sensitivities,
                                                       sceneIll, refIll,
-                                                      reinterpret_cast<float*>(table.data()));
+                                                      reinterpret_cast<float*>(table.data()),
+                                                      filter_light);
 
         const uint64_t lutBytes = static_cast<uint64_t>(table.size()) * sizeof(Float4);
         TextureDesc td{};
@@ -1008,6 +1070,7 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUTForSensitivities(
         key = hashPod(sensitivities, key);
         key = hashPod(match_working_white_balance, key);
         key = hashPod(reference_illuminant_kelvin, key);
+        key = hashFilterLight(filter_light, key);
 
         if (auto cached = lookupLru(key); cached.valid()) return cached;
 
@@ -1020,7 +1083,8 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUTForSensitivities(
         std::vector<Float4> table(static_cast<size_t>(3u) * kGridN * kGridN);
         reflectance_prior_->evalDomainExposureTable(kGridN, sensitivities,
                                                     sceneIll, refIll, margin,
-                                                    reinterpret_cast<float*>(table.data()));
+                                                    reinterpret_cast<float*>(table.data()),
+                                                    filter_light);
 
         const uint64_t lutBytes = static_cast<uint64_t>(table.size()) * sizeof(Float4);
         TextureDesc td{};
@@ -1056,6 +1120,7 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUTForSensitivities(
     key = hashPod(sensitivities, key);
     key = hashPod(match_working_white_balance, key);
     if (!match_working_white_balance) key = hashPod(reference_illuminant_kelvin, key);
+    key = hashFilterLight(filter_light, key);
 
     if (auto cached = lookupLru(key); cached.valid()) return cached;
     if (!pso_exposure_.valid() && !initPipelines(false)) return {};
@@ -1090,10 +1155,11 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUTForSensitivities(
                 d65[i]
             };
         }
+        const float through = static_cast<float>(filterAt(filter_light, i));
         params.film_sens[i] = {
-            sensitivities[0][i],
-            sensitivities[1][i],
-            sensitivities[2][i],
+            sensitivities[0][i] * through,
+            sensitivities[1][i] * through,
+            sensitivities[2][i] * through,
             0.0f
         };
         for (int c = 0; c < 3; ++c) {

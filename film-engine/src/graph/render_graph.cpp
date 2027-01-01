@@ -117,6 +117,10 @@ uint64_t hashSimulateKey(uint64_t scene_tex_id, uint64_t scene_hash, uint64_t st
             h = hashPod(sim.camera_sensor.rec2020_to_cam, h);
         }
     }
+    if (sim.lens_filter.active) {
+        h = hashPod(sim.lens_filter.metering, h);
+        h = hashPod(sim.lens_filter.transmittance, h);
+    }
     return h;
 }
 
@@ -709,7 +713,8 @@ bool prepareGlobalScatterPlan(IGpuDevice& device,
     if (plan.scatter.halo.use_spectral_halo_lut && (plan.scatter.active_halo_near || plan.scatter.active_halo_base)) {
         GpuTextureHandle hLut = lut_cache.getOrBuildHalationExposureLUT(
             stock, plan.scatter.halo.halo_spectral_sensitivities, sim.match_working_white_balance, nullptr,
-            sim.camera_sensor.active ? &sim.camera_sensor : nullptr);
+            sim.camera_sensor.active ? &sim.camera_sensor : nullptr,
+            &sim.lens_filter);
         if (hLut.valid()) {
             plan.halo_exp_lut  = hLut;
             plan.halo_exp_pin  = SpectralLUTCache::ScopedPin(lut_cache, hLut);
@@ -1139,7 +1144,8 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
     if (hasDonors) {
         donorExpLut = lut_cache_.getOrBuildDonorExposureLUT(
             stock, sim.match_working_white_balance, nullptr,
-            sim.camera_sensor.active ? &sim.camera_sensor : nullptr);
+            sim.camera_sensor.active ? &sim.camera_sensor : nullptr,
+            &sim.lens_filter);
         if (!donorExpLut.valid()) {
             device_.destroyBuffer(bufHd);
             return false;
@@ -2151,7 +2157,8 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
     if (!stockOpt || !stockOpt->material) return res;
 
     auto expLut = lut_cache_.getOrBuildExposureLUT(*stockOpt, req.simulate.match_working_white_balance,
-                                                   nullptr, req.simulate.camera_sensor.active ? &req.simulate.camera_sensor : nullptr);
+                                                   nullptr, req.simulate.camera_sensor.active ? &req.simulate.camera_sensor : nullptr,
+                                                   &req.simulate.lens_filter);
     if (!expLut.valid()) return res;
     SpectralLUTCache::ScopedPin expPin(lut_cache_, expLut);
 
@@ -2297,7 +2304,8 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
     if (hasDonors) {
         donorExpLut = lut_cache_.getOrBuildDonorExposureLUT(
             *stockOpt, req.simulate.match_working_white_balance, nullptr,
-            req.simulate.camera_sensor.active ? &req.simulate.camera_sensor : nullptr);
+            req.simulate.camera_sensor.active ? &req.simulate.camera_sensor : nullptr,
+            &req.simulate.lens_filter);
         if (!donorExpLut.valid()) {
             device_.destroyTexture(devTex);
             return res;
@@ -2646,7 +2654,8 @@ bool FilmEngineRuntime::renderTiled(const RenderRequest& base_req,
     auto stockOpt = pack_.resolveFilmStock(base_req.simulate.stock_id, base_req.simulate.push_pull_stops);
     if (!stockOpt || !stockOpt->material) return false;
     auto expLut = lut_cache_.getOrBuildExposureLUT(*stockOpt, base_req.simulate.match_working_white_balance,
-                                                   nullptr, base_req.simulate.camera_sensor.active ? &base_req.simulate.camera_sensor : nullptr);
+                                                   nullptr, base_req.simulate.camera_sensor.active ? &base_req.simulate.camera_sensor : nullptr,
+                                                   &base_req.simulate.lens_filter);
     if (!expLut.valid()) return false;
     SpectralLUTCache::ScopedPin expPin(lut_cache_, expLut);
 

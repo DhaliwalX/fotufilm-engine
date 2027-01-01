@@ -86,42 +86,16 @@ Spectrum81 wrattenFilterTransmittance(WrattenFilterPreset preset) noexcept {
     return out;
 }
 
-std::array<float, 3> computeRec2020FilterGains(const Spectrum81& filter_transmittance,
-                                               bool compensate_luminance,
-                                               float* out_filter_factor_stops) noexcept
-{
-    const std::array<Spectrum81, 3> primaryBands = {
-        gaussianSpectrum(630.0f, 20.0f, 1.0f),
-        gaussianSpectrum(532.0f, 20.0f, 1.0f),
-        gaussianSpectrum(467.0f, 20.0f, 1.0f),
-    };
-    const auto& d65 = illuminantD65Norm();
-
-    std::array<double, 3> gains{1.0, 1.0, 1.0};
-    for (int c = 0; c < 3; ++c) {
-        double num = 0.0, den = 0.0;
-        for (size_t i = 0; i < kSpectralBands; ++i) {
-            double wt = static_cast<double>(d65[i]) * static_cast<double>(primaryBands[c][i]);
-            float raw = filter_transmittance[i];
-            double tf = std::isfinite(raw) ? std::clamp(static_cast<double>(raw), 0.0, 1.0) : 0.0;
-            num += wt * tf;
-            den += wt;
-        }
-        gains[c] = (den > 1e-12) ? (num / den) : 1.0;
-    }
-
-    // Effective Rec.2020 luminance transmittance matches exact applied neutral luminance attenuation
-    double yRec = std::max(0.2627002120 * gains[0] + 0.6779980715 * gains[1] + 0.0593017165 * gains[2], 1e-4);
-    if (out_filter_factor_stops) {
-        *out_filter_factor_stops = static_cast<float>(-std::log2(yRec));
-    }
-
-    if (compensate_luminance) {
-        double inv = 1.0 / yRec;
-        for (double& g : gains) g *= inv;
-    }
-
-    return {static_cast<float>(gains[0]), static_cast<float>(gains[1]), static_cast<float>(gains[2])};
+LensFilterSpectrum lensFilterSpectrum(const FilmLensConfig& cfg) noexcept {
+    LensFilterSpectrum out{};
+    if (cfg.filter_preset == WrattenFilterPreset::None) return out;
+    out.active   = true;
+    out.metering = cfg.filter_metering;
+    out.transmittance = (cfg.filter_preset == WrattenFilterPreset::CustomSpectrum)
+        ? cfg.custom_filter_trans
+        : wrattenFilterTransmittance(cfg.filter_preset);
+    for (float& t : out.transmittance) t = std::isfinite(t) ? std::clamp(t, 0.0f, 1.0f) : 0.0f;
+    return out;
 }
 
 void applyLensOpticsPreset(FilmLensConfig& cfg, LensOpticsPreset preset) noexcept {
@@ -205,11 +179,6 @@ std::unique_ptr<FilmLensPipeline::Pass> FilmLensPipeline::prepare(GpuTextureHand
         const BlurParamsGPU bv{w, h, 0, 1, {sigma, sigma, sigma, 0.0f}, radius, 0, 0, 0};
         return Blur{ubo(bh, "LensBlurH"), ubo(bv, "LensBlurV"), in, tmp, out, w, h, true};
     };
-
-    Spectrum81 spec = (cfg.filter_preset == WrattenFilterPreset::CustomSpectrum)
-        ? cfg.custom_filter_trans
-        : wrattenFilterTransmittance(cfg.filter_preset);
-    auto gains = computeRec2020FilterGains(spec, cfg.compensate_filter_factor, nullptr);
 
     // Physical film-plane mm -> active texture pixels (automatically resolution-invariant across preview & export!)
     const float gateW = (std::isfinite(cfg.gate_width_mm) && cfg.gate_width_mm > 0.5f) ? cfg.gate_width_mm : 36.0f;
@@ -299,10 +268,6 @@ std::unique_ptr<FilmLensPipeline::Pass> FilmLensPipeline::prepare(GpuTextureHand
     lp.glare_strength      = doGlare ? safeGlareStr : 0.0f;
     lp.glare_width         = glareW;
     lp.glare_height        = glareH;
-    lp.filter_row0[0]      = gains[0];
-    lp.filter_row1[1]      = gains[1];
-    lp.filter_row2[2]      = gains[2];
-    // Pass raw scene mean with w = 1.0 so shader multiplies by filter_row0..2 (zero unfiltered channel bleed!)
     lp.mean_scene_rgb[0]   = std::isfinite(cfg.mean_scene_rgb[0]) ? std::max(cfg.mean_scene_rgb[0], 0.0f) : 0.18f;
     lp.mean_scene_rgb[1]   = std::isfinite(cfg.mean_scene_rgb[1]) ? std::max(cfg.mean_scene_rgb[1], 0.0f) : 0.18f;
     lp.mean_scene_rgb[2]   = std::isfinite(cfg.mean_scene_rgb[2]) ? std::max(cfg.mean_scene_rgb[2], 0.0f) : 0.18f;

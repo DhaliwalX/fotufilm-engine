@@ -71,11 +71,14 @@ public:
 
     // Evaluate per-unit-AP0-peak film layer exposure for a single AP0-D65 cube-face node
     // (legacy 2D RPR1 path; for RPR3 evaluates at 18% mid-grey luminance).
+    // `lens_filter`, here and below, is multiplied into the light that reaches the film. The scene's luminance and
+    // the film's reference exposure stay as they are without it, so a filter costs the film the light it absorbs.
     std::array<float, 3> evalDomainExposure(const std::array<float, 3>& ap0_unit,
                                             const std::array<Spectrum81, 3>& film_sens,
                                             const Spectrum81& scene_illum,
                                             const Spectrum81& ref_illum,
-                                            float projection_margin = 1.5f / 32.0f) const noexcept;
+                                            float projection_margin = 1.5f / 32.0f,
+                                            const Spectrum81* lens_filter = nullptr) const noexcept;
 
     // Legacy 2D batch evaluator: fills 3 x grid_n x grid_n RGBA32Float (RPR1).
     void evalDomainExposureTable(uint32_t grid_n,
@@ -83,7 +86,8 @@ public:
                                  const Spectrum81& scene_illum,
                                  const Spectrum81& ref_illum,
                                  float projection_margin,
-                                 float* out_rgba4) const noexcept;
+                                 float* out_rgba4,
+                                 const Spectrum81* lens_filter = nullptr) const noexcept;
 
     // RPR3 3D relative-ceiling batch evaluator: fills 3 x albedo_dim x out_grid_n x out_grid_n RGBA32Float
     // packed as z = face * albedo_dim + slice (slices 0..albedo_dim-2 = pure passive exposure,
@@ -94,7 +98,8 @@ public:
                                    const std::array<Spectrum81, 3>& film_sens,
                                    const Spectrum81& scene_illum,
                                    const Spectrum81& ref_illum,
-                                   float* out_rgba4) const noexcept;
+                                   float* out_rgba4,
+                                   const Spectrum81* lens_filter = nullptr) const noexcept;
 
     // Sample a baked 3D RPR3 exposure table (CPU parity helper matching UpstreamExpose.slang).
     static std::array<float, 3> sampleExposureTable3D(const float* table_rgba4,

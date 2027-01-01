@@ -1,10 +1,12 @@
 #pragma once
 // FilmLens: Optional pre-gate optical lens pipeline operating on linear Rec.2020 scene radiance BEFORE FilmSimulator.
-// Covers 81-band Wratten spectral filters, optical diffusion / Pro-Mist bloom, natural cos^4 vignetting, and veiling glare.
+// Covers optical diffusion / Pro-Mist bloom, natural cos^4 vignetting, and veiling glare. Filters are described here
+// too, but they act on spectra, so the film's exposure tables apply them (lensFilterSpectrum), not this pass.
 
 #include "film/assets/spectral.hpp"
 #include "film/compute/backend.hpp"
 #include "film/compute/transient_pool.hpp"
+#include "film/graph/spectral_lut_cache.hpp"
 
 #include <array>
 #include <cstdint>
@@ -34,7 +36,7 @@ enum class LensOpticsPreset : uint8_t {
 struct FilmLensConfig {
     WrattenFilterPreset filter_preset        = WrattenFilterPreset::None;
     assets::Spectrum81  custom_filter_trans  = {};
-    bool                compensate_filter_factor = false; // If true, normalize Y luminance loss back to 1.0
+    graph::LensFilterMetering filter_metering = graph::LensFilterMetering::None;
 
     float               bloom_strength       = 0.0f;  // [0..1] Pro-Mist optical diffusion blend
     float               bloom_sigma_px       = 8.0f;  // Gaussian diffusion blur radius in pixels
@@ -49,9 +51,9 @@ struct FilmLensConfig {
     float               lens_glare_sigma_mm  = 0.22f; // [0.02..2.0] local lens highlight glare spread radius in film-plane mm
     float               gate_width_mm        = 36.0f; // Film gate width in mm used to scale mm -> pixels (<=0 => 36.0 mm)
 
+    // Whether the lens pass has anything to draw. A filter alone needs no pass.
     bool isActive() const noexcept {
-        return filter_preset != WrattenFilterPreset::None ||
-               bloom_strength > 1e-6f ||
+        return bloom_strength > 1e-6f ||
                veiling_glare > 1e-7f ||
                vignette_cos4_power > 1e-6f ||
                lens_mtf_sigma_mm > 1e-6f ||
@@ -65,10 +67,8 @@ void applyLensOpticsPreset(FilmLensConfig& cfg, LensOpticsPreset preset) noexcep
 // Returns canonical 81-band transmittance spectrum in [0, 1] for built-in Wratten optical filters.
 assets::Spectrum81 wrattenFilterTransmittance(WrattenFilterPreset preset) noexcept;
 
-// Computes linear Rec.2020 spectral transmittance gains (and physical filter factor in stops) from an 81-band filter.
-std::array<float, 3> computeRec2020FilterGains(const assets::Spectrum81& filter_transmittance,
-                                               bool compensate_luminance = false,
-                                               float* out_filter_factor_stops = nullptr) noexcept;
+// The configured filter as the exposure tables take it.
+graph::LensFilterSpectrum lensFilterSpectrum(const FilmLensConfig& cfg) noexcept;
 
 class FilmLensPipeline {
 public:

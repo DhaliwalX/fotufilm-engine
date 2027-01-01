@@ -485,7 +485,7 @@ final class PrintFrameTests: XCTestCase {
                                       ("vision2500t5218", "super35", "5218"), ("vision2500t5218", "16mm", "EH"),
                                       ("vision2expression500t", "super35", "5229"),
                                       ("vision2expression500t", "16mm", "EB"),
-                                      ("f250", "35mm", "FN52 FUJI F-250"), ("f250", "16mm", "FN52")] {
+                                      ("hie", "35mm", "KODAK HIE"), ("f250", "35mm", "FN52 FUJI F-250"), ("f250", "16mm", "FN52")] {
             XCTAssertEqual(inscription(configuration(.film, format: format, stock: stock)),
                            text.replacingOccurrences(of: " ", with: ""), stock)
         }

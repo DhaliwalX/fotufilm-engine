@@ -115,6 +115,12 @@ bool toLensFilter(const ff_wratten_filter_t& f, film::lens::WrattenFilterPreset&
     }
 }
 
+bool toFilterMetering(uint32_t metering, film::graph::LensFilterMetering& out) noexcept {
+    if (metering > FF_FILTER_METERING_FILM_SPEED) return false;
+    out = static_cast<film::graph::LensFilterMetering>(metering);
+    return true;
+}
+
 bool toSurfaceFinish(const ff_surface_finish_t& s, film::finishing::PaperSurfaceFinish& out) noexcept {
     using film::finishing::PaperSurfaceFinish;
     switch (rawEnumValue(s)) {
@@ -436,6 +442,10 @@ bool applyLens(const Desc& d, film::lens::FilmLensConfig& lens, std::string& err
             lens.custom_filter_trans[i] = std::clamp(d.lens_custom_filter_trans[i], 0.0f, 1.0f);
         }
     }
+    if (!toFilterMetering(d.lens_filter_metering, lens.filter_metering)) {
+        err = "Invalid ff_lens_filter_metering_t";
+        return false;
+    }
     lens.bloom_strength = d.lens_bloom_strength;
     lens.bloom_sigma_px = (d.lens_bloom_sigma_px > 0.0f) ? d.lens_bloom_sigma_px : 8.0f;
     lens.veiling_glare  = d.lens_veiling_glare;
@@ -564,7 +574,6 @@ bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConf
     }
 
     if (!applyLens(d, g.lens, err)) return false;
-    g.lens.compensate_filter_factor = (d.lens_compensate_filter_factor != 0);
     g.lens.vignette_cos4_power      = d.lens_vignette_cos4;
     if (d.lens_mtf_sigma_mm > 0.0f)   g.lens.lens_mtf_sigma_mm   = d.lens_mtf_sigma_mm;
     if (d.lens_glare_strength > 0.0f) g.lens.lens_glare_strength = d.lens_glare_strength;
@@ -1017,6 +1026,7 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
     if (!toTransfer(d.display_transfer, sc.display.transfer)) { err = "Invalid ff_display_transfer_t"; return false; }
 
     if (!applyLens(d, sc.lens, err)) return false;
+    sc.simulate.lens_filter = film::lens::lensFilterSpectrum(sc.lens);
 
     sc.simulate.stock_id        = d.stock_id ? d.stock_id : "vision500t";
     sc.simulate.exposure_ev     = d.exposure_ev;

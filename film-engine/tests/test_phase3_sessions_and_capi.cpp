@@ -87,22 +87,28 @@ std::vector<float> readbackRGBA32F(IGpuDevice& dev, GpuTextureHandle tex, uint32
 }
 
 void testFilmLensPreGate(RenderContext& ctx) {
-    std::cout << "--- Test 1: FilmLens Pre-Gate (Wratten 85B/80A/25A, Pro-Mist Bloom, cos^4 Vignette, Glare) ---\n";
+    std::cout << "--- Test 1: FilmLens Pre-Gate (filter factors, Pro-Mist Bloom, cos^4 Vignette, Glare) ---\n";
     auto& dev = ctx.device();
 
-    // 1A. Spectral Wratten gain invariants
-    float ff85b = 0.0f, ff80a = 0.0f, ff25 = 0.0f;
-    auto g85b = computeRec2020FilterGains(wrattenFilterTransmittance(WrattenFilterPreset::Wratten85B), false, &ff85b);
-    auto g80a = computeRec2020FilterGains(wrattenFilterTransmittance(WrattenFilterPreset::Wratten80A), false, &ff80a);
-    auto g25  = computeRec2020FilterGains(wrattenFilterTransmittance(WrattenFilterPreset::Wratten25Red), false, &ff25);
+    // 1A. What each metering gives back for a filter, in stops
+    const auto hp5 = ctx.pack().resolveFilmStock("hp5plus400");
+    EXPECT_TRUE(hp5.has_value(), "HP5 Plus is in the pack");
+    auto stops = [&](WrattenFilterPreset preset, LensFilterMetering metering) {
+        FilmLensConfig lens{};
+        lens.filter_preset   = preset;
+        lens.filter_metering = metering;
+        return std::log2(lensFilterExposureGain(hp5->spectral_sensitivities, lensFilterSpectrum(lens)));
+    };
+    const double ff85b = stops(WrattenFilterPreset::Wratten85B, LensFilterMetering::ThroughTheLens);
+    const double ff80a = stops(WrattenFilterPreset::Wratten80A, LensFilterMetering::ThroughTheLens);
+    const double ff25  = stops(WrattenFilterPreset::Wratten25Red, LensFilterMetering::FilmSpeed);
+    EXPECT_TRUE(ff85b > 0.50 && ff85b < 0.90, "Wratten 85B filter factor ~2/3 stop");
+    EXPECT_TRUE(ff80a > 1.75 && ff80a < 2.25, "Wratten 80A filter factor ~2.0 stops");
+    std::cout << "  Wratten 25 on HP5 Plus: " << ff25 << " stops\n";
+    EXPECT_TRUE(ff25 > 2.0 && ff25 < 4.5, "Wratten 25 costs a panchromatic film several stops");
+    EXPECT_TRUE(stops(WrattenFilterPreset::Wratten25Red, LensFilterMetering::None) == 0.0, "Unmetered gives nothing back");
 
-    EXPECT_TRUE(g85b[0] > g85b[1] && g85b[1] > g85b[2], "Wratten 85B warms (R > G > B)");
-    EXPECT_TRUE(ff85b > 0.50f && ff85b < 0.90f, "Wratten 85B physical filter factor ~2/3 stop");
-    EXPECT_TRUE(g80a[2] > g80a[1] && g80a[1] > g80a[0], "Wratten 80A cools (B > G > R)");
-    EXPECT_TRUE(ff80a > 1.75f && ff80a < 2.25f, "Wratten 80A physical filter factor ~2.0 stops");
-    EXPECT_TRUE(g25[0] > 0.70f && g25[1] < 0.02f && g25[2] < 0.01f, "Wratten 25A Red blocks green & blue strongly");
-
-    // 1A-ii. Bloom with threshold > 0 is strictly energy-bounded (uniform 2.0 field invariant!) + 25A veiling glare has zero G/B bleed!
+    // 1A-ii. Bloom with threshold > 0 is strictly energy-bounded (uniform 2.0 field invariant!)
     {
         auto uni2 = uploadUniformRGBA32F(dev, 32, 32, 2.0f, 2.0f, 2.0f, "LensUni2");
         auto uniOut = dev.createTexture({32, 32, 1, PixelFormat::RGBA32Float, TextureDim::Tex2D,
@@ -114,19 +120,12 @@ void testFilmLensPreGate(RenderContext& ctx) {
         EXPECT_TRUE(ctx.lensPipeline().apply(uni2, lc, uniOut), "Lens bloom threshold>0 on uniform 2.0");
         auto px = readbackRGBA32F(dev, uniOut, 32, 32);
         EXPECT_NEAR(px[(16 * 32 + 16) * 4 + 1], 2.0, 1e-4, "Bloom with threshold>0 adds ZERO net energy on uniform 2.0 field");
-
-        FilmLensConfig r25{};
-        r25.filter_preset = WrattenFilterPreset::Wratten25Red;
-        r25.veiling_glare = 0.05f;
-        EXPECT_TRUE(ctx.lensPipeline().apply(uni2, r25, uniOut), "Lens 25A + veiling glare");
-        auto px25 = readbackRGBA32F(dev, uniOut, 32, 32);
-        EXPECT_TRUE(px25[(16 * 32 + 16) * 4 + 2] < 0.005f, "Veiling glare behind Wratten 25 Red has zero blue bleed");
         EXPECT_TRUE(!ctx.lensPipeline().apply(uni2, lc, uni2), "FilmLens rejects in == out aliasing");
         dev.destroyTexture(uni2);
         dev.destroyTexture(uniOut);
     }
 
-    // 1B. GPU bloom + cos^4 vignette + veiling glare + Wratten 25A on synthetic highlight spot + dark background
+    // 1B. GPU bloom + cos^4 vignette + veiling glare on synthetic highlight spot + dark background
     constexpr uint32_t W = 64, H = 64;
     std::vector<float> scene(W * H * 4, 0.0f);
     for (uint32_t y = 0; y < H; ++y) {
@@ -146,7 +145,6 @@ void testFilmLensPreGate(RenderContext& ctx) {
                                      TextureUsage::Sampled | TextureUsage::Storage | TextureUsage::CopySrc, "LensOut"});
 
     FilmLensConfig cfg{};
-    cfg.filter_preset       = WrattenFilterPreset::Wratten85B;
     cfg.bloom_strength      = 0.25f;
     cfg.bloom_sigma_px      = 4.0f;
     cfg.bloom_threshold     = 0.0f; // Pure energy-conserving Pro-Mist optical PSF scatter
@@ -157,7 +155,7 @@ void testFilmLensPreGate(RenderContext& ctx) {
     EXPECT_TRUE(ctx.lensPipeline().apply(inTex, cfg, outTex, &gpuMs), "FilmLensPipeline::apply succeeded");
     auto res = readbackRGBA32F(dev, outTex, W, H);
 
-    // Adjacent pixel (37, 32) outside hotSpot must be lifted by bloom above plain 0.18*g85b + glare
+    // Adjacent pixel (37, 32) outside hotSpot must be lifted by bloom above plain 0.18 + glare
     auto pxAt = [&](uint32_t x, uint32_t y) {
         size_t o = (static_cast<size_t>(y) * W + x) * 4;
         return std::array<float, 3>{res[o + 0], res[o + 1], res[o + 2]};
@@ -168,11 +166,10 @@ void testFilmLensPreGate(RenderContext& ctx) {
 
     EXPECT_TRUE(nearSpot[0] > farMid[0] * 1.4f, "Pro-Mist optical bloom spills linear radiance around highlight");
     EXPECT_TRUE(corner[0] < farMid[0] * 0.75f, "Natural cos^4 optical vignette darkens corners smoothly");
-    EXPECT_TRUE(farMid[0] > farMid[2] * 1.5f, "Wratten 85B pre-gate filter warms scene radiance (R > B)");
 
     dev.destroyTexture(inTex);
     dev.destroyTexture(outTex);
-    std::cout << "  [PASS] Wratten 85B (ff=" << ff85b << " stops), 80A, 25A Red, bloom ("
+    std::cout << "  [PASS] Wratten 85B (ff=" << ff85b << " stops), 80A, bloom ("
               << nearSpot[0] << " vs " << farMid[0] << "), cos^4 corner (" << corner[0] << ") verified\n";
 }
 

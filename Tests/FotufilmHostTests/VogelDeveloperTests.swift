@@ -1377,6 +1377,49 @@ final class VogelDeveloperTests: XCTestCase {
         XCTAssertLessThan(enduraBright.maxCode, 255, "Brightened +1 EV print must remain unclipped")
     }
 
+    /// A lens filter absorbs by wavelength, and a grey card reflects every wavelength alike. So on a grey card the
+    /// filter must cost the film exactly the stops its sensitivity says, and the film's own filter factor must give
+    /// them all back. An infrared filter must leave an infrared film its picture and take an ordinary film's away.
+    func testLensFiltersActByWavelength() throws {
+        let engine = try HostEngine()
+        try engine.setRenderEngine("vogel")
+        let width = 32, height = 24
+        let card = [Float](repeating: 0.18, count: width * height * 4).enumerated().map { $0 % 4 == 3 ? 1 : $1 }
+
+        func print(_ stockID: String, exposureEV: Float = 0, filters: LensFilterStack = .none) throws -> Double {
+            var opts = FotufilmEngine.Options()
+            opts.paper = .screen
+            opts.digitalReference = .referenceExposure
+            opts.grainScale = 0
+            opts.exposureEV = exposureEV
+            opts.lensFilters = filters
+            var out = [UInt8](repeating: 0, count: width * height * 4)
+            try out.withUnsafeMutableBytes { buf in
+                try engine.develop(
+                    card, width: width, height: height, film: try XCTUnwrap(engine.stock(stockID)), options: opts,
+                    into: .init(maxEdge: 0, format: .rgba8DisplayP3, pixels: buf.baseAddress!,
+                                rowBytes: width * 4, capacity: buf.count))
+            }
+            return stride(from: 1, to: out.count, by: 4).reduce(0.0) { $0 + Double(out[$1]) } / Double(width * height)
+        }
+
+        for (stockID, filter) in [("hp5plus400", LensFilter.wratten25), ("sfx200", .wratten29), ("sfx200", .infrared72)] {
+            let stock = try XCTUnwrap(engine.stock(stockID))
+            let factor = LensFilterStack(filter).filterFactorStops(stock: stock)
+            let bare = try print(stockID)
+            let compensated = try print(stockID, filters: LensFilterStack(filter, compensation: .filmSpeed))
+            XCTAssertEqual(compensated,
+                           try print(stockID, exposureEV: factor, filters: LensFilterStack(filter, compensation: .none)),
+                           accuracy: 2, "\(filter.name) on \(stockID): the filter factor is \(factor) stops")
+            // A photographed gray reflects a little more in the red and the infrared than a flat one, so it comes
+            // back from its factor lighter, by less than two thirds of a stop.
+            XCTAssertGreaterThan(compensated, bare - 2, "\(filter.name) on \(stockID)")
+            XCTAssertLessThan(compensated, try print(stockID, exposureEV: 2.0 / 3), "\(filter.name) on \(stockID)")
+        }
+        XCTAssertLessThan(try print("hp5plus400", filters: LensFilterStack(.infrared72)),
+                          try print("hp5plus400", exposureEV: -2), "HP5 Plus sees almost nothing through an R72")
+    }
+
     /// Metered through the lens, a neutral density gives back exactly the light it takes, so the
     /// scene meter behind Auto Levels and Lab Scan must read the same frame with it or without it.
     func testMeteredNeutralDensityLeavesMeteredPrintsAlone() throws {

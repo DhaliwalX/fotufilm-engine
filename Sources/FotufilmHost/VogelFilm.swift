@@ -133,13 +133,6 @@ enum VogelFilm {
             compensation: options.lensFilters.compensation,
             lensFrontReflectance: options.lensFilters.lensFrontReflectance
         )
-        // The exposure given back for the light the filters take. The scene meter leaves it out: it reads
-        // the frame before the lens stage takes that light.
-        var compGain: Float = 1.0
-        if !options.lensFilters.isEmpty {
-            compGain = finite(options.lensFilters.exposureGain(stock: stock), fallback: 1.0)
-            wb = (wb.r * compGain, wb.g * compGain, wb.b * compGain)
-        }
 
         // Compute physical pixel pitch from the camera aperture (frameShortEdgePixels), NOT the
         // border-expanded strip, so the overall input frame's physical mm dimensions increase
@@ -405,7 +398,7 @@ enum VogelFilm {
                 let meterH = hasInnerCrop ? (height - mTop - mBottom) : height
                 var tb = ToneBaseMeasurement(
                     frameWidth: meterW, frameHeight: meterH,
-                    balance: SIMD3(wb.r, wb.g, wb.b) / compGain,
+                    balance: SIMD3(wb.r, wb.g, wb.b),
                     exposureGain: exp2(safeExposureEV),
                     metersColour: wantsAutoLevelsMeter && DigitalReferenceStyle.AutoLevelsRule.metersColour(stock))
                 if hasInnerCrop {
@@ -653,6 +646,8 @@ enum VogelFilm {
         film.lens_bloom_sigma_px = diffusionBloomSigmaPx
         if !effectiveStack.isEmpty {
             film.lens_use_custom_filter = 1
+            // Diffusion glass on its own is not metered for.
+            film.lens_filter_metering = options.lensFilters.isEmpty ? 0 : effectiveStack.compensation.vogelMetering
             let trans = effectiveStack.transmittance
             withUnsafeMutableBytes(of: &film.lens_custom_filter_trans) { raw in
                 let bands = raw.bindMemory(to: Float.self)
@@ -678,6 +673,14 @@ enum VogelFilm {
             + "\(film.vc_magenta),\(film.vc_yellow)|"
             + "\(film.print_tone_mode),\(film.delivery_intent),\(film.delivery_limit_gamut),\(film.print_hdr_headroom_stops)|"
             + "\(film.output_softness_scale > 0),\(film.pipeline_stage.rawValue)"
+            + lensFilterKey(film)
+    }
+
+    private static func lensFilterKey(_ film: ff_stream_desc_t) -> String {
+        guard film.lens_use_custom_filter != 0 else { return "" }
+        return withUnsafeBytes(of: film.lens_custom_filter_trans) {
+            "|\(film.lens_filter_metering),\(Array($0.bindMemory(to: Float.self)))"
+        }
     }
 
     static func finite(_ value: Float, fallback: Float = 0) -> Float {
@@ -866,3 +869,16 @@ enum VogelFilm {
     }
 #endif
 }
+
+#if FOTUFILM_VOGEL_ENABLED
+extension LensFilterCompensation {
+    /// The same rule as `ff_lens_filter_metering_t` names it.
+    var vogelMetering: UInt32 {
+        switch self {
+        case .none: return FF_FILTER_METERING_NONE.rawValue
+        case .throughTheLens: return FF_FILTER_METERING_THROUGH_THE_LENS.rawValue
+        case .filmSpeed: return FF_FILTER_METERING_FILM_SPEED.rawValue
+        }
+    }
+}
+#endif

@@ -47,5 +47,5 @@ test("older edits default to bare glass and invalid filter files are rejected", 
     assert.throws(() => parseLensFilters(edit));
   assert.deepEqual(parseLensFilters({ filters: ["nd09"] }).filters, ["nd09"]);
   assert.ok(LENS_FILTERS.names.nd09);
-  assert.equal(LENS_FILTERS.choices.length, 38);
+  assert.equal(LENS_FILTERS.choices.length, 39);
 });
