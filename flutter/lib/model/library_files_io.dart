@@ -89,6 +89,11 @@ bool isFolder(String path) => FileSystemEntity.isDirectorySync(path);
 
 bool isFile(String path) => FileSystemEntity.isFileSync(path);
 
+/// Whether a file or folder is at `path`, asked aside: a disk that went away can take a while to
+/// answer.
+Future<bool> isThere(String path) async =>
+    await FileSystemEntity.type(path) != FileSystemEntityType.notFound;
+
 /// What went wrong with a file, in words for the library's notice.
 String fileProblem(Object error) => error is FileSystemException ? error.message : '$error';
 

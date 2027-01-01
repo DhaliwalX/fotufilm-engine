@@ -431,7 +431,7 @@ class PickedBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = Palette.of(context);
     return LayoutBuilder(builder: (context, constraints) {
-      final narrow = constraints.maxWidth < 960;
+      final narrow = constraints.maxWidth < 840;
       final line = Container(
           width: 1,
           height: 26,

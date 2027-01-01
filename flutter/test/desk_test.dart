@@ -615,6 +615,20 @@ void main() {
       expect(find.byType(PickedBar).hitTestable(), findsOneWidget);
     });
 
+    testWidgets('the bar stays between the folders and the information', (tester) async {
+      for (final width in const [1400.0, 1380.0, 1240.0, 1100.0, 960.0]) {
+        await show(tester, size: Size(width, 700));
+        await tester.tapAt(at(tester, layout(tester).photos[0].key));
+        await tester.pumpAndSettle();
+        final bar = tester.getRect(find.descendant(
+            of: find.byType(PickedBar), matching: find.byType(FittedBox)).first);
+        expect(bar.left, greaterThanOrEqualTo(250), reason: '$width');
+        expect(bar.right, lessThanOrEqualTo(width - PhotoInfoPanel.width), reason: '$width');
+        expect(find.text('Open').hitTestable(), findsOneWidget, reason: '$width');
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+
     testWidgets('chosen prints bring up the bar, which rates them', (tester) async {
       final editor = await show(tester);
       expect(find.byType(PickedBar).hitTestable(), findsNothing);
