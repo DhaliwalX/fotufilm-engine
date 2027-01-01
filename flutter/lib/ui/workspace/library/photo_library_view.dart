@@ -151,6 +151,10 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
     if (id != null && mounted) _go((folderId: id, path: ''));
   }
 
+  List<MenuItem> _imports() => libraryImports(widget.editor, (scope) {
+        if (mounted) _go(scope);
+      });
+
   /// Lays a place's or a folder's photos on the desk.
   void _go(LibraryScope scope) {
     setState(() => _drawer = false);
@@ -457,6 +461,7 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
                 widget.editor.settings.set(_sidebarKey, _sidebar = !_sidebar);
               }
             }),
+            imports: _imports,
             filters: _filters,
             onFilters: (f) => setState(() => _filters = f),
             sort: _sort,
@@ -554,7 +559,7 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
                     child: GestureDetector(
                         behavior: HitTestBehavior.opaque, onTap: () => setState(() => _drawer = false)),
                   ),
-                _side(left: true, width: _sidebarWidth, child: sidebar ? LibraryFolders(library: library, scope: _scope, onSelect: _go) : null),
+                _side(left: true, width: _sidebarWidth, child: sidebar ? LibraryFolders(library: library, scope: _scope, onSelect: _go, imports: _imports) : null),
                 _side(
                   left: false,
                   width: PhotoInfoPanel.width,
@@ -668,12 +673,12 @@ class _Empty extends StatelessWidget {
             const SizedBox(height: 12),
             Text(
                 negatives
-                    ? 'Add a folder of scanned negatives to see them as prints.'
-                    : 'Add a folder to browse, rate and open its photos.',
+                    ? 'Import a folder of scanned negatives to see them as prints.'
+                    : 'Import a folder to browse, rate and open its photos.',
                 style: text),
             const SizedBox(height: 12),
             Row(mainAxisSize: MainAxisSize.min, children: [
-              PillButton(negatives ? 'Add Negatives Folder' : 'Add Folder', variant: ButtonVariant.accent, onPressed: onAdd),
+              PillButton(negatives ? 'Import Negatives Folder' : 'Import Photo Folder', variant: ButtonVariant.accent, onPressed: onAdd),
             ]),
           ],
         ]),
