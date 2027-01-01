@@ -257,16 +257,25 @@ public enum LayeredTransportSolver {
                 hasher.combine(visited &+ UInt64(layer) << 2 &+ (down ? 2 : 0) &+ (returned ? 1 : 0))
             }
         }
-        var radii = [Double](), masses = [Double]()
-        var captured = 0.0, unreturnedCapture = 0.0, absorbed = 0.0, escaped = 0.0, unresolved = 0.0
+        struct SolveAcc {
+            var radii = [Double]()
+            var masses = [Double]()
+            var captured = 0.0
+            var unreturnedCapture = 0.0
+            var absorbed = 0.0
+            var escaped = 0.0
+            var unresolved = 0.0
+            var diffusePlatePower = 0.0
+            var diffusePlateR2Num = 0.0
+        }
+        var acc = SolveAcc()
         let plateGapMM = max(0.0, model.rearPlateGapMM ?? 0.0)
         let plateDiffuseShare = (model.rearPlateReflectance != nil)
             ? min(max(model.rearPlateDiffuseShare ?? 0.0, 0.0), 1.0) : 0.0
         let useExtendedPlate = (model.rearPlateReflectance != nil) && (plateGapMM > 0 || plateDiffuseShare > 0)
-        var diffusePlatePower = 0.0
-        var diffusePlateR2Num = 0.0
 
-        func runQueue(_ initial: [Packet], invariant: Double, allowDiffuseLaunch: Bool) throws {
+        func runQueue(_ initial: [Packet], invariant: Double, allowDiffuseLaunch: Bool,
+                      acc: inout SolveAcc) throws {
             var queue = initial
             var nextQueue = [Packet](), lookup = [PathKey: Int]()
             while !queue.isEmpty {
@@ -284,7 +293,7 @@ public enum LayeredTransportSolver {
                 for var packet in queue {
                     let power = packet.s + packet.p
                     if power < residualTolerance * 1e-4 / Double(angularSamples) || packet.events >= 512 {
-                        unresolved += power; continue
+                        acc.unresolved += power; continue
                     }
                     guard queue.count < 200_000 else { throw TransportError.convergence("too many optical branches") }
                     let j = packet.layer, n = indices[j]
@@ -294,15 +303,15 @@ public enum LayeredTransportSolver {
                     let depth = edges[j+1] - edges[j]
                     packet.r += depth * invariant / n / cosine
                     let survival = exp(-absorption[j] * depth / cosine)
-                    absorbed += power * (1 - survival)
+                    acc.absorbed += power * (1 - survival)
                     packet.s *= survival; packet.p *= survival
                     packet.events += 1
                     let edge = packet.down ? j + 1 : j
                     if edge == sourceEdge {
                         let scored = (packet.s + packet.p) * capture
                         if packet.returned && scored > 0 {
-                            radii.append(packet.r); masses.append(scored); captured += scored
-                        } else { unreturnedCapture += scored }
+                            acc.radii.append(packet.r); acc.masses.append(scored); acc.captured += scored
+                        } else { acc.unreturnedCapture += scored }
                         packet.s *= 1 - capture; packet.p *= 1 - capture
                     }
                     let next = packet.down ? j + 1 : j - 1
@@ -336,11 +345,11 @@ public enum LayeredTransportSolver {
                             let transP = packet.p * max(0.0, 1.0 - fresnelR.p)
                             if allowDiffuseLaunch && diffPlate > 0 && invariant < nextIndex {
                                 let diffOut = (transS + transP) * diffPlate
-                                diffusePlatePower += diffOut
+                                acc.diffusePlatePower += diffOut
                                 let gapCos = sqrt(max(1e-8, 1.0 - pow(invariant / nextIndex, 2)))
                                 let gapShift = plateGapMM * (invariant / nextIndex) / gapCos
                                 let rAtPlate = packet.r + gapShift
-                                diffusePlateR2Num += diffOut * (rAtPlate * rAtPlate)
+                                acc.diffusePlateR2Num += diffOut * (rAtPlate * rAtPlate)
                             }
                             if plateGapMM > 0 && invariant < nextIndex {
                                 let gapCos = sqrt(max(1e-8, 1.0 - pow(invariant / nextIndex, 2)))
@@ -360,13 +369,13 @@ public enum LayeredTransportSolver {
                             let diffOut = (invariant < nextIndex)
                                 ? (packet.s * max(0.0, 1.0 - fresnelR.s) + packet.p * max(0.0, 1.0 - fresnelR.p)) * diffPlate
                                 : 0.0
-                            absorbed += max(0.0, transmittedS + transmittedP - diffOut)
+                            acc.absorbed += max(0.0, transmittedS + transmittedP - diffOut)
                         } else {
                             // An effective opaque backing, or the plate, reflects this fraction and
                             // absorbs the rest.
-                            absorbed += transmittedS + transmittedP
+                            acc.absorbed += transmittedS + transmittedP
                         }
-                    } else if exterior { escaped += transmittedS + transmittedP }
+                    } else if exterior { acc.escaped += transmittedS + transmittedP }
                     else if transmittedS + transmittedP > 0 {
                         enqueue(Packet(layer: next, down: packet.down, r: packet.r,
                                             s: transmittedS, p: transmittedP, returned: packet.returned,
@@ -392,15 +401,15 @@ public enum LayeredTransportSolver {
             let weight = 0.5 / Double(angularSamples)
             try runQueue([Packet(layer: sourceEdge, down: true, r: 0, s: weight, p: weight,
                                  returned: false, events: 0, visits: .zero, visited: 0)],
-                         invariant: invariant, allowDiffuseLaunch: true)
+                         invariant: invariant, allowDiffuseLaunch: true, acc: &acc)
         }
 
         // Sub-critical Lambertian diffuse pressure-plate re-emission back across the rear surface.
-        if diffusePlatePower > 0 {
+        if acc.diffusePlatePower > 0 {
             let nRear = LayeredTransport.sample(model.rearIndex, band)
             let nBot = indices[count - 1]
             let diffSamples = max(32, angularSamples / 4)
-            let rStart = sqrt(max(0.0, diffusePlateR2Num / diffusePlatePower))
+            let rStart = sqrt(max(0.0, acc.diffusePlateR2Num / acc.diffusePlatePower))
             for k in 0..<diffSamples {
                 // Lambertian hemisphere in the rear medium: uniform in sin^2(theta_air)
                 let sin2Air = (Double(k) + 0.5) / Double(diffSamples)
@@ -408,24 +417,26 @@ public enum LayeredTransportSolver {
                 let cosAir = sqrt(max(1e-8, 1.0 - sin2Air))
                 let inv = nRear * sinAir
                 if inv >= nBot * (1.0 - 1e-9) {
-                    absorbed += diffusePlatePower / Double(diffSamples)
+                    acc.absorbed += acc.diffusePlatePower / Double(diffSamples)
                     continue
                 }
                 let f = fresnel(from: nRear, to: nBot, invariant: inv)
-                let wHalf = 0.5 * diffusePlatePower / Double(diffSamples)
+                let wHalf = 0.5 * acc.diffusePlatePower / Double(diffSamples)
                 let enterS = wHalf * (1.0 - f.s), enterP = wHalf * (1.0 - f.p)
-                absorbed += (wHalf - enterS) + (wHalf - enterP)
+                acc.absorbed += (wHalf - enterS) + (wHalf - enterP)
                 let rEnter = hypot(rStart, plateGapMM * sinAir / cosAir)
                 try runQueue([Packet(layer: count - 1, down: false, r: rEnter, s: enterS, p: enterP,
                                      returned: true, events: 0, visits: .zero, visited: 0)],
-                             invariant: inv, allowDiffuseLaunch: false)
+                             invariant: inv, allowDiffuseLaunch: false, acc: &acc)
             }
         }
-        guard unresolved <= residualTolerance else {
-            throw TransportError.convergence("unresolved conditional launch power \(unresolved)")
+        guard acc.unresolved <= residualTolerance else {
+            throw TransportError.convergence("unresolved conditional launch power \(acc.unresolved)")
         }
-        let kernel = captured > 0 ? try TransportRadialKernel(radiusMM: radii, mass: masses) : nil
-        return TransportSolveResult(kernel: kernel, captured: captured, unreturnedCapture: unreturnedCapture, absorbed: absorbed,
-                                    escaped: escaped, unresolved: unresolved, angularSamples: angularSamples)
+        let kernel = acc.captured > 0 ? try TransportRadialKernel(radiusMM: acc.radii, mass: acc.masses) : nil
+        return TransportSolveResult(kernel: kernel, captured: acc.captured,
+                                    unreturnedCapture: acc.unreturnedCapture, absorbed: acc.absorbed,
+                                    escaped: acc.escaped, unresolved: acc.unresolved,
+                                    angularSamples: angularSamples)
     }
 }
