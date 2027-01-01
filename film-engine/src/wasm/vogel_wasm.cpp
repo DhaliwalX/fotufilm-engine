@@ -322,7 +322,11 @@ enum ParamSlot : uint32_t {
     SLOT_EMULSION_GLOW_SCALE = 186,
     SLOT_OUTPUT_SOFTNESS_SCALE = 187,
     SLOT_LENS_OPTICS_PRESET = 188,
-    SLOT_COUNT = 189,
+    SLOT_V7_COUNT = 189,
+    SLOT_BASE_THICKNESS_UM_OVERRIDE = 189,
+    SLOT_BASE_REFRACTIVE_INDEX_OVERRIDE = 190,
+    SLOT_BASE_SUPPORT_MODE = 191,
+    SLOT_COUNT = 192,
 };
 
 struct CachedInput {
@@ -1162,10 +1166,15 @@ void vogel_desc_apply_slots(void* handle, const double* s, uint32_t count) {
         d.print_hdr_specular_expand  = f(SLOT_PRINT_HDR_SPECULAR_EXPAND);
         d.print_hdr_highlight_chroma = f(SLOT_PRINT_HDR_HIGHLIGHT_CHROMA);
     }
-    if (count >= SLOT_COUNT) {
+    if (count >= SLOT_V7_COUNT) {
         d.emulsion_glow_scale   = f(SLOT_EMULSION_GLOW_SCALE);
         d.output_softness_scale = f(SLOT_OUTPUT_SOFTNESS_SCALE);
         d.lens_optics_preset    = std::min(u(SLOT_LENS_OPTICS_PRESET), 3u);
+    }
+    if (count >= SLOT_COUNT) {
+        d.base_thickness_um_override     = f(SLOT_BASE_THICKNESS_UM_OVERRIDE);
+        d.base_refractive_index_override = f(SLOT_BASE_REFRACTIVE_INDEX_OVERRIDE);
+        d.base_support_mode              = std::min(u(SLOT_BASE_SUPPORT_MODE), 2u);
     }
 }
 

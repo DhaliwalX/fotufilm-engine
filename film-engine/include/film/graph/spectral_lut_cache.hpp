@@ -89,6 +89,14 @@ public:
                                                          compute::DispatchStats* out_build_stats = nullptr,
                                                          const CameraSensorObservation* camera_obs = nullptr);
 
+    // AP0-D65 / Camera-Linear 81-band Spectral Halation Launch ExposureLUT for S_c^halo(lambda) = S_c(lambda) * F_c(lambda).
+    // Normalized identically to the direct ExposureLUT under L_ref so neutral uniform fields evaluate to exact 1.0.
+    compute::GpuTextureHandle getOrBuildHalationExposureLUT(const assets::ResolvedFilmStock& stock,
+                                                            const std::array<core::Spectrum81, 3>& halo_sensitivities,
+                                                            bool match_working_white_balance = true,
+                                                            compute::DispatchStats* out_build_stats = nullptr,
+                                                            const CameraSensorObservation* camera_obs = nullptr);
+
     // Tier 1B camera-linear exposure table read back to the CPU, laid out as the GPU texture is:
     // [(face * albedo + slice) * N + v] * N + u with N = kCameraExposureGridN, .xyz = exposure per unit
     // camera peak and, on the last (emission) slice, .w = the passive luminance ceiling.

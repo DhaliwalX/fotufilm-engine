@@ -478,6 +478,7 @@ final class VogelDeveloper: HostDeveloper {
         let antiHalationScale = min(max(Self.finite(options.antiHalationScale, fallback: 1.0), 0), 4)
         let baseThicknessScale = min(max(Self.finite(options.baseThicknessScale, fallback: 1.0), 0.25), 4)
         let pressurePlateRefl = min(max(Self.finite(options.pressurePlateReflectance), 0), 1)
+        let supportOverrides = options.format.vogelSupportOverrides(for: stock, stockID: stockID)
 
         // Extended DIR coupler & chromatic fringe controls.
         let couplerSelfScale = min(max(Self.finite(options.couplerSelfScale, fallback: 1.0), 0), 3)
@@ -844,6 +845,9 @@ final class VogelDeveloper: HostDeveloper {
             sdesc.halation_rgb_gain = halationRgbGain
             sdesc.anti_halation_scale = antiHalationScale
             sdesc.base_thickness_scale = baseThicknessScale
+            sdesc.base_thickness_um_override = supportOverrides.thicknessUM
+            sdesc.base_refractive_index_override = supportOverrides.refractiveIndex
+            sdesc.base_support_mode = supportOverrides.supportMode
             sdesc.pressure_plate_reflectance = pressurePlateRefl
             sdesc.coupler_self_scale = couplerSelfScale
             sdesc.coupler_reach_scale = couplerReachScale
@@ -1012,6 +1016,9 @@ final class VogelDeveloper: HostDeveloper {
             gdesc.halation_rgb_gain = halationRgbGain
             gdesc.anti_halation_scale = antiHalationScale
             gdesc.base_thickness_scale = baseThicknessScale
+            gdesc.base_thickness_um_override = supportOverrides.thicknessUM
+            gdesc.base_refractive_index_override = supportOverrides.refractiveIndex
+            gdesc.base_support_mode = supportOverrides.supportMode
             gdesc.pressure_plate_reflectance = pressurePlateRefl
             gdesc.coupler_self_scale = couplerSelfScale
             gdesc.coupler_reach_scale = couplerReachScale

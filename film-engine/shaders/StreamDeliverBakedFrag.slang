@@ -16,7 +16,8 @@
 struct StreamBakedParams {
     float4 inv_size;      // xy = 1 / frame size, zw = inline MTF tap offset in UV
     float4 inline_mtf;    // xyz = share of the blurred taps per layer, w > 0 = on
-    float4 halo_weights;  // xyz
+    float4 halo_weights;   // xyz
+    float4 direct_weights; // xyz
     float4 curve_map;     // x, y = table x per log2 exposure and offset, w > 0 = DIR on
     float4 table_scale;   // xyz = (n - 1) / n of the deliver table, w > 0 = the table is stored through deliverTableEncode
     float4 table_bias;    // xyz = 0.5 / n
@@ -133,7 +134,9 @@ float4 streamDeliverBakedFrag(float4 svPos : SV_Position) : SV_Target0
                        + hfloat3(gExposure.SampleLevel(gLinearSampler, uv + float2( o.x,  o.y), 0.0f).xyz) * q;
         e = lerp(e, around, hfloat3(gParams.inline_mtf.xyz));
     }
-    e = lerp(e, hfloat3(gHaloPyramid.SampleLevel(gLinearSampler, uv, 0.0f).xyz), hfloat3(gParams.halo_weights.xyz));
+    e = hfloat3(max(float3(e) * gParams.direct_weights.xyz
+                    + gHaloPyramid.SampleLevel(gLinearSampler, uv, 0.0f).xyz * gParams.halo_weights.xyz,
+                    float3(0.0f)));
     float3 x = log2(max(float3(e), float3(1e-6f))) * gParams.curve_map.x + gParams.curve_map.y;
 
 #ifdef FILM_BAKED_MONO

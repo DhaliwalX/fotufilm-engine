@@ -31,7 +31,7 @@ struct DevelopFinalizeEmulsionMonoParams {
     uint   dst_offset_y;
     uint   grain_origin_x; // Added to a pixel's place for the grain, for an input that is part of the frame
     uint   grain_origin_y;
-    uint   pad2;
+    float  direct_weight;
     float4 carrier_rect;
     float4 carrier_geom;
     EmulsionGrainParams grain;
@@ -95,7 +95,7 @@ void developFinalizeEmulsionMonoR32F(uint3 tid : SV_DispatchThreadID, uint gIdx 
     float2 fullUv = (float2(float(gx), float(gy)) + float2(0.5f))
                   / float2(float(gParams.full_width), float(gParams.full_height));
     float haloE = sampleHaloMonoEm(gHaloPyramid, fullUv, gParams.halo_width, gParams.halo_height);
-    float totalE = lerp(fineE, haloE, clamp(gParams.halo_weight, 0.0f, 0.85f));
+    float totalE = max(fineE * gParams.direct_weight + haloE * gParams.halo_weight, 0.0f);
     float dNet = evalMonoCurveEm(log(max(totalE, 1e-6f)) * kInvLn10);
 
     if (gParams.grain.flags.x != 0u && gParams.grain.d_max_and_scale.w > 0.0f) {
