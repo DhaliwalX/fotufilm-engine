@@ -912,12 +912,9 @@ struct alignas(16) LensPreGateParamsGPU {
     uint32_t glare_height = 0;
     uint32_t pad0 = 0;
     uint32_t pad1 = 0;
-    float    filter_row0[4] = {1.0f, 0.0f, 0.0f, 0.0f};
-    float    filter_row1[4] = {0.0f, 1.0f, 0.0f, 0.0f};
-    float    filter_row2[4] = {0.0f, 0.0f, 1.0f, 0.0f};
     float    mean_scene_rgb[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 };
-static_assert(sizeof(LensPreGateParamsGPU) == 112, "LensPreGateParamsGPU layout mismatch");
+static_assert(sizeof(LensPreGateParamsGPU) == 64, "LensPreGateParamsGPU layout mismatch");
 
 struct alignas(16) PrintFinishingParamsGPU {
     uint32_t width = 0;

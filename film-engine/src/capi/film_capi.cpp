@@ -115,6 +115,12 @@ bool toLensFilter(const ff_wratten_filter_t& f, film::lens::WrattenFilterPreset&
     }
 }
 
+bool toFilterMetering(uint32_t metering, film::graph::LensFilterMetering& out) noexcept {
+    if (metering > FF_FILTER_METERING_FILM_SPEED) return false;
+    out = static_cast<film::graph::LensFilterMetering>(metering);
+    return true;
+}
+
 bool toSurfaceFinish(const ff_surface_finish_t& s, film::finishing::PaperSurfaceFinish& out) noexcept {
     using film::finishing::PaperSurfaceFinish;
     switch (rawEnumValue(s)) {
@@ -553,7 +559,10 @@ bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConf
             g.lens.custom_filter_trans[i] = std::clamp(d.lens_custom_filter_trans[i], 0.0f, 1.0f);
         }
     }
-    g.lens.compensate_filter_factor = (d.lens_compensate_filter_factor != 0);
+    if (!toFilterMetering(d.lens_filter_metering, g.lens.filter_metering)) {
+        err = "Invalid ff_lens_filter_metering_t";
+        return false;
+    }
     g.lens.bloom_strength           = d.lens_bloom_strength;
     g.lens.bloom_sigma_px           = (d.lens_bloom_sigma_px > 0.0f) ? d.lens_bloom_sigma_px : 8.0f;
     g.lens.veiling_glare            = d.lens_veiling_glare;
@@ -1011,6 +1020,16 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
     if (!toGamut(d.display_gamut, sc.display.gamut)) { err = "Invalid ff_display_gamut_t"; return false; }
     if (!toTransfer(d.display_transfer, sc.display.transfer)) { err = "Invalid ff_display_transfer_t"; return false; }
 
+    if (d.lens_use_custom_filter != 0) {
+        film::lens::FilmLensConfig lens{};
+        lens.filter_preset = film::lens::WrattenFilterPreset::CustomSpectrum;
+        std::copy(std::begin(d.lens_custom_filter_trans), std::end(d.lens_custom_filter_trans), lens.custom_filter_trans.begin());
+        if (!toFilterMetering(d.lens_filter_metering, lens.filter_metering)) {
+            err = "Invalid ff_lens_filter_metering_t";
+            return false;
+        }
+        sc.simulate.lens_filter = film::lens::lensFilterSpectrum(lens);
+    }
     sc.simulate.stock_id        = d.stock_id ? d.stock_id : "vision500t";
     sc.simulate.exposure_ev     = d.exposure_ev;
     sc.simulate.push_pull_stops = d.push_pull_stops;

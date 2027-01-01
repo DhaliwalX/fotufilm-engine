@@ -242,6 +242,11 @@ int32_t fotufilm_bridge_lens_filter_count(void);
 int32_t fotufilm_bridge_lens_filter_id(int32_t index, char *out, int32_t capacity);
 int32_t fotufilm_bridge_lens_filter_name(int32_t index, char *out, int32_t capacity);
 
+/// What the filters the parameters put on the lens let through together, 380 to 780 nm by 5, into `out`. Returns 0
+/// and leaves `out` alone when none is fitted.
+#define FOTUFILM_BRIDGE_SPECTRAL_BANDS 81
+int32_t fotufilm_bridge_lens_transmittance(const float *parameters, float *out);
+
 /// How the exposure was set behind a filter, in `LensFilterCompensation.allCases` order: no
 /// compensation, through-the-lens metering, published filter factor.
 int32_t fotufilm_bridge_metering_count(void);

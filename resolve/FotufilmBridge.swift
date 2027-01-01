@@ -209,16 +209,8 @@ private func options(_ parameters: UnsafePointer<Float>?,
     if let chosen = stage(of: parameters) { result.stage = chosen }
     result.textureStages = TextureStages(
         rawValue: whole(value(Parameter.textureStages)) & TextureStages.all.rawValue)
-    let coating: FilterCoating = value(Parameter.filterCoating) == 1 ? .singleLayer
-        : (value(Parameter.filterCoating) == 2 ? .uncoated : .multiCoated)
-    var fitted: [LensFilter] = []
-    for slot in [Parameter.lensFilter1, Parameter.lensFilter2, Parameter.lensFilter3] {
-        let choice = Int(whole(value(slot))) - 1
-        guard lensFilters.indices.contains(choice) else { continue }
-        var filter = lensFilters[choice]
-        filter.coating = coating
-        fitted.append(filter)
-    }
+    let coating = filterCoating(parameters)
+    let fitted = fittedLensFilters(parameters)
     if !fitted.isEmpty {
         let choice = Int(whole(value(Parameter.lensMetering))) - 1
         result.lensFilters = LensFilterStack(
@@ -495,6 +487,37 @@ func fotufilm_bridge_lens_filter_name(_ index: Int32, _ out: UnsafeMutablePointe
                                      _ capacity: Int32) -> Int32 {
     guard lensFilters.indices.contains(Int(index)) else { return -1 }
     return copyOut(lensFilters[Int(index)].name, out, capacity)
+}
+
+/// The coating on every filter in the stack.
+private func filterCoating(_ parameters: UnsafePointer<Float>) -> FilterCoating {
+    switch parameters[Parameter.filterCoating] {
+    case 1: return .singleLayer
+    case 2: return .uncoated
+    default: return .multiCoated
+    }
+}
+
+/// The absorbing filters the three menus put on the lens, front first.
+private func fittedLensFilters(_ parameters: UnsafePointer<Float>) -> [LensFilter] {
+    let coating = filterCoating(parameters)
+    return [Parameter.lensFilter1, Parameter.lensFilter2, Parameter.lensFilter3].compactMap { slot in
+        let choice = Int(whole(parameters[slot])) - 1
+        guard lensFilters.indices.contains(choice) else { return nil }
+        var filter = lensFilters[choice]
+        filter.coating = coating
+        return filter
+    }
+}
+
+@_cdecl("fotufilm_bridge_lens_transmittance")
+func fotufilm_bridge_lens_transmittance(_ parameters: UnsafePointer<Float>?,
+                                       _ out: UnsafeMutablePointer<Float>?) -> Int32 {
+    guard let parameters, let out else { return 0 }
+    let fitted = fittedLensFilters(parameters)
+    guard !fitted.isEmpty else { return 0 }
+    for (band, value) in LensFilterStack(fitted).transmittance.enumerated() { out[band] = value }
+    return 1
 }
 
 @_cdecl("fotufilm_bridge_metering_count")

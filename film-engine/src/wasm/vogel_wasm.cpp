@@ -326,7 +326,11 @@ enum ParamSlot : uint32_t {
     SLOT_BASE_THICKNESS_UM_OVERRIDE = 189,
     SLOT_BASE_REFRACTIVE_INDEX_OVERRIDE = 190,
     SLOT_BASE_SUPPORT_MODE = 191,
-    SLOT_COUNT = 192,
+    SLOT_V8_COUNT = 192,
+    SLOT_LENS_FILTER = 192,
+    SLOT_LENS_FILTER_METERING = 193,
+    SLOT_LENS_TRANSMITTANCE = 194, // 81 bands, 380 to 780 nm
+    SLOT_COUNT = 275,
 };
 
 struct CachedInput {
@@ -1171,10 +1175,15 @@ void vogel_desc_apply_slots(void* handle, const double* s, uint32_t count) {
         d.output_softness_scale = f(SLOT_OUTPUT_SOFTNESS_SCALE);
         d.lens_optics_preset    = std::min(u(SLOT_LENS_OPTICS_PRESET), 3u);
     }
-    if (count >= SLOT_COUNT) {
+    if (count >= SLOT_V8_COUNT) {
         d.base_thickness_um_override     = f(SLOT_BASE_THICKNESS_UM_OVERRIDE);
         d.base_refractive_index_override = f(SLOT_BASE_REFRACTIVE_INDEX_OVERRIDE);
         d.base_support_mode              = std::min(u(SLOT_BASE_SUPPORT_MODE), 2u);
+    }
+    if (count >= SLOT_COUNT) {
+        d.lens_use_custom_filter = b(SLOT_LENS_FILTER);
+        d.lens_filter_metering   = std::min(u(SLOT_LENS_FILTER_METERING), 2u);
+        for (uint32_t i = 0; i < 81u; ++i) d.lens_custom_filter_trans[i] = f(SLOT_LENS_TRANSMITTANCE + i);
     }
 }
 

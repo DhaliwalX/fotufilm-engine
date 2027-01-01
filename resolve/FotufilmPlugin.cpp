@@ -2921,14 +2921,7 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         for (int b = 0; b < 7; ++b) {
             req.halationSpectrumStops[b] = parameters[FOTUFILM_BRIDGE_HALATION_400 + b];
         }
-        const int lensSlots[3] = {FOTUFILM_BRIDGE_LENS_FILTER_1, FOTUFILM_BRIDGE_LENS_FILTER_2,
-                                  FOTUFILM_BRIDGE_LENS_FILTER_3};
-        for (int i = 0; i < 3; ++i) {
-            const int idx = static_cast<int>(std::lround(parameters[lensSlots[i]]));
-            if (idx > 0 && idx < static_cast<int>(gLensFilterIDs.size())) {
-                req.lensFilterIDs[i] = gLensFilterIDs[idx];
-            }
-        }
+        req.hasLensFilter = fotufilm_bridge_lens_transmittance(parameters, req.lensTransmittance) == 1;
         req.lensMetering = static_cast<int>(std::lround(parameters[FOTUFILM_BRIDGE_LENS_METERING]));
         req.mottleOverride = static_cast<int>(std::lround(parameters[FOTUFILM_BRIDGE_MOTTLE_OVERRIDE]));
         req.mottleShare = parameters[FOTUFILM_BRIDGE_MOTTLE_SHARE];

@@ -245,7 +245,7 @@ bool isReversalStockID(const std::string &id) {
 bool isMonochromeStockID(const std::string &id) {
     static const char *kMonos[] = {
         "acros100", "delta400", "delta3200", "doublex5222", "example-monochrome-100",
-        "fp4plus125", "hp5plus400", "panfplus50", "sfx200", "tmax100", "trix400",
+        "fp4plus125", "hie", "hp5plus400", "panfplus50", "sfx200", "tmax100", "trix400",
     };
     for (const char *s : kMonos) {
         if (id == s) return true;
@@ -385,34 +385,6 @@ void computeSceneLightGains(const std::string &stockID,
     outGains[0] = static_cast<float>(std::max(srcRGB[0], 1e-6) / std::max(refRGB[0], 1e-6));
     outGains[1] = static_cast<float>(std::max(srcRGB[1], 1e-6) / std::max(refRGB[1], 1e-6));
     outGains[2] = static_cast<float>(std::max(srcRGB[2], 1e-6) / std::max(refRGB[2], 1e-6));
-}
-
-// Applies approximate Rec.2020 spectral transmittance for standard Wratten / ND / CC filter IDs.
-void applyLensFilterIDGains(const std::string &id, float gains[3]) {
-    if (id.empty() || id == "none") return;
-    float f[3] = {1.0f, 1.0f, 1.0f};
-    if (id == "w85b" || id == "85b")       { f[0] = 0.88f; f[1] = 0.56f; f[2] = 0.28f; }
-    else if (id == "w85" || id == "85")    { f[0] = 0.89f; f[1] = 0.60f; f[2] = 0.33f; }
-    else if (id == "w81a" || id == "81a")  { f[0] = 0.90f; f[1] = 0.80f; f[2] = 0.67f; }
-    else if (id == "w81b" || id == "81b")  { f[0] = 0.90f; f[1] = 0.76f; f[2] = 0.60f; }
-    else if (id == "w80a" || id == "80a")  { f[0] = 0.17f; f[1] = 0.32f; f[2] = 0.56f; }
-    else if (id == "w80b" || id == "80b")  { f[0] = 0.24f; f[1] = 0.40f; f[2] = 0.62f; }
-    else if (id == "w82a" || id == "82a")  { f[0] = 0.72f; f[1] = 0.82f; f[2] = 0.90f; }
-    else if (id == "w25" || id == "25")    { f[0] = 0.86f; f[1] = 0.03f; f[2] = 0.005f; }
-    else if (id == "w21" || id == "21")    { f[0] = 0.88f; f[1] = 0.25f; f[2] = 0.01f; }
-    else if (id == "w15" || id == "15")    { f[0] = 0.90f; f[1] = 0.68f; f[2] = 0.03f; }
-    else if (id == "w8" || id == "8")      { f[0] = 0.90f; f[1] = 0.84f; f[2] = 0.12f; }
-    else if (id == "w11" || id == "11")    { f[0] = 0.35f; f[1] = 0.68f; f[2] = 0.22f; }
-    else if (id == "fld" || id == "fl-d")  { f[0] = 0.78f; f[1] = 0.48f; f[2] = 0.82f; }
-    else if (id == "nd03")                 { f[0] = f[1] = f[2] = 0.50f; }
-    else if (id == "nd06")                 { f[0] = f[1] = f[2] = 0.25f; }
-    else if (id == "nd09")                 { f[0] = f[1] = f[2] = 0.125f; }
-    else if (id == "cc20m")                { f[0] = 0.88f; f[1] = 0.63f; f[2] = 0.88f; }
-    else if (id == "cc20g")                { f[0] = 0.63f; f[1] = 0.88f; f[2] = 0.63f; }
-    else return;
-    gains[0] *= f[0];
-    gains[1] *= f[1];
-    gains[2] *= f[2];
 }
 
 bool resolveMedium(ff_context_t ctx,
@@ -618,24 +590,10 @@ struct VogelOfxSession::Impl {
         resolveGateMM(req.formatID, req.frameCoverage, req.width, req.height, desc.gate_width_mm, desc.gate_height_mm);
         computeSceneLightGains(stockIDHold, req.sceneIlluminantKelvin, req.temperatureKelvin, req.tint, desc.wb_gains);
 
-        // Apply lens filter stack spectral gains & metering compensation into linear scene WB.
-        float filtGains[3] = {1.0f, 1.0f, 1.0f};
-        bool anyFilter = false;
-        for (int i = 0; i < 3; ++i) {
-            if (!req.lensFilterIDs[i].empty() && req.lensFilterIDs[i] != "none") {
-                applyLensFilterIDGains(req.lensFilterIDs[i], filtGains);
-                anyFilter = true;
-            }
-        }
-        if (anyFilter) {
-            float comp = 1.0f;
-            if (req.lensMetering == 2) {
-                float y = 0.2627f * filtGains[0] + 0.6780f * filtGains[1] + 0.0593f * filtGains[2];
-                comp = 1.0f / std::max(y, 1e-4f);
-            } else if (req.lensMetering == 3) {
-                comp = 1.0f / std::max(filtGains[1], 1e-4f);
-            }
-            for (int c = 0; c < 3; ++c) desc.wb_gains[c] *= filtGains[c] * comp;
+        if (req.hasLensFilter) {
+            desc.lens_use_custom_filter = 1;
+            desc.lens_filter_metering = static_cast<uint32_t>(std::clamp(req.lensMetering - 1, 0, 2));
+            std::copy(std::begin(req.lensTransmittance), std::end(req.lensTransmittance), desc.lens_custom_filter_trans);
         }
 
         // Expired film ageing + long-exposure reciprocity curve shifts & fog.
@@ -751,6 +709,10 @@ struct VogelOfxSession::Impl {
                       desc.curve_fog_d[0], desc.curve_fog_d[1], desc.curve_fog_d[2],
                       desc.print_correction);
         std::string key(keyBuf);
+        if (req.hasLensFilter) {
+            key += '|' + std::to_string(desc.lens_filter_metering);
+            key.append(reinterpret_cast<const char *>(desc.lens_custom_filter_trans), sizeof(desc.lens_custom_filter_trans));
+        }
 
         if (preparedW != req.width || preparedH != req.height ||
             preparedFmt != targetFormat || preparedKey != key) {

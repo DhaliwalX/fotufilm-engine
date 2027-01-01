@@ -383,11 +383,6 @@ final class VogelDeveloper: HostDeveloper {
         )
         // The exposure given back for the light the filters take. The scene meter leaves it out: it reads
         // the frame before the lens stage takes that light.
-        var compGain: Float = 1.0
-        if !options.lensFilters.isEmpty {
-            compGain = Self.finite(options.lensFilters.exposureGain(stock: stock), fallback: 1.0)
-            wb = (wb.r * compGain, wb.g * compGain, wb.b * compGain)
-        }
 
         let frameSeed = UInt32(truncatingIfNeeded: options.seed &+ pace.frameIndex &* 0x9E3779B97F4A7C15)
         // Compute physical pixel pitch from the camera aperture (frameShortEdgePixels), NOT the
@@ -642,7 +637,7 @@ final class VogelDeveloper: HostDeveloper {
                 let meterH = hasInnerCrop ? (height - mTop - mBottom) : height
                 var tb = ToneBaseMeasurement(
                     frameWidth: meterW, frameHeight: meterH,
-                    balance: SIMD3(wb.r, wb.g, wb.b) / compGain,
+                    balance: SIMD3(wb.r, wb.g, wb.b),
                     exposureGain: exp2(safeExposureEV),
                     metersColour: wantsAutoLevelsMeter && DigitalReferenceStyle.AutoLevelsRule.metersColour(stock))
                 if hasInnerCrop {
@@ -1079,7 +1074,8 @@ final class VogelDeveloper: HostDeveloper {
             gdesc.lens_bloom_sigma_px = diffusionBloomSigmaPx
             if !effectiveStack.isEmpty {
                 gdesc.lens_use_custom_filter = 1
-                gdesc.lens_compensate_filter_factor = 0
+                // Diffusion glass on its own is not metered for.
+                gdesc.lens_filter_metering = options.lensFilters.isEmpty ? 0 : effectiveStack.compensation.vogelMetering
                 let trans = effectiveStack.transmittance
                 withUnsafeMutablePointer(to: &gdesc.lens_custom_filter_trans) { ptr in
                     ptr.withMemoryRebound(to: Float.self, capacity: 81) { buf in
@@ -3304,4 +3300,15 @@ final class VogelDeveloper: HostDeveloper {
         return nil
     }
 }
+extension LensFilterCompensation {
+    /// The same rule as `ff_lens_filter_metering_t` names it.
+    var vogelMetering: UInt32 {
+        switch self {
+        case .none: return FF_FILTER_METERING_NONE.rawValue
+        case .throughTheLens: return FF_FILTER_METERING_THROUGH_THE_LENS.rawValue
+        case .filmSpeed: return FF_FILTER_METERING_FILM_SPEED.rawValue
+        }
+    }
+}
+
 #endif

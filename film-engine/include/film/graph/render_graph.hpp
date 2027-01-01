@@ -119,6 +119,8 @@ struct FilmSimulateParams {
     std::array<uint32_t, 2>           frame_origin_px{0u, 0u};
     // Optional RPR3 Tier 1B camera spectral observation (sensor-native direct inversion bypassing 3x3 matrix).
     CameraSensorObservation           camera_sensor{};
+    // The filters in front of the lens (lens::lensFilterSpectrum). Applied band by band in the exposure tables.
+    LensFilterSpectrum                lens_filter{};
 };
 
 enum class OutputMediumKind : uint8_t {

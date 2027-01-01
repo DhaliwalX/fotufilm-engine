@@ -320,6 +320,15 @@ const SpectralLocusPolygon& sharedLocus() noexcept {
     return poly;
 }
 
+// Share of the scene's light a lens filter lets through in one band, with any exposure gain in it.
+double filterAt(const Spectrum81* lens_filter, size_t band) noexcept {
+    return lens_filter ? static_cast<double>((*lens_filter)[band]) : 1.0;
+}
+
+double filteredLight(const Spectrum81& scene_illum, const Spectrum81* lens_filter, size_t band) noexcept {
+    return static_cast<double>(scene_illum[band]) * filterAt(lens_filter, band);
+}
+
 std::array<double, 3> rec2020ToAP0D65Double(const std::array<double, 3>& rgb) noexcept {
     return {
         0.670231843 * rgb[0] + 0.152168745 * rgb[1] + 0.177599412 * rgb[2],
@@ -710,7 +719,8 @@ void ReflectancePriorRPR1::evalDomainExposureTable3D(uint32_t out_grid_n,
                                                      const std::array<Spectrum81, 3>& film_sens,
                                                      const Spectrum81& scene_illum,
                                                      const Spectrum81& ref_illum,
-                                                     float* out_rgba4) const noexcept
+                                                     float* out_rgba4,
+                                                     const Spectrum81* lens_filter) const noexcept
 {
     if (!out_rgba4 || !isRPR3() || out_grid_n < 2u || dimension_ < 2u) return;
 
@@ -734,7 +744,7 @@ void ReflectancePriorRPR1::evalDomainExposureTable3D(uint32_t out_grid_n,
 
     std::array<std::array<double, kSpectralBands>, 3> weightedSens{};
     for (size_t i = 0; i < kSpectralBands; ++i) {
-        const double sLight = static_cast<double>(scene_illum[i]) / sceneY;
+        const double sLight = filteredLight(scene_illum, lens_filter, i) / sceneY;
         for (int c = 0; c < 3; ++c) {
             weightedSens[c][i] = (sLight * static_cast<double>(film_sens[c][i])) / refDenom[c];
         }
@@ -991,7 +1001,8 @@ std::array<float, 3> ReflectancePriorRPR1::evalDomainExposure(const std::array<f
                                                               const std::array<Spectrum81, 3>& film_sens,
                                                               const Spectrum81& scene_illum,
                                                               const Spectrum81& ref_illum,
-                                                              float projection_margin) const noexcept
+                                                              float projection_margin,
+                                                              const Spectrum81* lens_filter) const noexcept
 {
     const auto& yBar = cieYBar();
     double sceneY = 0.0, refY = 0.0;
@@ -1026,7 +1037,7 @@ std::array<float, 3> ReflectancePriorRPR1::evalDomainExposure(const std::array<f
         });
         std::array<double, 3> acc{0.0, 0.0, 0.0};
         for (size_t i = 0; i < kSpectralBands; ++i) {
-            const double w = (static_cast<double>(refl[i]) / s) * (static_cast<double>(scene_illum[i]) / sceneY);
+            const double w = (static_cast<double>(refl[i]) / s) * (filteredLight(scene_illum, lens_filter, i) / sceneY);
             acc[0] += w * static_cast<double>(film_sens[0][i]);
             acc[1] += w * static_cast<double>(film_sens[1][i]);
             acc[2] += w * static_cast<double>(film_sens[2][i]);
@@ -1045,7 +1056,7 @@ std::array<float, 3> ReflectancePriorRPR1::evalDomainExposure(const std::array<f
         const Spectrum81 refl = evalReflectance({c[0] / rad, c[1] / rad, c[2] / rad});
         std::array<double, 3> acc{0.0, 0.0, 0.0};
         for (size_t i = 0; i < kSpectralBands; ++i) {
-            const double w = static_cast<double>(refl[i]) * (static_cast<double>(scene_illum[i]) / sceneY);
+            const double w = static_cast<double>(refl[i]) * (filteredLight(scene_illum, lens_filter, i) / sceneY);
             acc[0] += w * static_cast<double>(film_sens[0][i]);
             acc[1] += w * static_cast<double>(film_sens[1][i]);
             acc[2] += w * static_cast<double>(film_sens[2][i]);
@@ -1149,8 +1160,10 @@ std::array<float, 3> ReflectancePriorRPR1::evalDomainExposure(const std::array<f
     const auto edge = extrapolated(anchoredExposure(face), anchoredExposure(mirror), scale);
 
     const double target     = static_cast<double>(lum);
-    const double lowerPower = (1.0 - hit.upper_share) * target / std::max(static_cast<double>(yBar[hit.lower_band]), 1e-12);
-    const double upperPower = hit.upper_share * target / std::max(static_cast<double>(yBar[hit.upper_band]), 1e-12);
+    const double lowerPower = (1.0 - hit.upper_share) * target / std::max(static_cast<double>(yBar[hit.lower_band]), 1e-12)
+        * filterAt(lens_filter, hit.lower_band);
+    const double upperPower = hit.upper_share * target / std::max(static_cast<double>(yBar[hit.upper_band]), 1e-12)
+        * filterAt(lens_filter, hit.upper_band);
 
     std::array<float, 3> mono{};
     for (int c = 0; c < 3; ++c) {
@@ -1170,14 +1183,15 @@ void ReflectancePriorRPR1::evalDomainExposureTable(uint32_t grid_n,
                                                    const Spectrum81& scene_illum,
                                                    const Spectrum81& ref_illum,
                                                    float projection_margin,
-                                                   float* out_rgba4) const noexcept
+                                                   float* out_rgba4,
+                                                   const Spectrum81* lens_filter) const noexcept
 {
     if (!out_rgba4 || grid_n < 2u || dimension_ < 2u) return;
 
     if (isRPR3()) {
         // Legacy 2D fallback caller on an RPR3 table: evaluate mid-grey exposure at every AP0 cube node.
         std::vector<float> tmp3d(static_cast<size_t>(3u) * albedo_dimension_ * grid_n * grid_n * 4u);
-        evalDomainExposureTable3D(grid_n, film_sens, scene_illum, ref_illum, tmp3d.data());
+        evalDomainExposureTable3D(grid_n, film_sens, scene_illum, ref_illum, tmp3d.data(), lens_filter);
         const float invN1 = 1.0f / static_cast<float>(grid_n - 1u);
         for (uint32_t face = 0; face < 3u; ++face) {
             for (uint32_t y = 0; y < grid_n; ++y) {
@@ -1229,7 +1243,7 @@ void ReflectancePriorRPR1::evalDomainExposureTable(uint32_t grid_n,
 
     std::array<std::array<float, kSpectralBands>, 3> weightedSens{};
     for (size_t i = 0; i < kSpectralBands; ++i) {
-        const double sLight = static_cast<double>(scene_illum[i]) / sceneY;
+        const double sLight = filteredLight(scene_illum, lens_filter, i) / sceneY;
         for (int c = 0; c < 3; ++c) {
             weightedSens[c][i] = static_cast<float>((sLight * static_cast<double>(film_sens[c][i])) / refDenom[c]);
         }
@@ -1384,8 +1398,10 @@ void ReflectancePriorRPR1::evalDomainExposureTable(uint32_t grid_n,
                                 const auto [mirror, scale] = continuation(start);
                                 const auto edge = extrapolated(anchoredExposure(facePt), anchoredExposure(mirror), scale);
                                 const double target     = static_cast<double>(lum);
-                                const double lowerPower = (1.0 - hit.upper_share) * target / std::max(static_cast<double>(yBar[hit.lower_band]), 1e-12);
-                                const double upperPower = hit.upper_share * target / std::max(static_cast<double>(yBar[hit.upper_band]), 1e-12);
+                                const double lowerPower = (1.0 - hit.upper_share) * target / std::max(static_cast<double>(yBar[hit.lower_band]), 1e-12)
+                                    * filterAt(lens_filter, hit.lower_band);
+                                const double upperPower = hit.upper_share * target / std::max(static_cast<double>(yBar[hit.upper_band]), 1e-12)
+                                    * filterAt(lens_filter, hit.upper_band);
                                 std::array<float, 3> mono{};
                                 for (int c = 0; c < 3; ++c) {
                                     const double e = lowerPower * static_cast<double>(film_sens[c][hit.lower_band])

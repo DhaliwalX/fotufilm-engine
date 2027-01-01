@@ -139,6 +139,11 @@ public struct LensFilterStack: Equatable, Sendable {
         layerTransmittances(stock: stock, illuminant: illuminant).y
     }
 
+    /// Whether the stack is black to the eye although it passes light elsewhere, as an infrared filter does.
+    var passesNoVisibleLight: Bool {
+        luminousTransmittance() < 1e-3 * (transmittance.max() ?? 0)
+    }
+
     /// The scalar the exposure is multiplied by, given how it was set.
     ///
     /// Compensation is a gain on the light the emulsion integrates, so it belongs in the same
@@ -146,7 +151,13 @@ public struct LensFilterStack: Equatable, Sendable {
     /// nothing.
     public func exposureGain(stock: FilmStock,
                              illuminant: [Float] = SpectralGrid.d65) -> Float {
-        guard !filters.isEmpty else { return 1 }
+        guard !filters.isEmpty, compensation != .none else { return 1 }
+        // An infrared filter leaves the meter nothing to read. The film's fastest record sets the exposure, by at
+        // most eight stops, so an ordinary film goes dark behind the filter as it does in the camera.
+        if passesNoVisibleLight {
+            let layers = layerTransmittances(stock: stock, illuminant: illuminant)
+            return 1 / max(layers.x, layers.y, layers.z, 1 / 256)
+        }
         switch compensation {
         case .none:
             return 1

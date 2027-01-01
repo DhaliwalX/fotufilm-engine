@@ -100,6 +100,13 @@ typedef enum ff_wratten_filter {
     FF_FILTER_WRATTEN_11_GRN = 5
 } ff_wratten_filter_t;
 
+/* How the exposure was set behind a lens filter */
+typedef enum ff_lens_filter_metering {
+    FF_FILTER_METERING_NONE             = 0, /* The film gets only the light the filter lets through */
+    FF_FILTER_METERING_THROUGH_THE_LENS = 1, /* A meter cell behind the filter gives back the brightness it loses */
+    FF_FILTER_METERING_FILM_SPEED       = 2  /* The film's own filter factor */
+} ff_lens_filter_metering_t;
+
 typedef enum ff_lens_optics_preset {
     FF_LENS_OPTICS_NONE         = 0, /* Pure film emulsion only (default — no taking-lens softness or glare) */
     FF_LENS_OPTICS_MODERN_35MM  = 1, /* Sharp multi-coated 35mm prime */
@@ -282,7 +289,7 @@ typedef struct ff_graph_desc {
 
     /* FilmLens (pre-gate) */
     ff_wratten_filter_t lens_filter;
-    int32_t             lens_compensate_filter_factor;
+    uint32_t            lens_filter_metering;  /* ff_lens_filter_metering_t */
     float               lens_bloom_strength;
     float               lens_bloom_sigma_px;
     float               lens_veiling_glare;
@@ -350,7 +357,7 @@ typedef struct ff_graph_desc {
     uint32_t              digital_reference_style; /* ff_digital_reference_style_t (default 0 = Legacy) */
 
     /* Extended physical & grading controls (initialized by ff_graph_desc_init_default) */
-    int32_t               lens_use_custom_filter;       /* Non-zero => use lens_custom_filter_trans[81] */
+    int32_t               lens_use_custom_filter;       /* Non-zero => use lens_custom_filter_trans[81], applied to the light band by band */
     float                 lens_custom_filter_trans[81]; /* 380..780 nm @ 5 nm transmittance in [0, 1] */
     float                 camera_preflash;              /* [0..0.25] uniform additive film preflash */
     float                 hdr_headroom;                 /* >= 1.0 declared scene headroom */
@@ -706,6 +713,11 @@ typedef struct ff_stream_desc {
     float                 base_thickness_um_override;     /* > 0 overrides support thickness in um (e.g. 100 for 120, 190 for 4x5) */
     float                 base_refractive_index_override; /* > 1 overrides support refractive index at 589 nm (e.g. 1.48 acetate, 1.64 ESTAR) */
     uint32_t              base_support_mode;              /* ff_base_support_mode_t (0 = stock native, 1 = clear + rear AH, 2 = grey bulk) */
+
+    /* ---- Lens filter (struct_size compatible) ---- */
+    int32_t               lens_use_custom_filter;         /* Non-zero => use lens_custom_filter_trans[81], applied to the light band by band */
+    uint32_t              lens_filter_metering;           /* ff_lens_filter_metering_t */
+    float                 lens_custom_filter_trans[81];   /* 380..780 nm @ 5 nm transmittance in [0, 1] */
 } ff_stream_desc_t;
 
 typedef struct ff_stream_frame_result {

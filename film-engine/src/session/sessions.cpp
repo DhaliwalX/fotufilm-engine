@@ -69,7 +69,7 @@ uint64_t hashUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
 
     if (g.producer == ProducerKind::Simulate) {
         h = hashPod(g.lens.filter_preset, h);
-        h = hashPod(g.lens.compensate_filter_factor, h);
+        h = hashPod(g.lens.filter_metering, h);
         if (g.lens.filter_preset == WrattenFilterPreset::CustomSpectrum) {
             h = hashPod(g.lens.custom_filter_trans, h);
         }
@@ -223,7 +223,7 @@ uint64_t hashMeterUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
 
     if (g.producer == ProducerKind::Simulate) {
         h = hashPod(g.lens.filter_preset, h);
-        h = hashPod(g.lens.compensate_filter_factor, h);
+        h = hashPod(g.lens.filter_metering, h);
         if (g.lens.filter_preset == WrattenFilterPreset::CustomSpectrum) {
             h = hashPod(g.lens.custom_filter_trans, h);
         }
@@ -878,6 +878,7 @@ bool StillSession::ensureCanonicalProxy(GpuTextureHandle input_tex,
         req.scene_tex          = effectiveIn;
         req.scene_content_hash = key ^ 0x99990001ull;
         req.simulate           = graph.simulate;
+        req.simulate.lens_filter = film::lens::lensFilterSpectrum(graph.lens);
         // Scale camera gate & carrier coordinates when canonical stats run on a downsampled proxy!
         if (pd.width != sd.width || pd.height != sd.height) {
             const float sx = static_cast<float>(pd.width)  / std::max(static_cast<float>(sd.width), 1.0f);
@@ -1000,6 +1001,7 @@ bool StillSession::ensureCanonicalMeterFilm(GpuTextureHandle input_tex,
         req.scene_tex          = effectiveIn;
         req.scene_content_hash = key ^ 0xBEEF0002ull;
         req.simulate           = graph.simulate;
+        req.simulate.lens_filter = film::lens::lensFilterSpectrum(graph.lens);
         // Strictly grain-off canonical proxy so grain on/off, seed, and resolution never shift ToneState!
         req.simulate.enable_grain    = false;
         req.simulate.grain_scale     = 0.0f;
@@ -1262,6 +1264,7 @@ bool StillSession::ensureDevelopedForTarget(GpuTextureHandle input_tex,
     req.scene_content_hash = key;
     req.roi                = isPreviewScale ? RoiRect{} : devRoi;
     req.simulate           = graph.simulate;
+    req.simulate.lens_filter = film::lens::lensFilterSpectrum(graph.lens);
     if (window.isPart()) req.simulate.frame_origin_px = {window.x, window.y};
     if (isPreviewScale) {
         const float sx = static_cast<float>(wd.width)  / std::max(static_cast<float>(sd.width), 1.0f);
@@ -2545,7 +2548,8 @@ bool StreamSession::prepare(uint32_t width,
     // 2. Prewarm & PIN all LUTs so sibling sessions can NEVER evict them under LRU pressure!
     lut_exposure_ = lutCache.getOrBuildExposureLUT(
         stock_, cfg.simulate.match_working_white_balance, nullptr,
-        cfg.simulate.camera_sensor.active ? &cfg.simulate.camera_sensor : nullptr);
+        cfg.simulate.camera_sensor.active ? &cfg.simulate.camera_sensor : nullptr,
+        &cfg.simulate.lens_filter);
     if (!lut_exposure_.valid()) {
         return fail("failed to build exposure LUT for '" + cfg.simulate.stock_id + "'");
     }
@@ -2560,7 +2564,8 @@ bool StreamSession::prepare(uint32_t width,
             lut_halo_exposure_ = lutCache.getOrBuildHalationExposureLUT(
                 stock_, prepScatter.halo.halo_spectral_sensitivities,
                 cfg.simulate.match_working_white_balance, nullptr,
-                cfg.simulate.camera_sensor.active ? &cfg.simulate.camera_sensor : nullptr);
+                cfg.simulate.camera_sensor.active ? &cfg.simulate.camera_sensor : nullptr,
+                &cfg.simulate.lens_filter);
             if (!lut_halo_exposure_.valid()) {
                 return fail("failed to build halation exposure LUT for '" + cfg.simulate.stock_id + "'");
             }
@@ -2572,7 +2577,8 @@ bool StreamSession::prepare(uint32_t width,
     if (!is_mono_ && !stock_.donor_layers.empty()) {
         lut_donor_exposure_ = lutCache.getOrBuildDonorExposureLUT(
             stock_, cfg.simulate.match_working_white_balance, nullptr,
-            cfg.simulate.camera_sensor.active ? &cfg.simulate.camera_sensor : nullptr);
+            cfg.simulate.camera_sensor.active ? &cfg.simulate.camera_sensor : nullptr,
+            &cfg.simulate.lens_filter);
         if (!lut_donor_exposure_.valid()) {
             return fail("failed to build donor exposure LUT for '" + cfg.simulate.stock_id + "'");
         }
@@ -2602,6 +2608,7 @@ bool StreamSession::prepare(uint32_t width,
     prepared_push_pull_          = cfg.simulate.push_pull_stops;
     prepared_match_wb_           = cfg.simulate.match_working_white_balance;
     prepared_camera_sensor_hash_ = hashCamObs(cfg.simulate.camera_sensor);
+    prepared_lens_filter_        = cfg.simulate.lens_filter;
     prepared_curve_logh_shift_ = cfg.simulate.curve_logh_shift;
     prepared_curve_fog_d_      = cfg.simulate.curve_fog_d;
     prepared_print_correction_ = cfg.simulate.print_correction;
@@ -3694,6 +3701,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         !nearEq(cfg.simulate.push_pull_stops, prepared_push_pull_) ||
         cfg.simulate.match_working_white_balance != prepared_match_wb_ ||
         hashCamObs(cfg.simulate.camera_sensor) != prepared_camera_sensor_hash_ ||
+        cfg.simulate.lens_filter != prepared_lens_filter_ ||
         !nearEq(cfg.simulate.curve_logh_shift[0], prepared_curve_logh_shift_[0]) ||
         !nearEq(cfg.simulate.curve_logh_shift[1], prepared_curve_logh_shift_[1]) ||
         !nearEq(cfg.simulate.curve_logh_shift[2], prepared_curve_logh_shift_[2]) ||
@@ -3882,7 +3890,8 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         auto newHaloLut = lutCache.getOrBuildHalationExposureLUT(
             stock_, scatter.halo.halo_spectral_sensitivities,
             cfg.simulate.match_working_white_balance, nullptr,
-            cfg.simulate.camera_sensor.active ? &cfg.simulate.camera_sensor : nullptr);
+            cfg.simulate.camera_sensor.active ? &cfg.simulate.camera_sensor : nullptr,
+            &cfg.simulate.lens_filter);
         if (newHaloLut.valid()) {
             pin_halo_exposure_ = {};
             lut_halo_exposure_ = newHaloLut;

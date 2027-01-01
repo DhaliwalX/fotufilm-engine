@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 
+#include "FotufilmBridge.h"
 #include "WorkingSpace.h"
 
 namespace fotufilm {
@@ -54,7 +55,8 @@ struct VogelOfxRequest {
     float flareScale = 0.0f;
     float halationColour = 0.0f;
     float halationSpectrumStops[7] = {0, 0, 0, 0, 0, 0, 0}; // 400..700nm @ 50nm
-    std::string lensFilterIDs[3];
+    bool hasLensFilter = false;
+    float lensTransmittance[FOTUFILM_BRIDGE_SPECTRAL_BANDS] = {}; // The filters' stack, 380 to 780 nm by 5
     int lensMetering = 2; // 1 = none, 2 = TTL, 3 = filmSpeed
     int mottleOverride = 0; // 0 = stock default, 1 = custom
     float mottleShare = 0.0f;
