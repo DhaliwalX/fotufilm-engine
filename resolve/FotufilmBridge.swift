@@ -4,6 +4,9 @@ import Metal
 #endif
 
 import FotufilmHalide
+#if FOTUFILM_VOGEL_ENABLED
+import CFilmEngineVogel
+#endif
 
 private let cameraInputDecoders = EditorControlCatalogue.pluginCameraInputs.map {
     CameraLogDecoder($0.encoding)
@@ -636,7 +639,7 @@ func fotufilm_bridge_control_capabilities(_ stockIndex: Int32, _ paperIndex: Int
         || stock.adjacencyStrength > 0 {
         flags |= 64
     }
-    if stock.reciprocityFailure != nil { flags |= 4 }
+    if EditorControlAvailability.statedReciprocity.admits(stock: stock) { flags |= 4 }
     if paper.acceptsViewingIlluminant { flags |= 8 }
     if paper.acceptsPrintCorrection && !stock.isMonochrome && !stock.isReversal { flags |= 16 }
     if Enlarger.illuminates(stock: stock, paper: paper) { flags |= 128 }
@@ -651,50 +654,61 @@ func fotufilm_bridge_control_capabilities(_ stockIndex: Int32, _ paperIndex: Int
     if EditorControlAvailability.interlayerInhibition.admits(stock: stock) { flags |= 256 }
     if PrintExposure.applies(stock: stock, paper: paper) { flags |= 16384 }
     if PrintColour.applies(stock: stock, paper: paper) { flags |= 32768 }
+    if EditorControlCatalogue.medium(paper, offers: .outputSoftness, stock: stock,
+                                     digitalReference: .referenceExposure) {
+        flags |= 65536
+    }
     return flags
 }
 
-/// Print Exposure and Print Colour carried onto what times the print of a stock on a paper, as
-/// the engine carries them (`Options.printTimed`), for a renderer that takes those controls
-/// itself rather than through `Options`: Resolve's Vogel path. `out` takes eleven floats:
-/// stops to add to the print's exposure (`print_exposure_ev`, the conversion's on Digital
-/// Reference and Lab Scan, the paper's on an enlarged paper); the conversion's cyan, magenta and
-/// yellow; the three printer lights; then 1 when a simulated printer filters an enlarged paper,
-/// its magenta and yellow and its lamp in kelvin. Returns 1 when the print is retimed, 0 when
-/// both controls rest or the medium takes neither, and `out` then holds the untimed controls.
-@_cdecl("fotufilm_bridge_print_timing")
-func fotufilm_bridge_print_timing(_ stockIndex: Int32, _ paperIndex: Int32,
-                                  _ parameters: UnsafePointer<Float>?,
-                                  _ out: UnsafeMutablePointer<Float>?) -> Int32 {
-    guard let parameters, let out, let stock = stock(at: stockIndex) else { return 0 }
+#if FOTUFILM_VOGEL_ENABLED
+/// The Vogel engine's description of one frame, read from the panel exactly as the app reads an edit, so the
+/// two cannot drift apart. `description` is the caller's `ff_stream_desc_t`, filled but for its two names;
+/// `printID` takes the pack's name for the print stock or paper, empty where the medium has none.
+/// `prepareKey` changes when the stream must be prepared again.
+///
+/// Returns 1 when the frame is described, 0 when the stock is unknown, and 2 when the print is timed on the
+/// scene and `scene` is null: the description is then good to prepare a stream with, and the caller meters
+/// the frame (linear Rec.2020 RGBA, whole or reduced) and asks again.
+@_cdecl("fotufilm_bridge_vogel_frame")
+func fotufilm_bridge_vogel_frame(_ stockIndex: Int32, _ format: Int32, _ paperIndex: Int32,
+                                 _ parameters: UnsafePointer<Float>?, _ width: Int32, _ height: Int32,
+                                 _ seed: UInt32, _ frame: UInt64,
+                                 _ scene: UnsafePointer<Float>?, _ sceneWidth: Int32, _ sceneHeight: Int32,
+                                 _ description: UnsafeMutableRawPointer?,
+                                 _ printID: UnsafeMutablePointer<CChar>?, _ capacity: Int32,
+                                 _ prepareKey: UnsafeMutablePointer<UInt64>?) -> Int32 {
+    guard let parameters, let description, width > 0, height > 0,
+          let stock = stock(at: stockIndex) else { return 0 }
+    var options = options(parameters, format: format, stockIndex: stockIndex, paper: paperIndex, seed: seed)
     let paper = resolvedPaper(stock: stock, index: paperIndex)
-    var untimed = FotufilmEngine.Options()
-    untimed.paper = paper
-    BridgeOptions.apply(parameters, to: &untimed)
-    let timed = untimed.printTimed(for: stock)
-    untimed.printExposureEV = 0
-    untimed.printColourCC = .zero
-    let enlarged = Enlarger.illuminates(stock: stock, paper: paper)
-    func exposure(_ options: FotufilmEngine.Options) -> Float {
-        let screen = options.screenExposureEV.isFinite ? options.screenExposureEV : 0
-        guard enlarged else { return screen }
-        return screen + (options.printer?.normalized.exposureEV
-            ?? options.resolvedPaperExposureEV(stock: stock, paper: paper))
+    options.paper = paper
+    VogelFilm.applyPrintToneDefaults(&options, film: stock)
+
+    let moving = parameters[Parameter.grainFrozen] == 1 ? 0 : frame
+    var needsScene = false
+    var film = VogelFilm.describe(
+        stock: stock, paper: paper, options: options, width: Int(width), height: Int(height),
+        seed: UInt32(truncatingIfNeeded: options.seed &+ moving &* 0x9E37_79B9_7F4A_7C15), encode: false) {
+        guard let scene, sceneWidth > 0, sceneHeight > 0 else {
+            needsScene = true
+            return ([0.18, 0.18, 0.18, 1], 1, 1)
+        }
+        let samples = Int(sceneWidth) * Int(sceneHeight) * 4
+        return (Array(UnsafeBufferPointer(start: scene, count: samples)), Int(sceneWidth), Int(sceneHeight))
     }
-    let printer = enlarged ? timed.printer?.normalized : nil
-    let values: [Float] = [
-        exposure(timed) - exposure(untimed),
-        timed.screenCMY.x, timed.screenCMY.y, timed.screenCMY.z,
-        timed.printerLights.red, timed.printerLights.green, timed.printerLights.blue,
-        printer == nil ? 0 : 1,
-        printer?.magenta ?? 0, printer?.yellow ?? 0, printer?.lampKelvin ?? 0,
-    ]
-    for (index, value) in values.enumerated() { out[index] = value.isFinite ? value : 0 }
-    let retimed = values[0] != 0 || printer != nil
-        || timed.screenCMY != untimed.screenCMY
-        || timed.printerLights.normalized != untimed.printerLights.normalized
-    return retimed ? 1 : 0
+    // A grade is finished frame by frame, so every frame is developed as the app develops a still.
+    film.still_quality = 1
+
+    let print = VogelFilm.medium(paper: paper, stock: stock).id
+    guard copyOut(print ?? "", printID, capacity) >= 0 else { return 0 }
+    let stockID = stockIDs[Int(stockIndex)]
+    prepareKey?.pointee = VogelFilm.prepareKey(film, stockID: stockID, printID: print).utf8
+        .reduce(0xcbf2_9ce4_8422_2325) { ($0 ^ UInt64($1)) &* 0x100_0000_01b3 }
+    description.assumingMemoryBound(to: ff_stream_desc_t.self).pointee = film
+    return needsScene ? 2 : 1
 }
+#endif
 
 private func resolvedPaper(stock: FilmStock, index: Int32) -> PrintPaper {
     let requested = papers.indices.contains(Int(index)) ? papers[Int(index)] : nil

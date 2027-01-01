@@ -101,15 +101,19 @@ enum {
     FOTUFILM_CONTROL_PRINT_DETAIL = 8192,
     FOTUFILM_CONTROL_PRINT_EXPOSURE = 16384,
     FOTUFILM_CONTROL_PRINT_COLOUR = 32768,
+    FOTUFILM_CONTROL_OUTPUT_SOFTNESS = 65536,
 };
 int32_t fotufilm_bridge_control_capabilities(int32_t stock, int32_t paper);
-/* Print Exposure and Print Colour carried onto what times the print (Options.printTimed), for a
-   renderer that takes the medium's controls itself. `out` takes eleven floats: stops to add to
-   the print's exposure; the conversion's cyan, magenta and yellow; the three printer lights;
-   then 1 when a simulated printer filters an enlarged paper, its magenta, yellow and lamp kelvin.
-   Returns 1 when the print is retimed. */
-#define FOTUFILM_BRIDGE_PRINT_TIMING_COUNT 11
-int32_t fotufilm_bridge_print_timing(int32_t stock, int32_t paper, const float *parameters, float *out);
+/* One frame as the Vogel engine takes it, read from the panel as the app reads an edit. `description` is an
+   ff_stream_desc_t, filled but for its stock and print names; `print_id` takes the pack's name for the print
+   stock or paper, empty where the medium has none; `prepare_key` changes when the stream must be prepared
+   again. Returns 1 when described, 0 on failure, and 2 when the print is timed on the scene and `scene`
+   (linear Rec.2020 RGBA float, whole or reduced) was NULL: meter the frame and ask again. */
+int32_t fotufilm_bridge_vogel_frame(int32_t stock, int32_t format, int32_t paper, const float *parameters,
+                                    int32_t width, int32_t height, uint32_t seed, uint64_t frame,
+                                    const float *scene, int32_t scene_width, int32_t scene_height,
+                                    void *description, char *print_id, int32_t capacity,
+                                    uint64_t *prepare_key);
 
 enum {
     FOTUFILM_HOST_RESOLVE = 0,

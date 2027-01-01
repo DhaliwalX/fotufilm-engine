@@ -274,6 +274,7 @@ private:
 // ============================================================================
 struct StreamConfig {
     graph::FilmSimulateParams         simulate{};
+    lens::FilmLensConfig              lens{};      // Optional pre-gate lens, in front of the film as in a still
     SessionMediumKind                 medium = SessionMediumKind::DirectView;
     graph::DirectViewControls         direct_view{};
     graph::DigitalOutputControls      digital_output{};
@@ -300,6 +301,7 @@ struct StreamConfig {
     // second at 60 fps. A 120 fps camera should ask for 4.
     uint32_t meter_interval_frames    = 0u;
     bool     realtime                 = false;   // read at prepare: table-driven shaders for a live camera
+    bool     still_quality            = false;   // read at prepare: the still's develop and grain at any frame size
     uint32_t ofx_io_flags             = 0u;    // OFX Metal buffer flags: bit 0 = premultiplied alpha, bit 1 = fit gamut
 };
 
@@ -372,8 +374,25 @@ public:
                                          bool wait_for_completion,
                                          const StreamConfig& cfg);
 
+    // A host's Metal buffer as linear scene light, halved until its long edge is at most `max_edge`, for a
+    // host that meters the frame before rendering it. Waits for the GPU. Empty on failure.
+    std::vector<float> readMetalScene(void* external_mtl_queue,
+                                      void* src_mtl_buffer,
+                                      uint32_t src_row_stride_bytes,
+                                      bool flip_y,
+                                      uint32_t input_transfer_mode,
+                                      const float* input_mat3x3,
+                                      uint32_t ofx_io_flags,
+                                      uint32_t max_edge,
+                                      uint32_t& out_width,
+                                      uint32_t& out_height);
+
     void resetTemporalState() noexcept;
-    void releaseResources();
+    void releaseResources(bool keep_textures = false);
+    // Frame textures kept across a prepare of the same size, until its first frame has taken what it needs.
+    compute::GpuTextureHandle frameTexture(const compute::TextureDesc& desc);
+    void retireTexture(compute::GpuTextureHandle texture, bool keep);
+    void dropSpareTextures();
 
     bool     isPrepared() const noexcept { return prepared_; }
     uint32_t preparedWidth() const noexcept { return width_; }
@@ -461,6 +480,7 @@ private:
     bool                       prepared_ = false;
     bool                       precise_fp32_ = false;
     bool                       use_fused_stream_ = false;
+    bool                       still_quality_ = false;  // develop and grain through the still's shaders
     bool                       prepared_medium_mtf_capable_ = false;
     float                      prepared_paper_mtf_mm_ = 0.0f;
     uint32_t                   width_ = 0;
@@ -579,6 +599,9 @@ private:
     float                      print_lh_min_ = -1.5f, print_lh_max_ = 1.5f;
 
     compute::GpuTextureHandle  tex_ofx_in_{};
+    std::vector<compute::GpuTextureHandle> spare_textures_;
+    compute::GpuTextureHandle  tex_lens_{};              // the scene behind the lens, where the frame has one
+    compute::GpuComputePipelineHandle pso_scene_downsample_{};
     compute::GpuTextureHandle  tex_ofx_out_{};
 
     // Real-time tables (Metal): every function of a pixel's own value is read from a table that is

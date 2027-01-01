@@ -4021,8 +4021,9 @@ int testPlugin() {
             }
             check(everyControlRead, "every control reaches the engine");
             {
-                std::set<std::string> levered = {"grainAnimation", "grainModel", "negativeViewing",
-                                                 "renderMode"};
+                // The last three are Vogel's alone, turned in its own checks below.
+                std::set<std::string> levered = {"grainAnimation", "grainModel", "negativeViewing", "renderMode",
+                                                 "emulsionGlow", "lensSoftness", "outputSoftness"};
                 for (const Lever &lever : levers) levered.insert(lever.name);
                 bool everySlotLevered = true;
                 const int32_t described = fotufilm_bridge_host_parameter_count(FOTUFILM_HOST_RESOLVE);
@@ -5249,18 +5250,25 @@ int runVogelOfxTests(bool benchmarkOnly) {
                     for (int c = 0; c < 3; ++c) sum += std::fabs(a[i + c] - b[i + c]);
                 return sum / (static_cast<double>(w) * h * 3.0);
             };
+            // On a small gate, where the grain is wider than a pixel of this frame.
+            const int restingGate = instance.params.params.at("format")->intValue;
+            setChoice(plugin, instanceHandle, instance.params, "format",
+                      std::max(optionIndexContaining("format", "Super 8"), 1));
+            check(renderOnce(w, h, 0.0) == kOfxStatOK, "Vogel OFX renders a Super 8 gate");
+            const std::vector<float> smallGate = output->pixels;
             setParam(instance.params, "filmGrainSize", 2.5);
-            check(renderOnce(w, h, 0.0) == kOfxStatOK && meanAbsDiff(output->pixels, cpuFrame0) > 1e-4,
+            check(renderOnce(w, h, 0.0) == kOfxStatOK && meanAbsDiff(output->pixels, smallGate) > 1e-4,
                   "Vogel OFX filmGrainSize visibly alters physical emulsion grain");
             setParam(instance.params, "filmGrainSize", 1.0);
             setParam(instance.params, "filmScanSoftness", 2.5);
-            check(renderOnce(w, h, 0.0) == kOfxStatOK && meanAbsDiff(output->pixels, cpuFrame0) > 1e-4,
+            check(renderOnce(w, h, 0.0) == kOfxStatOK && meanAbsDiff(output->pixels, smallGate) > 1e-4,
                   "Vogel OFX filmScanSoftness visibly softens physical emulsion grain");
             setParam(instance.params, "filmScanSoftness", 1.0);
             setParam(instance.params, "filmColourGrain", 0.0);
-            check(renderOnce(w, h, 0.0) == kOfxStatOK && meanAbsDiff(output->pixels, cpuFrame0) > 1e-4,
+            check(renderOnce(w, h, 0.0) == kOfxStatOK && meanAbsDiff(output->pixels, smallGate) > 1e-4,
                   "Vogel OFX filmColourGrain visibly blends chromatic vs luma grain");
             setParam(instance.params, "filmColourGrain", 1.0);
+            setChoice(plugin, instanceHandle, instance.params, "format", restingGate);
         }
 #endif
 
@@ -5359,6 +5367,106 @@ int runVogelOfxTests(bool benchmarkOnly) {
             setParam(instance.params, "grainFrozen", 0.0);
         }
 
+        // Every control the panel offers on Vogel must do something: a control left enabled is turned in each of
+        // these set-ups, and the picture must answer. The rest of the set-up gives it something to act on.
+        {
+            struct Setup { const char *stock, *paper; };
+            const Setup setups[] = {
+                {"500T", "Match"}, {"Portra 400", "Edge"}, {"Portra 400", "Digital Reference"},
+                {"Gold 200", "Lab Scan"}, {"Portra 400", "Negative"}, {"HP5", "Edge"}, {"Provia", "Match"},
+            };
+            auto set = [&](const char *name, double value) {
+                setChoice(plugin, instanceHandle, instance.params, name, static_cast<int>(value));
+                setParam(instance.params, name, value);
+                setChoice(plugin, instanceHandle, instance.params, "grainAnimation", 1);
+            };
+            auto enabled = [&](const std::string &name) {
+                int on = 1, secret = 0;
+                OfxPropertySetHandle properties = handleOf(instance.params.params.at(name)->properties);
+                propGetInt(properties, kOfxParamPropEnabled, 0, &on);
+                propGetInt(properties, kOfxParamPropSecret, 0, &secret);
+                return on != 0 && secret == 0;
+            };
+            // How the host and the node carry the frame, rather than what the film does with it.
+            const std::set<std::string> carriage = {
+                "renderEngine", "stage", "renderMode", "colorManagement", "inputColorSpace", "outputColorSpace",
+                "colorSpace", "pushCondition", "grainAnimation",
+            };
+            const int w = 1280, h = 720;
+            provisionFrame(w, h);
+            for (size_t i = 0; i < source->pixels.size(); i += 4) {
+                const size_t x = (i / 4) % w, y = (i / 4) / w;
+                // Lamps over the scene, and a dim grey ramp below them, away from their light.
+                const float lamp = y < h / 2u && (x / 24 + y / 24) % 5 == 0 ? 0.35f : 0.0f;
+                for (int c = 0; c < 3; ++c)
+                    source->pixels[i + c] = (y > h * 3u / 4u ? 0.3f * x / w : source->pixels[i + c] * 0.7f) + lamp;
+            }
+            for (const Setup &setup : setups) {
+                applyDefaults(instance.params);
+                set("renderEngine", 1);
+                set("colorSpace", spaceMenuIndex(fotufilm::Encoding::DaVinciIntermediate));
+                set("stock", std::max(optionIndexContaining("stock", setup.stock), 0));
+                set("paper", std::max(optionIndexContaining("paper", setup.paper), 0));
+                // A small gate, so what the film does over micrometres is wider than a pixel.
+                set("format", std::max(optionIndexContaining("format", "Super 8"), 1));
+                set("mottleOverride", 1);
+                set("mottleShare", 0.2);
+                set("sceneLight", 5);
+                set("sceneLightKelvin", 4000);
+                set("lensFilter1", 1);
+                set("diffusion", 1);
+                set("fringeAmount", 0.3);
+                set("fringeRadius", 300);
+                set("digitalReference", 1);
+                check(renderOnce(w, h, 0.0) == kOfxStatOK,
+                      (std::string("Vogel renders ") + setup.stock + " on " + setup.paper).c_str());
+                const std::vector<float> resting = output->pixels;
+                std::string dead;
+                int turned = 0;
+                for (const std::string &name : instance.params.order) {
+                    Param &param = *instance.params.params.at(name);
+                    const bool number = param.type == kOfxParamTypeDouble || param.type == kOfxParamTypeInteger;
+                    const bool menu = param.type == kOfxParamTypeChoice || param.type == kOfxParamTypeBoolean;
+                    if ((!number && !menu) || carriage.count(name) || !enabled(name)) continue;
+                    const double before = param.type == kOfxParamTypeDouble ? param.doubleValue : param.intValue;
+                    std::vector<double> turns;
+                    if (param.type == kOfxParamTypeDouble) {
+                        double low = 0, high = 1;
+                        propGetDouble(handleOf(param.properties), kOfxParamPropDisplayMin, 0, &low);
+                        propGetDouble(handleOf(param.properties), kOfxParamPropDisplayMax, 0, &high);
+                        turns = {high - before > before - low ? (before + high) / 2 : (before + low) / 2};
+                    } else if (param.type == kOfxParamTypeInteger) {
+                        turns = {before + 1};
+                    } else if (param.type == kOfxParamTypeBoolean) {
+                        turns = {before == 0 ? 1.0 : 0.0};
+                    } else {
+                        // Some choices name what the set-up already has, so any one of them may answer.
+                        const size_t options = optionCount(instance.params, name.c_str());
+                        for (size_t step = 1; step < options; ++step)
+                            turns.push_back(static_cast<double>((static_cast<size_t>(before) + step) % options));
+                    }
+                    bool answered = turns.empty();
+                    for (size_t turn = 0; turn < turns.size() && !answered; ++turn) {
+                        set(name.c_str(), turns[turn]);
+                        if (renderOnce(w, h, 0.0) != kOfxStatOK) break;
+                        for (size_t i = 0; i < resting.size() && !answered; ++i)
+                            answered = output->pixels[i] != resting[i];
+                    }
+                    if (!answered) dead += " " + name;
+                    ++turned;
+                    set(name.c_str(), before);
+                }
+                if (!dead.empty()) std::printf("       no effect:%s\n", dead.c_str());
+                check(turned > 20 && dead.empty(),
+                      (std::string("every control offered on Vogel changes ") + setup.stock + " on "
+                       + setup.paper).c_str());
+            }
+            applyDefaults(instance.params);
+            set("renderEngine", 1);
+            setChoice(plugin, instanceHandle, instance.params, "grainAnimation", 0);
+        }
+        provisionFrame(w, h);
+
         // Strict no-fallback check: split stage MUST fail explicitly.
         setChoice(plugin, instanceHandle, instance.params, "stage", 1); // Negative Only
         OfxStatus stSplit = renderOnce(w, h, 0.0);
@@ -5383,8 +5491,11 @@ int runVogelOfxTests(bool benchmarkOnly) {
         setChoice(plugin, instanceHandle, instance.params, "renderEngine", engineChoice);
         setChoice(plugin, instanceHandle, instance.params, "stage", FOTUFILM_BRIDGE_STAGE_FULL);
         setChoice(plugin, instanceHandle, instance.params, "stock", stockIdx);
-        setChoice(plugin, instanceHandle, instance.params, "paper", 0);
-        setChoice(plugin, instanceHandle, instance.params, "format", 3); // 35mm
+        const char *paperNeedle = std::getenv("FOTUFILM_BENCHMARK_PAPER");
+        setChoice(plugin, instanceHandle, instance.params, "paper",
+                  paperNeedle ? std::max(optionIndexContaining("paper", paperNeedle), 0) : 0);
+        setChoice(plugin, instanceHandle, instance.params, "format",
+                  std::max(optionIndexContaining("format", "Super 35"), 0));
         setChoice(plugin, instanceHandle, instance.params, "colorSpace",
                   spaceMenuIndex(fotufilm::Encoding::DaVinciIntermediate));
         setParam(instance.params, "grain", 1.0);
@@ -5437,6 +5548,14 @@ int runVogelOfxTests(bool benchmarkOnly) {
         std::vector<double> timings;
         double total = 0.0;
         for (int i = 0; i < frames; ++i) {
+#ifdef __APPLE__
+            // FOTUFILM_BENCHMARK_MOVING changes the light from frame to frame, as a clip does.
+            if (useMetal && std::getenv("FOTUFILM_BENCHMARK_MOVING")) {
+                auto *pixels = static_cast<float *>(HostMetal::contents(metalIn));
+                for (size_t k = 0; k < source->pixels.size(); ++k)
+                    pixels[k] = source->pixels[k] * (0.8f + 0.01f * static_cast<float>(i % 20));
+            }
+#endif
             auto t0 = std::chrono::steady_clock::now();
             if (renderOnce(w, h, i + 10) != kOfxStatOK) return fail("timed render failed");
 #ifdef __APPLE__

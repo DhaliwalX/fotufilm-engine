@@ -690,6 +690,20 @@ typedef struct ff_stream_desc {
     float                 gate_tooth_px;                /* > 0 => the gate is a movie camera's aperture plate: straight rails and round
                                                            corners of gate_corner_px, its cut edge uneven by this much (px, rms).
                                                            Default 0 = a still camera's rails, which bow and ease into the corners. */
+
+    /* ---- Finishing quality (struct_size compatible) ---- */
+    int32_t               still_quality;                /* Non-zero => develop each frame as a still is developed: the still's two-layer
+                                                           grain, full-size blurs. Large frames otherwise use a faster develop whose grain
+                                                           repeats within a few hundred microns of film. Overrides realtime. Read by
+                                                           ff_stream_prepare. Default 0. */
+
+    /* ---- Taking lens, as on ff_graph_desc_t (struct_size compatible) ---- */
+    int32_t               lens_use_custom_filter;       /* Non-zero => use lens_custom_filter_trans */
+    float                 lens_custom_filter_trans[81]; /* 81-band transmittance in [0, 1], default 1 */
+    float                 lens_bloom_strength;
+    float                 lens_bloom_sigma_px;
+    float                 lens_veiling_glare;
+    uint32_t              lens_optics_preset;           /* ff_lens_optics_preset_t (0 = none) */
 } ff_stream_desc_t;
 
 typedef struct ff_stream_frame_result {
@@ -926,6 +940,18 @@ ff_status_t ff_stream_render_metal_buffers(ff_session_stream_t session,
                                            const ff_ofx_metal_buffer_io_t* io,
                                            const ff_stream_desc_t* desc,
                                            ff_stream_frame_result_t* out_result);
+
+/* The host's source buffer as linear Rec.2020 scene light, rows top down, halved until its long edge is at
+ * most `max_edge`: what a host meters before it renders the frame. Reads the input half of `io` and waits for
+ * the GPU. `out_rgba` takes `capacity_px` RGBA float pixels; `out_width` and `out_height` say how many it got. */
+ff_status_t ff_stream_read_metal_scene(ff_session_stream_t session,
+                                       const ff_ofx_metal_buffer_io_t* io,
+                                       const ff_stream_desc_t* desc,
+                                       uint32_t max_edge,
+                                       float* out_rgba,
+                                       uint32_t capacity_px,
+                                       uint32_t* out_width,
+                                       uint32_t* out_height);
 
 /* Direct bi-planar YCbCr camera plane descriptor for zero-intermediate-scene 4K60 streaming.
  * mode: 0 = 10-bit x420 (BT.2020 video range + HLG/AppleLog), 1 = 8-bit NV12 (BT.709 + sRGB)

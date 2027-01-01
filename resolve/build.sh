@@ -138,6 +138,11 @@ for ARCH in "${ARCHS[@]}"; do
       -o "$OBJ/$source.o"
   done
 
+  # The Vogel description is the app's own, read from the same panel.
+  VOGEL_SWIFT=()
+  if [[ ${#VOGEL_DEFINES[@]} -gt 0 ]]; then
+    VOGEL_SWIFT=(-DFOTUFILM_VOGEL_ENABLED -ISources/CFilmEngineVogel/include Sources/FotufilmHost/VogelFilm.swift)
+  fi
   python3 tools/compile-if-needed.py xcrun swiftc ${SOURCE_BUILD_FLAGS[@]+"${SOURCE_BUILD_FLAGS[@]}"} \
     -ISources/FotufilmHalide/include \
     -sdk "$SDK" \
@@ -151,6 +156,7 @@ for ARCH in "${ARCHS[@]}"; do
     Sources/FotufilmMetal/*.swift \
     Sources/FotufilmEditModel/*.swift resolve/FotufilmBridge.swift resolve/FotufilmBridgeControls.swift resolve/FotufilmBridgeRenderer.swift \
     resolve/Generated/FotufilmBridgeSlots.swift \
+    ${VOGEL_SWIFT[@]+"${VOGEL_SWIFT[@]}"} \
     -o "$OBJ/FotufilmSwift.o"
 
   VOGEL_LIBS=()

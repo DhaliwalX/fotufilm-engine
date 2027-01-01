@@ -104,6 +104,7 @@ starts closed. Start with these settings:
   <tr><td>Diffusion Grade</td><td>Lens &amp; Filters</td><td>The particle loading a product line's 1/8, 1/4, 1/2, 1 and 2 name: one formulation more heavily loaded, so the grade moves how much light takes part and never how far it goes.</td></tr>
   <tr><td>Focal Length</td><td>Lens &amp; Filters</td><td>The taking lens's focal length in millimetres, read only by the diffusion filter: a ray deviated by an angle ahead of the lens lands focal length times that angle off its unscattered position, so the same filter glows bigger on a longer lens, exactly as it does in the world.</td></tr>
   <tr><td>Veiling Glare</td><td>Lens &amp; Filters</td><td>Veiling glare from the taking lens, as a multiplier on the stock's figure.</td></tr>
+  <tr><td>Lens Softness</td><td>Lens &amp; Filters</td><td>The blur and highlight glare of a taking lens in front of the film.</td></tr>
   <tr><td>Filter Coating</td><td>Lens &amp; Filters</td><td>Coating on every fitted absorbing and diffusion filter.</td></tr>
   <tr><td>Push / Pull</td><td>Development</td><td>Push or pull conditions for this film's stated developer and process: measured from its own published curves, carried from a sister film's published curves, or estimated from the process's published push response.</td></tr>
   <tr><td>Bleach Bypass</td><td>Development</td><td>How much of the developed silver the bleach leaves in the negative.</td></tr>
@@ -123,6 +124,7 @@ starts closed. Start with these settings:
   <tr><td>Grain Seed</td><td>Grain</td><td>Same seed and same frame give the same grain.</td></tr>
   <tr><td>Halation Model</td><td>Halation</td><td>Legacy or layered optical transport.</td></tr>
   <tr><td>Halation</td><td>Halation</td><td>Multiplier on the fraction of light the base returns.</td></tr>
+  <tr><td>Emulsion Glow</td><td>Halation</td><td>Multiplier on the light the emulsion scatters sideways before it is developed.</td></tr>
   <tr><td>Estimated Halation Shape</td><td>Halation</td><td>Renders halation through the stock's provisional annular profile — the reflex ring at the base's critical angle — where no independently calibrated profile exists.</td></tr>
   <tr><td>Halo Colour</td><td>Halation</td><td>How much the halo keeps the source's own colour instead of the film's layered red.</td></tr>
   <tr><td>Return Spectrum</td><td>Halation</td><td>Gain over the stock's halation return spectrum.</td></tr>
@@ -155,6 +157,7 @@ starts closed. Start with these settings:
   <tr><td>Blue Light</td><td>Output</td><td>Cinema print film only: the release printer's blue light in printer points, 25 at the stock's aim.</td></tr>
   <tr><td>Highlight Detail</td><td>Output</td><td>Print the highlights darker, keeping their detail and colour: 0 off, 1 full.</td></tr>
   <tr><td>Shadow Detail</td><td>Output</td><td>Print the shadows lighter, keeping their detail and colour: 0 off, 1 full.</td></tr>
+  <tr><td>Output Softness</td><td>Output</td><td>Multiplier on the blur of the print, paper or scanner.</td></tr>
   <tr><td>Negative Viewing</td><td>Output</td><td>How the developed negative is read when Output Medium is Negative.</td></tr>
   <tr><td>Stage</td><td>Pipeline</td><td>Which span of the pipeline this node performs.</td></tr>
   <tr><td>Texture Stages</td><td>Pipeline</td><td>Whether Texture Only carries this stage.</td></tr>
@@ -165,8 +168,14 @@ starts closed. Start with these settings:
 A smaller film format makes grain and other spatial effects larger in the image.
 **Output Medium** selects how the developed film is viewed or printed. The status
 fields show the format, medium, and renderer actually in use. At the top of the
-inspector, **Render Engine** lets you switch between the default **Halide** engine
-and the **Vogel (Beta)** GPU engine (full pipeline, including Cineon Log).
+inspector, **Render Engine** lets you switch between the default **Vogel (Beta)** GPU
+engine and the **Halide** engine.
+
+Vogel renders the **Full** stage, including Cineon Log, with the same film settings as the
+Fotufilm app; choose Halide for a split pipeline. Emulsion Glow, Lens Softness and Output
+Softness work on Vogel only. Halation Model, Estimated Halation Shape, Grain Model, Regional
+Tone Mask and Render Mode work on Halide only. A control that the chosen engine, film or
+medium does not use is greyed out.
 
 ## Color management
 
