@@ -7,7 +7,7 @@ final class ExamplePrintTests: XCTestCase {
             .deletingLastPathComponent().deletingLastPathComponent()
         let manifest = try JSONDecoder().decode([String: String].self, from: Data(
             contentsOf: root.appendingPathComponent("licenses/FILM-PROFILES.json")))
-        XCTAssertEqual(manifest.count, 68)
+        XCTAssertEqual(manifest.count, 69)
         XCTAssertEqual(Set(FilmStock.presetIDs), Set(manifest.keys))
         for id in manifest.keys.sorted() {
             let definition = try XCTUnwrap(FilmStock.presetDefinitions[id], id)

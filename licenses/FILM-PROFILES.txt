@@ -1,7 +1,7 @@
 Fotufilm film profiles
 Copyright 2026 MUAStudio Inc.
 
-The following 68 runtime film profiles, distributed in
+The following 69 runtime film profiles, distributed in
 Sources/FotufilmCore/Stocks/, are licensed under Creative Commons
 Attribution-ShareAlike 4.0 International (CC BY-SA 4.0).
 
@@ -30,6 +30,7 @@ Attribution-ShareAlike 4.0 International (CC BY-SA 4.0).
   fuji200.json
   fuji400.json
   gold200.json
+  hie.json
   hp5plus400.json
   infraredcolor.json
   instaxmini.json

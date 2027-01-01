@@ -84,6 +84,7 @@ kKnownStockISO = {
     "aerocolor2460": 125.0,
     "aerochrome1443": 400.0,
     "doublex5222": 250.0,
+    "hie": 80.0,
     "infraredcolor": 400.0,
     "instaxmini": 800.0,
     "instaxwide": 800.0,

@@ -163,6 +163,7 @@ up for notch identification; sheet lettering has not been verified and is omitte
 | Kodachrome 25, 200 | 135 | KODAK 5073 / KM 25; KODAK 5001 / KL 200 (see below) |
 | Tri-X 400 | 135, 120 | KODAK 400TX |
 | T-Max 100 | 135, 120 | KODAK 100TMX |
+| High-Speed Infrared HIE | 135 | KODAK HIE (see below) |
 | HP5 Plus | 135 | ILFORD HP5 PLUS |
 | FP4 Plus | 135, 120 | ILFORD FP4 PLUS |
 | Delta 400 | 135, 120 | ILFORD / DELTA 400 PROFESSIONAL on 135; ILFORD DELTA 400 PRO on 120 (see below) |
@@ -240,6 +241,8 @@ Sources:
 - Kodachrome 25 and 200 use the Kodachrome 64 layout with Kodak's K-14 product codes 5073/KM and
   5001/KL from a [Kodak process table](https://www.dagiebrundert.de/alle%20Bilder/Kodachromemagicbath.pdf);
   no legible developed edge of either has been found.
+- High-Speed Infrared HIE uses the T-Max and Tri-X layout with the letter code in Kodak's
+  [F-13](https://125px.com/docs/film/kodak/f13-HIE.pdf) p. 1; no legible developed edge has been found.
 - Delta 400, Pan F Plus and SFX 200 use the layouts read from Delta 3200 and FP4 Plus rolls, with the
   names in the I3A DX code list; no legible developed edge of the three has been found.
 - Ultra Color 100UC came after the 2003 catalog and its legend is not documented, so it carries Kodak's
@@ -303,6 +306,7 @@ examples of [Wikipedia's DX number article](https://en.wikipedia.org/wiki/DX_num
 | Portra 160NC, 160VC, 400NC, 400VC, 800 | 96-7, 96-8, 96-9, 96-10, 43-7 | I3A DX code list (2009) |
 | Ultra Color 100UC, 400UC | 95-6, 95-4 | I3A DX code list (2009) |
 | Delta 400, Pan F Plus, SFX 200 | 109-8, 109-13, 108-7 | I3A DX code list (2009) |
+| High-Speed Infrared HIE | 6-1 | I3A DX code list (2009) |
 | Portra 160, Portra 400, Kodacolor 100, Phoenix 200 | 95-14, 95-13, 91-1, 105-1 | Community Big Film Database |
 
 The [I3A list](https://mips.di.unimi.it/photofire/archive/additional_material/IIIA_DX_Codes_for_135-size_film_2009.pdf)
