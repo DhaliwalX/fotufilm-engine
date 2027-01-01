@@ -1,6 +1,7 @@
 import Foundation
 
 #if canImport(CoreImage) && canImport(ImageIO)
+import Accelerate
 import CoreImage
 import CoreGraphics
 import ImageIO
@@ -48,6 +49,65 @@ public struct SceneImage {
         }
         return CIImage(cgImage: color)
     }
+
+    /// A color TIFF with its pixels read in one pass. Core Image asks ImageIO for a large picture
+    /// piece by piece, and ImageIO decodes a TIFF's strips from the start for each, which takes
+    /// minutes from about 50 MP up. Nil for other files, and for gray and CMYK TIFFs, which it
+    /// reads whole itself. Left out on iOS, where the pixels would not fit in memory.
+    static func readWhole(tiff url: URL) -> CIImage? {
+        #if os(macOS)
+        guard #available(macOS 14.0, *),
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              CGImageSourceGetType(source) as String? == "public.tiff" else { return nil }
+        let options = [
+            kCGImageSourceShouldCache: false,
+            kCGImageSourceShouldAllowFloat: true,
+        ] as CFDictionary
+        guard let image = CGImageSourceCreateImageAtIndex(
+                source, CGImageSourceGetPrimaryImageIndex(source), options),
+              let space = image.colorSpace, space.model == .rgb,
+              let pixels = fourChannels(image),
+              let provider = CGDataProvider(data: pixels.data),
+              let whole = CGImage(
+                width: image.width, height: image.height,
+                bitsPerComponent: image.bitsPerComponent, bitsPerPixel: image.bitsPerComponent * 4,
+                bytesPerRow: pixels.bytesPerRow, space: space, bitmapInfo: pixels.info,
+                provider: provider, decode: image.decode, shouldInterpolate: image.shouldInterpolate,
+                intent: image.renderingIntent) else { return nil }
+        return CIImage(cgImage: whole, options: [.expandToHDR: true])
+        #else
+        return nil
+        #endif
+    }
+
+    #if os(macOS)
+    /// The pixels of an RGB image, with a channel added where there are three: Core Image puts
+    /// pieces of a large three-channel bitmap in the wrong place when it reduces it.
+    private static func fourChannels(_ image: CGImage)
+        -> (data: CFData, bytesPerRow: Int, info: CGBitmapInfo)? {
+        let bits = image.bitsPerComponent
+        guard let data = image.dataProvider?.data else { return nil }
+        if image.bitsPerPixel == bits * 4 { return (data, image.bytesPerRow, image.bitmapInfo) }
+        guard image.bitsPerPixel == bits * 3, image.alphaInfo == .none,
+              bits == 16 || (bits == 32 && image.bitmapInfo.contains(.floatComponents)),
+              CFDataGetLength(data) >= image.bytesPerRow * (image.height - 1) + image.width * bits / 8 * 3
+        else { return nil }
+        let bytesPerRow = image.width * bits / 2
+        guard let out = CFDataCreateMutable(nil, bytesPerRow * image.height) else { return nil }
+        CFDataSetLength(out, bytesPerRow * image.height)
+        let height = vImagePixelCount(image.height), width = vImagePixelCount(image.width)
+        var from = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: CFDataGetBytePtr(data)),
+                                 height: height, width: width, rowBytes: image.bytesPerRow)
+        var to = vImage_Buffer(data: CFDataGetMutableBytePtr(out), height: height, width: width,
+                               rowBytes: bytesPerRow)
+        let error = bits == 16
+            ? vImageConvert_RGB16UtoRGBA16U(&from, nil, .max, &to, false, vImage_Flags(kvImageNoFlags))
+            : vImageConvert_RGBFFFtoRGBAFFFF(&from, nil, 1, &to, false, vImage_Flags(kvImageNoFlags))
+        guard error == kvImageNoError else { return nil }
+        return (out, bytesPerRow, CGBitmapInfo(
+            rawValue: image.bitmapInfo.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue))
+    }
+    #endif
 
     /// Decodes any supported image as associated scene-referred linear Rec.2020 RGBA, preserving
     /// values above 1 for HDR/raw sources. Association is retained until the caller composites the
@@ -127,7 +187,8 @@ public struct SceneImage {
                     decoderMatrix: image.flatMap(RawDecode.cameraMatrix(of:)))
             } else {
                 associatedEXRColor = associatedOpenEXRColor(url: url)
-                if #available(macOS 14.0, *) {
+                image = readWhole(tiff: url)
+                if image == nil, #available(macOS 14.0, *) {
                     image = CIImage(contentsOf: url, options: [.expandToHDR: true])
                 }
                 if image == nil {
@@ -276,7 +337,8 @@ public struct SceneImage {
                 decoderMatrix: image.flatMap(RawDecode.cameraMatrix(of:)))
         } else {
             associatedEXRColor = associatedOpenEXRColor(url: url)
-            if #available(macOS 14.0, *) {
+            image = readWhole(tiff: url)
+            if image == nil, #available(macOS 14.0, *) {
                 image = CIImage(contentsOf: url, options: [.expandToHDR: true])
             }
             if image == nil {
