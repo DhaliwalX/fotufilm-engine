@@ -32,9 +32,10 @@ on:
       - tools/fetch-ffmpeg-headers.sh
 permissions:
   contents: read
+# On main a run finishes even when another merge follows: its kernels are the cache the next ones use.
 concurrency:
   group: desktop-release-${{ inputs.tag || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   FOTUFILM_SOURCE_BUILD: '0'
   FLUTTER_VERSION: '3.50.4'
