@@ -507,6 +507,50 @@
     "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves preserve digitized Ilford HP5 Plus TI (Nov 2018) density records with C1 interpolation. The first and last 12 points of each record provide monotonic extrapolation outside the published range. Runtime rendering data only. See licenses/FILM-PROFILES.txt. Edge inscriptions and approximate physical placement follow the manufacturer references in edgePrinting.sources; see docs/print-frame-model.md. Sheet-notch metadata follows Ilford Notch Codes Guide; see sheetNotches.source. The DX edge barcode encodes the DX number cited in edgePrinting.dx.source.",
     "sha256": "809912a609c9b1ebdb7066d4aee097a9544b8e4b23e74a40c4229a444127fc99"
   },
+  "Sources/FotufilmCore/Stocks/portra160.json": {
+    "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves preserve digitized Kodak E-4051 (2025) density records with C1 interpolation. The shoulder past the published range is a smooth inferred continuation. Runtime rendering data only. See licenses/FILM-PROFILES.txt. Edge inscriptions and approximate physical placement follow the manufacturer references in edgePrinting.sources; see docs/print-frame-model.md. The DX edge barcode encodes the DX number cited in edgePrinting.dx.source.",
+    "sha256": "c2f94fa2245e20090a4c98eb4e47cc76084018dcab87bb3bdd8de80d0b5f3dcd"
+  },
+  "Sources/FotufilmCore/Stocks/portra800.json": {
+    "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves preserve digitized Kodak E-4040 (2025) density records with C1 interpolation. The shoulder past the published range is a smooth inferred continuation. Runtime rendering data only. See licenses/FILM-PROFILES.txt. Edge inscriptions and approximate physical placement follow the manufacturer references in edgePrinting.sources; see docs/print-frame-model.md. The DX edge barcode encodes the DX number cited in edgePrinting.dx.source.",
+    "sha256": "379d56dd43b3cdbb6072986b80219c2aa6f276f029f89437155e43c418b40583"
+  },
+  "Sources/FotufilmCore/Stocks/portra160nc.json": {
+    "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves preserve digitized Kodak E-4040 (2009) density records with C1 interpolation. The shoulder past the published range is a smooth inferred continuation. Runtime rendering data only. See licenses/FILM-PROFILES.txt. Edge inscriptions and approximate physical placement follow the manufacturer references in edgePrinting.sources; see docs/print-frame-model.md. The DX edge barcode encodes the DX number cited in edgePrinting.dx.source.",
+    "sha256": "a858ac4950d06f7b3f89256a0fadc74d533c3a3009ff9d003e81d6191c30146c"
+  },
+  "Sources/FotufilmCore/Stocks/portra160vc.json": {
+    "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves preserve digitized Kodak E-4040 (2009) density records with C1 interpolation. The shoulder past the published range is a smooth inferred continuation. Runtime rendering data only. See licenses/FILM-PROFILES.txt. Edge inscriptions and approximate physical placement follow the manufacturer references in edgePrinting.sources; see docs/print-frame-model.md. The DX edge barcode encodes the DX number cited in edgePrinting.dx.source.",
+    "sha256": "de4937f14dec3ac7697b174bccea9d8d0357fe1608a8946563ebda4a61f59319"
+  },
+  "Sources/FotufilmCore/Stocks/portra400nc.json": {
+    "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves preserve digitized Kodak E-4040 (2009) density records with C1 interpolation. The shoulder past the published range is a smooth inferred continuation. Runtime rendering data only. See licenses/FILM-PROFILES.txt. Edge inscriptions and approximate physical placement follow the manufacturer references in edgePrinting.sources; see docs/print-frame-model.md. The DX edge barcode encodes the DX number cited in edgePrinting.dx.source.",
+    "sha256": "5d02c44a9d95db7d47cb9834dd1be1d6740b431273d4140f01e2abd15dd5158a"
+  },
+  "Sources/FotufilmCore/Stocks/portra400vc.json": {
+    "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves preserve digitized Kodak E-4040 (2009) density records with C1 interpolation. The shoulder past the published range is a smooth inferred continuation. Runtime rendering data only. See licenses/FILM-PROFILES.txt. Edge inscriptions and approximate physical placement follow the manufacturer references in edgePrinting.sources; see docs/print-frame-model.md. The DX edge barcode encodes the DX number cited in edgePrinting.dx.source.",
+    "sha256": "e1fb2e7d1f732c309a44a1c589f23b5f072106098a6ee96d40ad8eb30e3ff1d0"
+  },
+  "Sources/FotufilmCore/Stocks/ultracolor100.json": {
+    "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves preserve digitized Kodak E-4035 density records with C1 interpolation. The shoulder past the published range is a smooth inferred continuation. Runtime rendering data only. See licenses/FILM-PROFILES.txt. Edge inscriptions and approximate physical placement follow the manufacturer references in edgePrinting.sources; see docs/print-frame-model.md. The DX edge barcode encodes the DX number cited in edgePrinting.dx.source.",
+    "sha256": "ec5f11e7beabe2e6fd56cbeec6be188b72bd83f9705ed77c2d0bc52f233cbda4"
+  },
+  "Sources/FotufilmCore/Stocks/ultracolor400.json": {
+    "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves preserve digitized Kodak E-4035 density records with C1 interpolation. The shoulder past the published range is a smooth inferred continuation. Runtime rendering data only. See licenses/FILM-PROFILES.txt. Edge inscriptions and approximate physical placement follow the manufacturer references in edgePrinting.sources; see docs/print-frame-model.md. The DX edge barcode encodes the DX number cited in edgePrinting.dx.source.",
+    "sha256": "e57e73efc202e71bb941bd8696c1d05acd0893624f9f4b9f6a7afe2f6babc745"
+  },
+  "Sources/FotufilmCore/Stocks/delta400.json": {
+    "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves preserve digitized Ilford Delta 400 Professional TI density records with C1 interpolation. The first and last 12 points of each record provide monotonic extrapolation outside the published range. Runtime rendering data only. See licenses/FILM-PROFILES.txt. Edge inscriptions and approximate physical placement follow the maker's documented layout and naming in edgePrinting.sources; see docs/print-frame-model.md. The DX edge barcode encodes the DX number cited in edgePrinting.dx.source.",
+    "sha256": "01b7e42d6248f90a82f25a93a7cbe0acceb7f5c27c2a89130b03d469a7fd05f7"
+  },
+  "Sources/FotufilmCore/Stocks/panfplus50.json": {
+    "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves preserve digitized Ilford Pan F Plus TI density records with C1 interpolation. The first and last 12 points of each record provide monotonic extrapolation outside the published range. Runtime rendering data only. See licenses/FILM-PROFILES.txt. Edge inscriptions and approximate physical placement follow the maker's documented layout and naming in edgePrinting.sources; see docs/print-frame-model.md. The DX edge barcode encodes the DX number cited in edgePrinting.dx.source.",
+    "sha256": "f942e18a657c075c80d425842ece1018eeaae74cee3e4acc2338f8d6596cf1f6"
+  },
+  "Sources/FotufilmCore/Stocks/sfx200.json": {
+    "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves preserve digitized Ilford SFX 200 TI density records with C1 interpolation. The first and last 12 points of each record provide monotonic extrapolation outside the published range. Runtime rendering data only. See licenses/FILM-PROFILES.txt. Edge inscriptions and approximate physical placement follow the maker's documented layout and naming in edgePrinting.sources; see docs/print-frame-model.md. The DX edge barcode encodes the DX number cited in edgePrinting.dx.source.",
+    "sha256": "32512e143ab823a8f6b6710072b1e55485c244613ba95d339713303e6d460df3"
+  },
   "Sources/FotufilmCore/Stocks/instaxmini.json": {
     "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves preserve digitized Fujifilm AF3-076E density records with C1 interpolation. The first and last 12 points of each record provide monotonic extrapolation outside the published range. Runtime rendering data only. See licenses/FILM-PROFILES.txt.",
     "sha256": "a677c78e2fb26a22c700ffdddb756ac4ee84893aa03494cf8170e4d8a1eabcc1"

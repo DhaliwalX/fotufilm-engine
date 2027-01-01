@@ -244,8 +244,8 @@ bool isReversalStockID(const std::string &id) {
 
 bool isMonochromeStockID(const std::string &id) {
     static const char *kMonos[] = {
-        "acros100", "delta3200", "doublex5222", "example-monochrome-100",
-        "fp4plus125", "hp5plus400", "tmax100", "trix400",
+        "acros100", "delta400", "delta3200", "doublex5222", "example-monochrome-100",
+        "fp4plus125", "hp5plus400", "panfplus50", "sfx200", "tmax100", "trix400",
     };
     for (const char *s : kMonos) {
         if (id == s) return true;

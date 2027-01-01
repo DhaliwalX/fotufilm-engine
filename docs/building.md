@@ -14,7 +14,7 @@ This guide covers building the Fotufilm engine, command-line tools, cross-platfo
 | `lightroom/` | Lightroom Classic plug-in (macOS) | [lightroom/README.md](../lightroom/README.md) |
 | `web/` | Browser engine bridge and WebGPU runtime assets | Below & [docs/support.html](support.html) |
 
-Default source builds include all 54 film profiles under [CC BY-SA 4.0](../licenses/FILM-PROFILES.txt) plus three synthetic test films, free to use without activation.
+Default source builds include all 65 film profiles under [CC BY-SA 4.0](../licenses/FILM-PROFILES.txt) plus three synthetic test films, free to use without activation.
 
 ---
 
