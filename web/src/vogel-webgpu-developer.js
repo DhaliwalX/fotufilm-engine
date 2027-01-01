@@ -226,12 +226,15 @@ const CINE_NEGATIVES = new Set([
   "vision250d",
   "vision50d",
   "vision500t5279",
+  "vision2500t5218",
+  "vision2expression500t",
   "exr100t",
   "eterna500",
   "eternavivid500",
   "eternavivid160",
   "reala500d",
   "f64d",
+  "f250",
   "verita200d",
   "cinestill800t",
   "cinestill400d",
@@ -927,7 +930,7 @@ export class VogelWebGpuDeveloper {
         return { kind: MEDIUM_DIGITAL, id: "" };
       }
       if (
-        (stock.id === "eterna500" || stock.id === "eternavivid500" || stock.id === "eternavivid160" || stock.id === "reala500d" || stock.id === "f64d") &&
+        (stock.id === "eterna500" || stock.id === "eternavivid500" || stock.id === "eternavivid160" || stock.id === "reala500d" || stock.id === "f64d" || stock.id === "f250") &&
         this._hasPrint("eterna-cp")
       ) {
         return { kind: MEDIUM_PRINT, id: "eterna-cp" };

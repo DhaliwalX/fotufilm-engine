@@ -188,11 +188,13 @@ up for notch identification; sheet lettering has not been verified and is omitte
 | Vision3 200T | 35 mm still, Super 35, Super 16 | 5213 / EO |
 | Vision3 250D | 35 mm still, Super 35, Super 16 | 5207 / EN |
 | Vision3 500T | 35 mm still, Super 35, Super 16 | 5219 / EJ |
-| Vision 500T 5279 | 35 mm still, Super 35 | 5279 |
-| EXR 100T | 35 mm still, Super 35 | 5248 |
+| Vision2 500T 5218 | 35 mm still, Super 35, Super 16 | 5218 / EH |
+| Vision2 Expression 500T | 35 mm still, Super 35, Super 16 | 5229 / EB |
+| Vision 500T 5279 | 35 mm still, Super 35, Super 16 | 5279 / KU |
+| EXR 100T | 35 mm still, Super 35, Super 16 | 5248 / KM |
 | Double-X | 35 mm still, Super 35, Super 16 | 5222 / KE |
 | VERITA 200D | 35 mm still, Super 35, Super 16 | 5206 / ET |
-| Eterna 500, Eterna Vivid 160, Eterna Vivid 500, F-64D, Reala 500D | 35 mm still, Super 35, Super 16 | FN73 / FUJI 500, FN43 / FUJI 160, FN47 / FUJI V500, FN22 / FUJI F-64D, FN92 / FUJI 500D |
+| Eterna 500, Eterna Vivid 160, Eterna Vivid 500, F-64D, F-250, Reala 500D | 35 mm still, Super 35, Super 16 | FN73 / FUJI 500, FN43 / FUJI 160, FN47 / FUJI V500, FN22 / FUJI F-64D, FN52 / FUJI F-250, FN92 / FUJI 500D |
 | CineStill 800T | 135 | EJ (2021 rolls) |
 
 Sources:
@@ -217,9 +219,10 @@ Sources:
 - [Kodak 35 mm KEYKODE diagram](https://www.kodak.com/content/products-brochures/Film/post-production-35mm-keykode-diagram.pdf)
   and [16 mm KEYKODE guide](https://www.kodak.com/content/products-brochures/Film/post-production-16mm-keykode-diagram.pdf),
   PDF p. 2: gauge-specific production inscriptions. A single cinema frame shows only a stock-code
-  fragment, not an entire foot of KEYKODE data squeezed into one frame. EXR 100T and Vision 500T
-  predate these guides: they use the same 35 mm layout with their own type numbers, and no 16 mm
-  letters are documented.
+  fragment, not an entire foot of KEYKODE data squeezed into one frame. The
+  discontinued films use the same layouts with their own type numbers. EXR 100T's KM and Vision
+  500T's KU come from [Evertz's film identification table](https://evertz.com/resources/FilmID.pdf);
+  Kodak's own H-1-5218 and H-1-5229 sheets state EH and EB for the two VISION2 films.
 - Fujifilm datasheets with rebate diagrams:
   [Provia 100F, AF3-036E](https://asset.fujifilm.com/www/za/files/2019-09/4ca5dfc19ecbea6b26c635b5079d6ff3/films_provia-100f_datasheet_01.pdf) p. 4,
   [PRO 400H, AF3-176E](https://asset.fujifilm.com/www/za/files/2019-09/d68b00b13f1b6234629342317be9cf2b/films_pro-400h_datasheet_01.pdf) p. 6,
@@ -243,7 +246,8 @@ Sources:
   frame numbers and DX barcode without a name.
 - Fujifilm's [Motion Picture Film Manual KB-0707E](https://www.theodoropoulos.info/attachments/076_fujifilm_motion_picture_film_manual.pdf),
   PDF pp. 2, 7, 13–19 and 31–34 (KB-1101E for Eterna Vivid 500), gives the FN identification mark
-  and film name on 35 mm and 16 mm. Key numbers, emulsion and roll numbers are omitted.
+  and film name on 35 mm and 16 mm; F-250's are on its own sheet,
+  [KB-914E](https://cinematography.net/Files/F-250.pdf) p. 2. Key numbers, emulsion and roll numbers are omitted.
   [VERITA 200D, H-1-5206](https://www.kodak.com/content/pdfs/motion/KODAK-VERITA-200D-5206-7206-technical-information.pdf),
   p. 2, gives 5206/7206 and identification code ET; its manufacturer word is not documented and is omitted.
 - CineStill 800T rolls photographed in 2021 carry the 5219 KEYKODE prefix EJ. CineStill states
