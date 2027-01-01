@@ -46,10 +46,12 @@ struct PixelFrameCompositor: HostFrameCompositor {
         switch still.pixels {
         case let .display8(pixels):
             out.pixels = .display8(try drawn(PrintFrameRenderer.render(
-                pixels, width: width, height: height, configuration: frame, edge: edge)))
+                pixels, width: width, height: height, space: still.colorSpace,
+                configuration: frame, edge: edge)))
         case let .display16(pixels):
             out.pixels = .display16(try drawn(PrintFrameRenderer.render(
-                pixels, width: width, height: height, configuration: frame, edge: edge)))
+                pixels, width: width, height: height, space: still.colorSpace,
+                configuration: frame, edge: edge)))
         }
         if let linear = still.hdrLinear {
             out.hdrLinear = try drawn(PrintFrameRenderer.renderPixels(

@@ -141,7 +141,12 @@ class EditorViewer extends StatelessWidget {
         else if (doc != null && doc.isMovie)
           VideoControls(editor: editor, doc: doc),
         // Shown once it holds more than one photo. A phone's gallery stands in for it.
-        if (!editor.gallery.available) PhotoStrip(editor: editor),
+        if (!editor.gallery.available)
+          SpringPresence(
+            arriving: Springs.smooth,
+            builder: (context, shown, child) => SpringEdge(shown: shown, child: child),
+            child: editor.stripShown ? PhotoStrip(editor: editor) : null,
+          ),
       ])),
     );
   }

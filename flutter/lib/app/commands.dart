@@ -239,6 +239,9 @@ List<SubmenuNode> mainMenu(List<Json> plugins, {bool halide = true}) => [
         const CommandNode('filmList', 'Film Stocks', KeyEquivalent('s', control: true)),
         const CommandNode('filmsBeside', 'Films in Sidebar'),
         const CommandNode('inspector', 'Inspector', KeyEquivalent('i', alt: true)),
+        const CommandNode('photoStrip', 'Photo Strip', KeyEquivalent('p', alt: true)),
+        // Tab's (editor_shortcuts.dart), which a menu cannot take from the text fields.
+        const CommandNode('hidePanels', 'Hide Panels'),
         // The inspector's stages, numbered as they are stacked and named for the shown
         // photograph (`CommandState.titles`: a scanned negative's are Negative, Adjust, Print),
         // then the roll's tab and the canvas tools.
@@ -441,6 +444,8 @@ class EditorCommands {
       'filmList': photo,
       'filmsBeside': !e.layout.compact,
       'inspector': !e.library.open,
+      'photoStrip': photo,
+      'hidePanels': free && e.canHidePanels,
       for (var i = 1; i <= e.inspectorTabs.length && i <= Panel.tabs.length; i++)
         'stage:$i': !e.library.open,
       for (final (id, _) in menuPanels)
@@ -458,9 +463,10 @@ class EditorCommands {
       if (e.negatives.showNegative) 'showNegative',
       if (e.filmsShown || e.foldersShown) 'filmList',
       if (e.filmsBeside) 'filmsBeside',
-      if (e.inspectorOpen) 'inspector',
-      if (e.inspectorOpen) 'panel:${e.panel.id}',
-      if (e.inspectorOpen)
+      if (e.inspectorShown) 'inspector',
+      if (e.stripShown) 'photoStrip',
+      if (e.inspectorShown) 'panel:${e.panel.id}',
+      if (e.inspectorShown)
         if (e.inspectorTabs.indexOf(e.panel) case final at when at >= 0) 'stage:${at + 1}',
     };
 
@@ -498,6 +504,7 @@ class EditorCommands {
       'redo': e.history.redo,
       // What it will do next, as the Mac app names it.
       'play': e.video.playing ? 'Pause' : 'Play',
+      'hidePanels': e.panelsHidden ? 'Show Panels' : 'Hide Panels',
       // A scanned negative has its folders beside it, and its film in its reading.
       if (isNegative(e.edit)) 'filmList': 'Folders',
       'pasteSettings': pasteTitle(e.selection.chosen.length),
@@ -508,7 +515,7 @@ class EditorCommands {
         'saveBackAll': 'Export All to $sender',
       },
     };
-    final toolTips = <String, String>{};
+    final toolTips = <String, String>{'hidePanels': 'Tab hides and shows them too.'};
     _pluginState(enabled, titles, toolTips);
 
     // Undo, Redo and the clipboard go to a focused text field, plainly named (host_window.mm
@@ -660,6 +667,8 @@ class EditorCommands {
     'filmList': (c) => c.editor.layout.toggleFilms(),
     'filmsBeside': (c) => c.editor.setFilmsBeside(!c.editor.filmsBeside),
     'inspector': (c) => c.editor.layout.toggleInspector(),
+    'photoStrip': (c) => c.editor.toggleStrip(),
+    'hidePanels': (c) => c.editor.setPanelsHidden(!c.editor.panelsHidden),
   };
 
   /// A text field's own edit when one has the keys, else the photograph's.

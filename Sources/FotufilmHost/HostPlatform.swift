@@ -91,6 +91,14 @@ struct HostPlatform {
         // Typed beforehand: inside the heterogeneous literal, the optional chain and `??` are
         // past what Swift 6.2's type checker solves on Linux.
         let imageExportTypes: [String] = encoder.map { $0.types.sorted() + [CineonDPX.mimeType] } ?? []
+        // Color Space, on the Print panel and in the export dialog.
+        #if os(Android)
+        let exportColorSpaces: [[String: Any]] = []
+        #else
+        let exportColorSpaces: [[String: Any]] = encoder == nil ? [] : StillColorSpace.allCases.map {
+            ["id": $0.id, "label": $0.name, "needs16Bits": $0.needs16Bits]
+        }
+        #endif
         var renderEngines: [[String: String]] = Self.offersHalide ? [
             ["id": HostRenderEngine.halide.rawValue, "label": Self.engineLabel(developer?.name ?? "Halide/CPU")],
         ] : []
@@ -112,6 +120,7 @@ struct HostPlatform {
             // A Cineon Log scan's DPX is written in Swift, beside whatever the encoder writes.
             "imageExportTypes": imageExportTypes,
             "hdrExport": encoder?.writesHDR ?? false,
+            "exportColorSpaces": exportColorSpaces,
             "videoHDRTransfers": [
                 ["id": "pq", "label": "PQ (BT.2100 · HDR10)"],
                 ["id": "hlg", "label": "HLG (BT.2100)"],

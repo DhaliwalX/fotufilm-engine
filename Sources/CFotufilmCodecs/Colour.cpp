@@ -1,5 +1,5 @@
 // Colour: every decoded raster to associated linear Rec. 2020 through lcms2 (ICC profiles) or
-// exact matrices (linear light), turned upright; and the Display P3 profile exports carry.
+// exact matrices (linear light), turned upright; and the profiles exports carry.
 // Apple platforms decode and encode through ImageIO; this target builds empty there.
 #if !defined(__APPLE__) || defined(FFC_PORTABLE_CODECS)
 #include "Codecs.hpp"
@@ -400,27 +400,52 @@ std::vector<uint8_t> displayP3Codes(const Raster &raster) {
     return rgba;
 }
 
-const std::vector<uint8_t> &displayP3Profile() {
-    static const std::vector<uint8_t> bytes = [] {
-        cmsToneCurve *curve = srgbCurve();
-        cmsHPROFILE profile = rgbProfile(displayP3, curve);
-        cmsFreeToneCurve(curve);
-        cmsMLU *description = cmsMLUalloc(nullptr, 1);
-        cmsMLUsetASCII(description, "en", "US", "Display P3");
-        cmsWriteTag(profile, cmsSigProfileDescriptionTag, description);
-        cmsMLUfree(description);
-        cmsMLU *copyright = cmsMLUalloc(nullptr, 1);
-        cmsMLUsetASCII(copyright, "en", "US", "No copyright, use freely");
-        cmsWriteTag(profile, cmsSigCopyrightTag, copyright);
-        cmsMLUfree(copyright);
-        cmsUInt32Number size = 0;
-        cmsSaveProfileToMem(profile, nullptr, &size);
-        std::vector<uint8_t> icc(size);
-        cmsSaveProfileToMem(profile, icc.data(), &size);
-        cmsCloseProfile(profile);
-        return icc;
-    }();
-    return bytes;
+namespace {
+
+StillProfile build(const char *name, const std::array<float, 8> &chromaticities, cmsToneCurve *curve) {
+    cmsHPROFILE profile = rgbProfile(chromaticities, curve);
+    cmsFreeToneCurve(curve);
+    cmsMLU *description = cmsMLUalloc(nullptr, 1);
+    cmsMLUsetASCII(description, "en", "US", name);
+    cmsWriteTag(profile, cmsSigProfileDescriptionTag, description);
+    cmsMLUfree(description);
+    cmsMLU *copyright = cmsMLUalloc(nullptr, 1);
+    cmsMLUsetASCII(copyright, "en", "US", "No copyright, use freely");
+    cmsWriteTag(profile, cmsSigCopyrightTag, copyright);
+    cmsMLUfree(copyright);
+    cmsUInt32Number size = 0;
+    cmsSaveProfileToMem(profile, nullptr, &size);
+    std::vector<uint8_t> icc(size);
+    cmsSaveProfileToMem(profile, icc.data(), &size);
+    cmsCloseProfile(profile);
+    return {name, std::move(icc)};
+}
+
+/// ProPhoto RGB's transfer (ISO 22028-2): a power of 1.8 over a straight toe.
+cmsToneCurve *proPhotoCurve() {
+    const double parameters[5] = {1.8, 1, 0, 1.0 / 16, 1.0 / 32};
+    return cmsBuildParametricToneCurve(nullptr, 4, parameters);
+}
+
+} // namespace
+
+const StillProfile &stillProfile(int32_t color) {
+    // The transfers and primaries `StillColorSpace` writes.
+    static const StillProfile p3 = build("Display P3", displayP3, srgbCurve());
+    static const StillProfile srgb = build("sRGB", rec709, srgbCurve());
+    static const StillProfile adobe = build(
+        "Adobe RGB (1998) compatible", {0.64f, 0.33f, 0.21f, 0.71f, 0.15f, 0.06f, 0.3127f, 0.3290f},
+        cmsBuildGamma(nullptr, 563.0 / 256));
+    static const StillProfile proPhoto = build(
+        "ProPhoto RGB", {0.7347f, 0.2653f, 0.1596f, 0.8404f, 0.0366f, 0.0001f, 0.3457f, 0.3585f},
+        proPhotoCurve());
+    switch (color) {
+    case FFC_COLOR_DISPLAY_P3: return p3;
+    case FFC_COLOR_SRGB: return srgb;
+    case FFC_COLOR_ADOBE_RGB: return adobe;
+    case FFC_COLOR_PROPHOTO_RGB: return proPhoto;
+    }
+    throw Failure("The colour space is not one this build writes.");
 }
 
 } // namespace ffc
