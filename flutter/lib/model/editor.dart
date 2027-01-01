@@ -809,6 +809,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
           }
           strip.readAs(key, negative: true);
         }
+        if (file.path case final path?) library.arrived(path);
         final json = answer.json;
         final waiting = strip.frames.peek(key);
         // A new scan starts as a negative, as its roll reads; one opened before keeps the edit

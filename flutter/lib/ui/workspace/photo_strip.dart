@@ -15,6 +15,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../model/editor.dart';
+import '../../model/host_thumbnails.dart';
 import '../../model/library_model.dart' show stripPath;
 import '../kit/kit.dart';
 import '../theme/theme.dart';
@@ -241,8 +242,9 @@ class _StripItemState extends State<_StripItem> with PointerTint {
     if (old.item.path != widget.item.path) _draw();
   }
 
-  /// A waiting photo's picture, once the photograph shown first has had its turn: the engine's
-  /// picture of its file, then for a negative its scan read small, which the strip develops as
+  /// A waiting photo's picture, once the photograph shown first has had its turn: the small one a
+  /// camera leaves in the file, which comes soon from a slow disk too, until the engine's picture
+  /// of the file is drawn, then for a negative its scan read small, which the strip develops as
   /// it prints, and for a photograph what its edit is kept under.
   void _draw() {
     if (!widget.item.waiting) return;
@@ -250,15 +252,20 @@ class _StripItemState extends State<_StripItem> with PointerTint {
     final frames = widget.editor.strip.frames;
     final path = widget.item.path, negative = widget.item.negative;
     const edge = PhotoStripModel.thumbnailEdge;
-    _thumbnail = thumbnails.peek(path, edge);
+    const small = HostThumbnails.smallEdge;
+    final drawn = _thumbnail = thumbnails.peek(path, edge);
+    if (drawn == null) _thumbnail = thumbnails.peek(path, small);
     Future<void>.delayed(const Duration(milliseconds: 400), () {
       if (!mounted || widget.item.path != path) return;
-      if (_thumbnail == null) {
-        thumbnails.request(path, maxEdge: edge, wanted: () => mounted).then((image) {
-          if (mounted && image != null && widget.item.path == path) {
+      if (drawn == null) {
+        var sharp = false;
+        for (final size in [if (_thumbnail == null && HostThumbnails.hasSmall(path)) small, edge]) {
+          thumbnails.request(path, maxEdge: size, wanted: () => mounted && !sharp).then((image) {
+            if (!mounted || image == null || widget.item.path != path || sharp) return;
+            sharp = size == edge;
             setState(() => _thumbnail = image);
-          }
-        });
+          });
+        }
       }
       if (negative) {
         frames.read(path, wanted: () => mounted);
