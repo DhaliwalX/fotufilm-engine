@@ -30,7 +30,7 @@ constexpr uint32_t kEmulsionLevels       = 16u;      // Power-spaced density lev
 constexpr float    kEmulsionLevelPower   = 1.35f;    // D_k = D_max * (k / 15)^1.35 (dense toe sampling!)
 constexpr uint32_t kEmulsionSublayers    = 4u;       // Coated speed/size sublayers per record
 constexpr uint32_t kEmulsionMaxCount     = 32u;      // Max Poisson crystal count per hash cell
-constexpr uint32_t kEmulsionMarkShape    = 4u;       // Gamma(4) crystal mass mark (second moment = 1.25)
+constexpr uint32_t kEmulsionMarkShape    = 3u;       // Gamma(3) AgX crystal volume dispersion (second moment = 4/3)
 constexpr uint32_t kEmulsionStrata       = 2u;       // 3D depth-stratified half-coats (exact cumulants!)
 constexpr float    kEmulsionHexSpacingMM = 0.175f;   // 175 um hexagonal Voronoi cell spacing
 constexpr float    kAperture48RadiusMM   = 0.024f;   // Standard 48 um circular microdensitometer radius
@@ -40,16 +40,17 @@ struct EmulsionSublayer {
     bool  is_silver              = false;
     bool  use_continuous_deposit = false; // True when >18 crystals/texel -> exact monotonic compound-Poisson-Gamma
     float coated_per_mm2         = 0.0f;  // Half-coat crystal density (lambda / 2)
-    float decay_or_sigma_mm      = 0.0f;  // Jarvis diffusion length k_b (dye) or Gaussian sigma (silver), mm
-    float capacity               = 0.0f;  // Half-coat coupler pool C / 2 (dye) or local grain D = 2.0 (silver)
+    float decay_or_sigma_mm      = 0.0f;  // Base Jarvis diffusion length k_b (dye) or per-filament sigma (silver), mm
+    float capacity               = 0.0f;  // Half-coat coupler pool C / 2 (dye) or per-stratum silver D_max (silver)
     float edge                   = 1.0f;  // Peak demand / capacity for a mark-1 crystal
     float smallest_sigma_mm      = 0.0f;  // Physical lower bound on cloud/crystal length, mm
     float dye_per_cloud_mm2      = 0.0f;  // Densitometric density-area of one mark-1 crystal (D * mm^2)
-    float eccentricity_max       = 1.0f;  // Area-preserving organic aspect ratio bound (1.0 for dye, ~1.35 for silver)
-    float lobe_offset_mm         = 0.0f;  // Filamentary multi-lobe silver clump cluster radius (0 for dye clouds)
+    float eccentricity_max       = 1.0f;  // Area-preserving organic aspect ratio bound (1.0 for dye, ~1.3..1.6 for silver)
+    float lobe_offset_mm         = 0.0f;  // Sub-crystal nucleation spread (dye) or Neyman-Scott filament cluster radius (silver), mm
     uint32_t cells               = 32u;   // Periodic hash cells along one tile side (divides kEmulsionPeriodMM)
     std::array<float, kEmulsionMaxCount> count_thresholds{}; // Exact Poisson CDF thresholds for half-coat cell
     std::array<float, kEmulsionLevels>   forming_fractions{}; // Developed fraction at each of the 16 density levels
+    std::array<float, kEmulsionLevels>   level_decay_mm{};    // Reaction-diffusion coupler-depletion k_eff(level) for dye clouds, mm
 };
 
 struct EmulsionRecord {

@@ -15,12 +15,12 @@
 struct EmulsionFftParams {
     uint  mode;           // 0 = H-FWD, 1 = V-FWD+Jarvis+V-INV, 2 = H-INV+Saturate+Accum, 3 = V-FWD+Parseval48
     uint  accumulate;     // mode 0: 1=convert D->T=exp(-ln10*D); mode 2: 1=add gAccumIn; mode 3: dst row index
-    float decay_mm;       // Sublayer Jarvis diffusion length k_b in mm
+    float decay_mm;       // Sublayer Jarvis diffusion length k_eff(levelA) in mm
     float texel_mm;       // Base tile texel spacing h in mm (0.00075 mm = 0.75 um)
     float capacity;       // Half-coat coupler capacity C / 2
     float aperture_d_mm;  // Microdensitometer circular aperture diameter (0.048 mm)
     float hex_spacing_mm; // Hexagonal Voronoi spacing (0.175 mm) for seam correlation correction
-    float pad0;
+    float decay_mm_b;     // Sublayer Jarvis diffusion length k_eff(levelB) in mm (0 => use decay_mm)
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<EmulsionFftParams>     gParams;
@@ -133,16 +133,20 @@ void emulsionFft512(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
 
         runFft512(t, -1.0f);
 
-        // Apply exact continuous Jarvis MTF: (2*pi*k^2 / h^2) * [1 + (2*pi*k*f)^2]^(-3/2)
+        // Apply exact continuous Jarvis MTF independently per density level (reaction-diffusion
+        // coupler-depletion broadening: k_eff widens as local coupler is consumed at higher density):
+        //   H_lvl(f) = (2*pi*k_lvl^2 / h^2) * [1 + (2*pi*k_lvl*f)^2]^(-3/2)
         float periodMM = 512.0f * gParams.texel_mm;
         float invPeriod = 1.0f / periodMM;
         int su = (lineIdx < 256u) ? int(lineIdx) : (int(lineIdx) - 512);
         float fx = float(su) * invPeriod;
-        float twoPiK = 6.28318530718f * gParams.decay_mm;
-        float dcGain = (6.28318530718f * gParams.decay_mm * gParams.decay_mm)
-                     / max(gParams.texel_mm * gParams.texel_mm, 1e-12f);
-        // Include 1/512 inverse-FFT normalization here.
-        float scale = dcGain * (1.0f / 512.0f);
+        float kA = max(gParams.decay_mm, 0.0004f);
+        float kB = (gParams.decay_mm_b > 0.0002f) ? gParams.decay_mm_b : kA;
+        float invH2 = 1.0f / max(gParams.texel_mm * gParams.texel_mm, 1e-12f);
+        float twoPiKA = 6.28318530718f * kA;
+        float twoPiKB = 6.28318530718f * kB;
+        float scaleA = (6.28318530718f * kA * kA * invH2) * (1.0f / 512.0f);
+        float scaleB = (6.28318530718f * kB * kB * invH2) * (1.0f / 512.0f);
 
         uint idxA = t;
         uint idxB = t + 256u;
@@ -150,14 +154,16 @@ void emulsionFft512(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
         int svB = (idxB < 256u) ? int(idxB) : (int(idxB) - 512);
         float fyA = float(svA) * invPeriod;
         float fyB = float(svB) * invPeriod;
+        float f2A = fx * fx + fyA * fyA;
+        float f2B = fx * fx + fyB * fyB;
 
-        float om2A = (twoPiK * twoPiK) * (fx * fx + fyA * fyA);
-        float om2B = (twoPiK * twoPiK) * (fx * fx + fyB * fyB);
-        float hA = scale * pow(1.0f + om2A, -1.5f);
-        float hB = scale * pow(1.0f + om2B, -1.5f);
+        float hA_lvlA = scaleA * pow(1.0f + (twoPiKA * twoPiKA) * f2A, -1.5f);
+        float hA_lvlB = scaleB * pow(1.0f + (twoPiKB * twoPiKB) * f2A, -1.5f);
+        float hB_lvlA = scaleA * pow(1.0f + (twoPiKA * twoPiKA) * f2B, -1.5f);
+        float hB_lvlB = scaleB * pow(1.0f + (twoPiKB * twoPiKB) * f2B, -1.5f);
 
-        float4 fA = sFft[idxA] * hA;
-        float4 fB = sFft[idxB] * hB;
+        float4 fA = sFft[idxA] * float4(hA_lvlA, hA_lvlA, hA_lvlB, hA_lvlB);
+        float4 fB = sFft[idxB] * float4(hB_lvlA, hB_lvlA, hB_lvlB, hB_lvlB);
         GroupMemoryBarrierWithGroupSync();
 
         // Bit-reverse for fused Vertical Inverse FFT!
