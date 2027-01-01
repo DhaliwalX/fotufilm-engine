@@ -161,7 +161,7 @@ class StripFrames {
         continue;
       }
       _reading++;
-      _read(job.path).then((frame) {
+      _readWhere(job).then((frame) {
         _reads.remove(job.path);
         job.done.complete(frame);
         if (frame != null) {
@@ -172,6 +172,24 @@ class StripFrames {
         _reading--;
         _pumpReads();
       });
+    }
+  }
+
+  /// Browsing does not download a scan; one read for its own sake (an export, the roll's light)
+  /// is, and takes with it whoever browses.
+  Future<WaitingFrame?> _readWhere(_Read job) async {
+    bool browsing() => !job.wanted.contains(_always);
+    if (browsing() && (await _reach(job.path)).away && browsing()) return null;
+    return _read(job.path);
+  }
+
+  /// Whether a cloud disk has yet to download the file, and whether it is on a network disk.
+  Future<({bool away, bool network})> _reach(String path) async {
+    try {
+      final json = (await _engine!.callAside('fileReach', {'path': path})).json;
+      return (away: json['away'] == true, network: json['network'] == true);
+    } catch (_) {
+      return (away: false, network: false);
     }
   }
 
@@ -438,10 +456,17 @@ class StripFrames {
   }
 
   /// Asks what a waiting photograph's edit is kept under, so `edited` can say; a negative's
-  /// comes with its small copy.
+  /// comes with its small copy. That reads the whole file, so for one that would come over the
+  /// network the library's record says instead.
   Future<void> identify(String path) async {
     if (!available || _identities.containsKey(path) || !_identifying.add(path)) return;
     try {
+      final reach = await _reach(path);
+      if (reach.away || reach.network) {
+        _keptEdited[path] = editor.library.recordedEdited(path);
+        if (_keptEdited[path] == true) _changed(path);
+        return;
+      }
       final identity = _identities[path] = await _identity(path);
       final start = editor.keptEdits.startingEdit(identity, null, quiet: true);
       _keptEdited[path] = start.saved && _edited(start.edit, null);

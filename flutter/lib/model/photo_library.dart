@@ -226,6 +226,21 @@ class PhotoLibrary extends ChangeNotifier {
         edited: doc.edit['negative'] == null || editor.strip.frames.editedAt(doc.path) != false);
   }
 
+  /// Whether the record of the photo at `file` says it was edited.
+  bool recordedEdited(String file) {
+    final key = keyOf(file);
+    if (key == null) return false;
+    _loadRecords();
+    return records[key]?['edit'] == true;
+  }
+
+  /// The photo at `file` was opened, so it is on this computer: what could not be read of it
+  /// before is asked again.
+  void arrived(String file) {
+    thumbnails.arrived(file);
+    _infos.removeWhere((key, _) => key.startsWith('$file|'));
+  }
+
   /// Whether the photo at `file` was edited is known: its record follows.
   void noteEdited(String file, {required bool edited}) {
     final key = keyOf(file);

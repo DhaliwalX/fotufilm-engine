@@ -1,5 +1,6 @@
 // The viewport's motion: a pinch follows the view alone, the zoom commands glide, a magnified
 // photograph follows a slider, and an opened photo's picture lands on its photograph.
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
@@ -25,11 +26,15 @@ class _Engine implements EngineConnection {
   final requests = <Map<String, dynamic>>[];
   int _frame = 0;
 
+  /// Develops answer once this is done.
+  Future<void>? held;
+
   @override
   Future<EngineReply> call(String method,
       [Map<String, dynamic> params = const {}, Uint8List? payload]) async {
     if (method != 'render') return EngineReply(const {}, null);
     requests.add(params);
+    await held;
     final edge = (params['maxEdge'] as int?) ?? 2400;
     return EngineReply({
       'width': edge,
@@ -154,6 +159,33 @@ void main() {
     // At rest everything else hears of it once, and the picture is developed for the view.
     await tester.pump(const Duration(milliseconds: 130));
     expect(told, greaterThan(0));
+    await rest(tester);
+  });
+
+  testWidgets('a photograph slow to develop says so until it is on show', (tester) async {
+    final (editor, engine) = await open(photo('/a.nef', 1));
+    final develop = Completer<void>();
+    engine.held = develop.future;
+    final word = find.text('Developing a.nef…');
+    await tester.pumpWidget(window(editor));
+    editor.renderer!.schedule();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(word, findsNothing, reason: 'most are done by now');
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(word, findsOneWidget);
+
+    develop.complete();
+    await rest(tester);
+    expect(word, findsNothing);
+    // From here on the photograph is there to look at while it develops again.
+    final again = Completer<void>();
+    engine.held = again.future;
+    editor.renderer!.schedule();
+    editor.tryEdit(copyEdit(editor.active!.edit)..['stock'] = 'velvia50');
+    await tester.pump(const Duration(seconds: 1));
+    expect(word, findsNothing);
+    again.complete();
     await rest(tester);
   });
 
