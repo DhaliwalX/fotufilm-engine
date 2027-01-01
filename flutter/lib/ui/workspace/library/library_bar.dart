@@ -1,5 +1,5 @@
 // The controls that lie on the library's desk: the bar along its top, which shows and hides the
-// folders at its side, and searches, sorts, filters and zooms; and the bar at its foot while photos
+// folders at its side, imports, searches, sorts, filters and zooms; and the bar at its foot while photos
 // are picked, for what is done to them.
 import 'dart:math' show max;
 
@@ -16,6 +16,7 @@ class LibraryBar extends StatefulWidget {
     super.key,
     required this.sidebar,
     required this.onSidebar,
+    required this.imports,
     required this.filters,
     required this.onFilters,
     required this.sort,
@@ -29,6 +30,9 @@ class LibraryBar extends StatefulWidget {
   /// Whether the folders show at the side.
   final bool sidebar;
   final VoidCallback onSidebar;
+
+  /// The menu of what can be imported.
+  final List<MenuItem> Function() imports;
   final LibraryFilters filters;
   final ValueChanged<LibraryFilters> onFilters;
   final String sort;
@@ -131,6 +135,18 @@ class _LibraryBarState extends State<LibraryBar> {
                 expanded: widget.sidebar,
                 onPressed: widget.onSidebar),
           ]),
+          const SizedBox(width: 8),
+          group([
+            Builder(
+              builder: (anchor) => QuietButton(
+                  icon: 'import',
+                  label: constraints.maxWidth < 560 ? null : 'Import',
+                  radius: round,
+                  tooltip: constraints.maxWidth < 560 ? 'Import' : null,
+                  opensMenu: true,
+                  onPressed: () => showMenu(anchor, width: 190, widget.imports())),
+            ),
+          ]),
           const SizedBox(width: 12),
           Expanded(
             child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
@@ -176,7 +192,7 @@ class _LibraryBarState extends State<LibraryBar> {
               const SizedBox(width: 8),
               // What the other controls leave, which the names pass while the bar is made narrower.
               ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: max(0, constraints.maxWidth - 112)),
+                constraints: BoxConstraints(maxWidth: max(0, constraints.maxWidth - 152)),
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
                   child: group([

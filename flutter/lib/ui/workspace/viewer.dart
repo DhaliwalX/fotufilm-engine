@@ -43,6 +43,7 @@ class EditorViewer extends StatelessWidget {
     // and the picture's layers are then for: this one rests.
     final looking = editor.scan.looking;
     final doc = looking ? null : editor.active;
+    final renderer = editor.renderer;
     return ColoredBox(
       color: Palette.of(context).canvas,
       // A movie's keys while the viewer has the keyboard (video_controls.dart).
@@ -77,6 +78,7 @@ class EditorViewer extends StatelessWidget {
               if (editor.status != null)
                 StatusPill(
                     text: editor.status!,
+                    part: editor.importPart,
                     // A picture on its way here says as much.
                     waits: editor.library.handoff != null,
                     onCancel: editor.importing ? editor.cancelImport : null),
@@ -88,8 +90,24 @@ class EditorViewer extends StatelessWidget {
                   editor.printTiming.status != null)
                 StatusPill(
                   text: editor.printTiming.status!,
+                  working: editor.printTiming.busy,
                   onCancel:
                       editor.printTiming.activeTool ? editor.printTiming.cancel : null,
+                ),
+              // A photograph's first develop: until it is done there is little or nothing to see.
+              if (renderer != null &&
+                  doc != null &&
+                  editor.status == null &&
+                  editor.auto.status == null &&
+                  editor.printTiming.status == null &&
+                  editor.error == null &&
+                  !renderer.hasPicture(doc))
+                ValueListenableBuilder(
+                  valueListenable: renderer.working,
+                  builder: (_, working, _) => working
+                      ? StatusPill(
+                          key: ValueKey(doc), text: 'Developing ${doc.name}…', waits: true)
+                      : const Positioned(top: 0, left: 0, child: SizedBox.shrink()),
                 ),
               if (editor.error != null)
                 ErrorBanner(
@@ -123,7 +141,12 @@ class EditorViewer extends StatelessWidget {
         else if (doc != null && doc.isMovie)
           VideoControls(editor: editor, doc: doc),
         // Shown once it holds more than one photo. A phone's gallery stands in for it.
-        if (!editor.gallery.available) PhotoStrip(editor: editor),
+        if (!editor.gallery.available)
+          SpringPresence(
+            arriving: Springs.smooth,
+            builder: (context, shown, child) => SpringEdge(shown: shown, child: child),
+            child: editor.stripShown ? PhotoStrip(editor: editor) : null,
+          ),
       ])),
     );
   }

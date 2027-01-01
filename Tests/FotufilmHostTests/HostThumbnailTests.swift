@@ -84,11 +84,41 @@ final class HostThumbnailTests: XCTestCase {
         XCTAssertEqual(try ask(2).first, 2)
         XCTAssertEqual(try ask(3).first, 2)
         XCTAssertEqual(draws, 2)
+        XCTAssertEqual(cache.kept(of: file, maxEdge: 128)?.pixels.first, 2)
+        XCTAssertNil(cache.kept(of: file, maxEdge: 96))
+        XCTAssertNil(cache.kept(of: file, maxEdge: 640))
         XCTAssertEqual(try ask(4, maxEdge: 640).first, 4)
         try Data("a longer scan".utf8).write(to: file)
         XCTAssertEqual(try ask(5).first, 5)
         cache.trim(to: 0)
         XCTAssertEqual(try ask(6).first, 6)
+    }
+
+    /// A file here is read as it always was; only one a cloud disk has yet to download is left alone.
+    func testAFileHereIsWithinReach() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fotufilm-reach-\(UUID().uuidString).jpg")
+        try writeRamp(to: url, width: 600, height: 300, orientation: 1)
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertFalse(HostFileReach.isAway(url))
+        XCTAssertFalse(HostFileReach.isOnNetwork(url))
+    }
+
+    /// The system's picture, which stands for a file that is not downloaded, within the size asked.
+    func testTheSystemsPictureIsBounded() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fotufilm-system-\(UUID().uuidString).jpg")
+        try writeRamp(to: url, width: 600, height: 300, orientation: 6)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let picture: ThumbnailPixels.Picture
+        do {
+            picture = try ImageIOThumbnailer().thumbnail(ofAway: url, maxEdge: 160)
+        } catch {
+            throw XCTSkip("The system draws no thumbnails here: \(error)")
+        }
+        XCTAssertLessThanOrEqual(max(picture.width, picture.height), 160)
+        XCTAssertGreaterThan(picture.height, picture.width)
+        XCTAssertEqual(picture.pixels.count, picture.width * picture.height * 4)
     }
 
     /// Larger ones are kept packed, and come back the size and very nearly the colours they were.

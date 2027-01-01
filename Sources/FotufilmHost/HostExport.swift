@@ -24,15 +24,17 @@ enum HostMetadataPolicy: String, CaseIterable {
 /// the extended-linear Display P3 HDR master (and optional legacy HLG companion).
 struct HostStill {
     enum Pixels {
-        /// Dithered 8-bit Display P3 with its sRGB transfer, RGBA.
+        /// Dithered 8 bits a channel in the still's colour space, RGBA.
         case display8([UInt8])
-        /// 16-bit Display P3 with its sRGB transfer, RGBA.
+        /// 16 bits a channel in the still's colour space, RGBA.
         case display16([UInt16])
     }
 
     var pixels: Pixels
     var width: Int
     var height: Int
+    /// What `pixels` are written in: Display P3 but for a standard-range export asked for in another.
+    var colorSpace = StillColorSpace.displayP3
     /// Extended-linear Display P3 RGBA (`1.0` = 203-nit diffuse white, values > 1.0 = HDR headroom),
     /// bypassing HLG's 2.3-stop cap for ISO 21496-1 gain maps (HEIC/JPEG), 16-bit cICP PNG,
     /// AVIF, JXL, OpenEXR, and 32-bit float TIFF.
@@ -89,6 +91,23 @@ enum HostExport {
             }
         }
         return encoded
+    }
+
+    /// Display-linear light through the preview's shoulder into another colour space's signals, at
+    /// 16 bits a channel or dithered to 8.
+    static func pixels(linear: [Float], width: Int, height: Int, knee: Float,
+                       in space: StillColorSpace, deep: Bool, seed: UInt32) -> HostStill.Pixels {
+        var signals = linear
+        space.encode(linearDisplayP3: &signals, width: width, height: height, knee: knee)
+        if deep { return .display16(signal16(signals, width: width, height: height)) }
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        signals.withUnsafeBufferPointer { signals in
+            pixels.withUnsafeMutableBytes {
+                DisplayEncoding.quantize8(encoded: signals, rows: 0..<height, width: width,
+                                          into: $0.baseAddress!, rowBytes: width * 4, seed: seed)
+            }
+        }
+        return .display8(pixels)
     }
 
     /// 16 bits a channel of signals the engine has already encoded, as a Cineon Log scan's code

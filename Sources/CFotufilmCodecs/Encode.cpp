@@ -1,4 +1,4 @@
-// Stills as the Mac app writes them: Display P3 RGB with the Display P3 profile, the kept Exif
+// Stills as the Mac app writes them: RGB with its colour space's profile, the kept Exif
 // record, PNG and TIFF at 8 or 16 bits, JPEG and HEIC at 8 bits. A TIFF carries only the Exif
 // record's text fields (camera, software, date, artist, copyright); the others carry it whole.
 // Apple platforms decode and encode through ImageIO; this target builds empty there.
@@ -51,12 +51,12 @@ std::vector<uint8_t> exifMarker(const std::vector<uint8_t> &exif) {
 } // namespace
 
 void encodePNG(const std::string &path, const uint8_t *rgb, int bits, uint32_t width,
-               uint32_t height, const std::vector<uint8_t> &exif) {
+               uint32_t height, const StillProfile &profile, const std::vector<uint8_t> &exif) {
     File file = create(path);
     std::vector<png_bytep> rows(height);
     const size_t rowBytes = size_t(width) * 3 * (bits / 8);
     for (uint32_t y = 0; y < height; ++y) rows[y] = const_cast<png_bytep>(rgb + rowBytes * y);
-    const auto &icc = displayP3Profile();
+    const auto &icc = profile.icc;
     png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
     png_infop info = png ? png_create_info_struct(png) : nullptr;
     if (!info) {
@@ -71,7 +71,7 @@ void encodePNG(const std::string &path, const uint8_t *rgb, int bits, uint32_t w
     png_init_io(png, file.get());
     png_set_IHDR(png, info, width, height, bits, PNG_COLOR_TYPE_RGB, PNG_INTERLACE_NONE,
                  PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
-    png_set_iCCP(png, info, "Display P3", PNG_COMPRESSION_TYPE_BASE, icc.data(),
+    png_set_iCCP(png, info, profile.name, PNG_COMPRESSION_TYPE_BASE, icc.data(),
                  png_uint_32(icc.size()));
     if (!exif.empty())
         png_set_eXIf_1(png, info, png_uint_32(exif.size()), const_cast<png_bytep>(exif.data()));
@@ -84,9 +84,9 @@ void encodePNG(const std::string &path, const uint8_t *rgb, int bits, uint32_t w
 }
 
 void encodeJPEG(const std::string &path, const uint8_t *rgb, uint32_t width, uint32_t height,
-                float quality, const std::vector<uint8_t> &exif) {
+                float quality, const StillProfile &profile, const std::vector<uint8_t> &exif) {
     File file = create(path);
-    const auto &icc = displayP3Profile();
+    const auto &icc = profile.icc;
     const std::vector<uint8_t> marker = exif.empty() ? std::vector<uint8_t>() : exifMarker(exif);
     if (marker.size() > 65533) throw Failure("The Exif record is too large for a JPEG.");
     jpeg_compress_struct info;
@@ -129,11 +129,12 @@ void encodeJPEG(const std::string &path, const uint8_t *rgb, uint32_t width, uin
 }
 
 void encodeTIFF(const std::string &path, const uint8_t *rgb, int bits, uint32_t width,
-                uint32_t height, const std::vector<std::pair<uint16_t, std::string>> &text) {
+                uint32_t height, const StillProfile &profile,
+                const std::vector<std::pair<uint16_t, std::string>> &text) {
     TIFFSetWarningHandler(nullptr);
     TIFF *tiff = TIFFOpen(path.c_str(), "w");
     if (!tiff) throw Failure("The image could not be written to " + path + ".");
-    const auto &icc = displayP3Profile();
+    const auto &icc = profile.icc;
     TIFFSetField(tiff, TIFFTAG_IMAGEWIDTH, width);
     TIFFSetField(tiff, TIFFTAG_IMAGELENGTH, height);
     TIFFSetField(tiff, TIFFTAG_BITSPERSAMPLE, bits);
@@ -186,7 +187,7 @@ bool avifEncodes() {
 namespace {
 
 void encodeHEIFWithFormat(const std::string &path, const uint8_t *rgb, uint32_t width,
-                          uint32_t height, float quality, const std::vector<uint8_t> &exif,
+                          uint32_t height, float quality, const StillProfile &profile, const std::vector<uint8_t> &exif,
                           int compressionFormat, const char *label) {
 #ifdef FFC_HAS_HEIF
     struct Resources {
@@ -217,13 +218,13 @@ void encodeHEIFWithFormat(const std::string &path, const uint8_t *rgb, uint32_t 
     uint8_t *plane = heif_image_get_plane(heif.image, heif_channel_interleaved, &stride);
     for (uint32_t y = 0; y < height; ++y)
         std::memcpy(plane + size_t(stride) * y, rgb + size_t(width) * 3 * y, size_t(width) * 3);
-    const auto &icc = displayP3Profile();
+    const auto &icc = profile.icc;
     check(heif_image_set_raw_color_profile(heif.image, "prof", icc.data(), icc.size()));
     check(heif_context_encode_image(heif.context, heif.image, heif.encoder, nullptr, &heif.handle));
     if (!exif.empty()) check(heif_context_add_exif_metadata(heif.context, heif.handle, exif.data(), int(exif.size())));
     check(heif_context_write_to_file(heif.context, path.c_str()));
 #else
-    (void)path; (void)rgb; (void)width; (void)height; (void)quality; (void)exif;
+    (void)path; (void)rgb; (void)width; (void)height; (void)quality; (void)profile; (void)exif;
     (void)compressionFormat;
     throw Failure(std::string("This build writes no ") + label + " files.");
 #endif
@@ -232,20 +233,20 @@ void encodeHEIFWithFormat(const std::string &path, const uint8_t *rgb, uint32_t 
 } // namespace
 
 void encodeHEIF(const std::string &path, const uint8_t *rgb, uint32_t width, uint32_t height,
-                float quality, const std::vector<uint8_t> &exif) {
+                float quality, const StillProfile &profile, const std::vector<uint8_t> &exif) {
 #ifdef FFC_HAS_HEIF
-    encodeHEIFWithFormat(path, rgb, width, height, quality, exif, heif_compression_HEVC, "HEIC");
+    encodeHEIFWithFormat(path, rgb, width, height, quality, profile, exif, heif_compression_HEVC, "HEIC");
 #else
-    encodeHEIFWithFormat(path, rgb, width, height, quality, exif, 0, "HEIC");
+    encodeHEIFWithFormat(path, rgb, width, height, quality, profile, exif, 0, "HEIC");
 #endif
 }
 
 void encodeAVIF(const std::string &path, const uint8_t *rgb, uint32_t width, uint32_t height,
-                float quality, const std::vector<uint8_t> &exif) {
+                float quality, const StillProfile &profile, const std::vector<uint8_t> &exif) {
 #ifdef FFC_HAS_HEIF
-    encodeHEIFWithFormat(path, rgb, width, height, quality, exif, heif_compression_AV1, "AVIF");
+    encodeHEIFWithFormat(path, rgb, width, height, quality, profile, exif, heif_compression_AV1, "AVIF");
 #else
-    encodeHEIFWithFormat(path, rgb, width, height, quality, exif, 0, "AVIF");
+    encodeHEIFWithFormat(path, rgb, width, height, quality, profile, exif, 0, "AVIF");
 #endif
 }
 

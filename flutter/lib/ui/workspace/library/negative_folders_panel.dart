@@ -82,6 +82,7 @@ class _NegativeFoldersPanelState extends State<NegativeFoldersPanel> {
         library: library,
         scope: _activeScope(),
         onSelect: _select,
+        imports: () => libraryImports(widget.editor, library.show),
         inEditor: true,
       );
 }

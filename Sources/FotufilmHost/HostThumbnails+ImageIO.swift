@@ -2,6 +2,9 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+#if canImport(QuickLookThumbnailing)
+import QuickLookThumbnailing
+#endif
 
 /// Thumbnails read by ImageIO: the small picture a camera left in the file where that is large
 /// enough, else a RAW's or JPEG's embedded preview, else the image reduced while it is read; turned
@@ -44,6 +47,32 @@ struct ImageIOThumbnailer: HostThumbnailer {
         }
         return picture
     }
+
+    #if canImport(QuickLookThumbnailing)
+    /// The system's own picture of the file, which a cloud disk supplies for one it has not
+    /// downloaded.
+    func thumbnail(ofAway url: URL, maxEdge: Int) throws -> ThumbnailPixels.Picture {
+        let request = QLThumbnailGenerator.Request(
+            fileAt: url, size: CGSize(width: maxEdge, height: maxEdge), scale: 1,
+            representationTypes: [.lowQualityThumbnail, .thumbnail])
+        let answer = SystemThumbnail(), answered = DispatchSemaphore(value: 0)
+        QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { representation, _ in
+            answer.image = representation?.cgImage
+            answered.signal()
+        }
+        guard answered.wait(timeout: .now() + 15) == .success else {
+            QLThumbnailGenerator.shared.cancel(request)
+            throw HostEngine.Failure(description: "No picture of \(url.lastPathComponent) came.")
+        }
+        guard let picture = answer.image.flatMap({ drawn($0, maxEdge: maxEdge) }) else {
+            throw HostEngine.Failure(description: "\(url.lastPathComponent) is not downloaded.")
+        }
+        return picture
+    }
+
+    /// Written before its semaphore is signalled and read after.
+    private final class SystemThumbnail: @unchecked Sendable { var image: CGImage? }
+    #endif
 
     func packed(_ picture: ThumbnailPixels.Picture) -> Data? {
         let data = NSMutableData()

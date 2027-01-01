@@ -143,13 +143,21 @@ int32_t ffc_raw_camera_brightness(const char *path, const float *linear_rec2020_
 /* Whether this build writes `mime` ("image/png", "image/jpeg", "image/tiff", "image/heic"). */
 int32_t ffc_can_encode(const char *mime);
 
-/* Writes Display P3 RGBA (8 or 16 bits per sample, host order, sRGB transfer; alpha is ignored)
- * to `path` with the Display P3 profile, quality 0-1 for the lossy formats, and the Exif record
+/* What the pixels handed to `ffc_encode` are written in: the profile the file carries. */
+enum {
+    FFC_COLOR_DISPLAY_P3 = 0,
+    FFC_COLOR_SRGB = 1,
+    FFC_COLOR_ADOBE_RGB = 2,
+    FFC_COLOR_PROPHOTO_RGB = 3,
+};
+
+/* Writes RGBA already in `color` (8 or 16 bits per sample, host order; alpha is ignored)
+ * to `path` with that space's profile, quality 0-1 for the lossy formats, and the Exif record
  * `exif` (as ffc_capture holds it, may be NULL) without its orientation, pixel size, thumbnail
  * and maker notes, and without GPS unless `keep_location`. Returns 0 on success. */
 int32_t ffc_encode(const char *path, const char *mime, const void *rgba, int32_t bits,
-                   uint32_t width, uint32_t height, float quality, const uint8_t *exif,
-                   size_t exif_length, int32_t keep_location, char *error, size_t error_size);
+                   uint32_t width, uint32_t height, float quality, int32_t color,
+                   const uint8_t *exif, size_t exif_length, int32_t keep_location, char *error, size_t error_size);
 
 #ifdef __cplusplus
 }

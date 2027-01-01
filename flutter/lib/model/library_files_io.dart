@@ -14,7 +14,7 @@ final libraryFilesAvailable = !Platform.isAndroid;
 
 /// A folder chosen in the system's folder panel, or null when it was dismissed.
 Future<String?> chooseFolder() async {
-  final path = await getDirectoryPath(confirmButtonText: 'Add Folder');
+  final path = await getDirectoryPath(confirmButtonText: 'Import Folder');
   return path == null ? null : editorPath(path);
 }
 

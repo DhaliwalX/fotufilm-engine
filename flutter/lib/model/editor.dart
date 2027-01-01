@@ -8,6 +8,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 
+import '../app/host_window.dart';
 import '../engine/engine.dart';
 import '../engine/presenter.dart';
 import 'app_dialogs.dart';
@@ -20,6 +21,7 @@ import 'document.dart';
 import 'edit.dart';
 import 'edit_history.dart';
 import 'export.dart';
+import 'file_arrival.dart';
 import 'film_packs.dart';
 import 'film_suggestion.dart';
 import 'film_types.dart';
@@ -28,6 +30,7 @@ import 'gallery.dart';
 import 'histogram.dart';
 import 'kept_edits.dart';
 import 'lens.dart';
+import 'library_files.dart' show libraryFilesAvailable;
 import 'negatives.dart';
 import 'panel_layout.dart';
 import 'photo_library.dart';
@@ -293,6 +296,16 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   /// negative, or the films and presets beside a photograph where they are kept there.
   bool sidebarOpen = true;
   bool inspectorOpen = true;
+
+  /// Whether every panel around the picture is put away: the sidebar, the inspector with its rail
+  /// and the photo strip. Each keeps whether it is open, and comes back that way.
+  bool panelsHidden = false;
+
+  /// Whether the inspector is on show, rather than its rail or nothing.
+  bool get inspectorShown => inspectorOpen && !panelsHidden;
+
+  /// Whether the photo strip is on show, once it has photos to go between.
+  bool get stripShown => settings.get<bool>('photoStrip') != false && !panelsHidden;
   bool histogramOpen = false;
 
   /// Whether the Lightroom-style HDR histogram card is docked at the top of the right inspector.
@@ -434,9 +447,35 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   bool get importing => status != null && _importStatus == status;
   String? _importStatus;
 
+  /// How much of the file being opened has come from a slow disk, 0 to 1; null while unknown.
+  double? get importPart => importing ? _importPart : null;
+  double? _importPart;
+
+  /// Reads a file ahead of the engine, for [importPart]; null leaves files to the engine alone.
+  @visibleForTesting
+  Future<Future<void> Function()?> Function(String path,
+      {required bool whole,
+      required void Function(double? part) onPart,
+      required bool Function() cancelled,
+      required Future<double?> Function(String path) downloaded})? readAhead;
+
   void cancelImport() {
     _cancelledImports = _imports;
     _set(() => status = null);
+  }
+
+  /// Runs `work`, what opening `name` waits for before its file is read, and says so meanwhile:
+  /// on a cloud or network disk it can take as long as the file. Null once Cancel stopped it.
+  Future<T?> beforeOpening<T>(String name, Future<T> Function() work) async {
+    final run = ++_imports;
+    _importPart = null;
+    _set(() => status = _importStatus = 'Opening $name…');
+    try {
+      final answer = await work();
+      return run <= _cancelledImports ? null : answer;
+    } finally {
+      if (run == _imports) _set(() => status = null);
+    }
   }
 
   @override
@@ -626,6 +665,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
             : await NativePresenter.attachWeb();
       }
       this.engine = engine;
+      if (engine.opensPaths && libraryFilesAvailable) readAhead = bringIn;
       renderer = Renderer(engine: engine, catalogue: catalogue, host: this, presenter: presenter);
       if (presenter != null && address == null) {
         displayHeadroom = presenter!.displayHeadroom;
@@ -754,8 +794,12 @@ class EditorModel extends ChangeNotifier implements RenderHost {
         continue;
       }
       status = _importStatus = 'Opening ${file.name}…';
+      _importPart = null;
       notifyListeners();
+      Future<void> Function()? close;
       try {
+        close = await _readAhead(engine, file, run);
+        if (cancelled()) break;
         var answer = await _import(engine, file, negative: asNegative);
         if (cancelled()) {
           await _letGo(engine, answer);
@@ -775,6 +819,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
           }
           strip.readAs(key, negative: true);
         }
+        if (file.path case final path?) library.arrived(path);
         final json = answer.json;
         final waiting = strip.frames.peek(key);
         // A new scan starts as a negative, as its roll reads; one opened before keeps the edit
@@ -799,6 +844,8 @@ class EditorModel extends ChangeNotifier implements RenderHost {
       } catch (e) {
         failed.add(file);
         failures.add('${file.name} could not be opened. $e');
+      } finally {
+        await close?.call();
       }
     }
     if (failed.isNotEmpty) {
@@ -808,6 +855,23 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     // A later opening's status stays.
     if (run == _imports) status = null;
     notifyListeners();
+  }
+
+  /// Reads `file` ahead for the opening `run`, and answers what closes it once it is imported.
+  /// The engine is free for the photographs already open meanwhile.
+  Future<Future<void> Function()?> _readAhead(
+      EngineConnection engine, PhotoFile file, int run) async {
+    final path = file.path;
+    if (!engine.opensPaths || path == null) return null;
+    int? percent(double? part) => part == null ? null : (part * 100).floor();
+    return readAhead?.call(path,
+        whole: !isVideoName(path),
+        cancelled: () => run <= _cancelledImports,
+        downloaded: HostWindow.downloadedPart,
+        onPart: (part) {
+          if (run != _imports || percent(part) == percent(_importPart)) return;
+          _set(() => _importPart = part);
+        });
   }
 
   Future<EngineReply> _import(EngineConnection engine, PhotoFile file,
@@ -882,6 +946,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     final run = ++_imports;
     bool gone() => run <= _cancelledImports || !documents.contains(from);
     status = _importStatus = 'Opening ${from.name}…';
+    _importPart = null;
     notifyListeners();
     try {
       final answer = await _import(engine, file, negative: negative);
@@ -1174,6 +1239,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   void setPanel(Panel next) {
     if (next == Panel.pipeline && !supportsPipelineStages) return;
     if (!next.isTool) _stageChosen = true;
+    setPanelsHidden(false);
     _showPanel(next);
   }
 
@@ -1207,13 +1273,15 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   /// Whether the films and presets are on show: under the Film & Lab stage's card, in the sidebar,
   /// or in the compact layout's dock. A scanned negative's film is chosen in its reading.
   bool get filmsShown =>
+      !panelsHidden &&
       !isNegative(edit) &&
       (filmsBeside
           ? active != null && sidebarOpen
           : filmOpen && (layout.compact || (inspectorOpen && panel == Panel.film)));
 
   /// Whether a scanned negative's folders are on show beside it.
-  bool get foldersShown => !layout.compact && isNegative(edit) && sidebarOpen;
+  bool get foldersShown =>
+      !panelsHidden && !layout.compact && isNegative(edit) && sidebarOpen;
 
   /// Whether the picture has the sidebar beside it.
   bool get sidebarShown => foldersShown || (filmsBeside && filmsShown);
@@ -1242,6 +1310,29 @@ class EditorModel extends ChangeNotifier implements RenderHost {
       if (value && photograph) sidebarOpen = true;
     });
     renderer?.schedule();
+  }
+
+  /// Whether there is a photograph to clear the panels from, or panels to bring back. A phone's
+  /// editor has none of them.
+  bool get canHidePanels => !gallery.phone && (active != null || panelsHidden);
+
+  /// Puts every panel away, or brings back those that were open.
+  void setPanelsHidden(bool value) {
+    if (value == panelsHidden) return;
+    endEdit();
+    _tried = null;
+    _set(() => panelsHidden = value);
+    // The films' and presets' pictures develop while they are on show.
+    renderer?.schedule();
+  }
+
+  /// Shows or hides the photo strip, for the next visit too. While every panel is away it brings
+  /// them back, the strip with them.
+  void toggleStrip() {
+    final shown = stripShown;
+    settings.set('photoStrip', !shown);
+    _set(() {});
+    if (!shown) setPanelsHidden(false);
   }
 
   void toggleInspector() {

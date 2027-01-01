@@ -31,6 +31,9 @@ class HostThumbnails {
   }
   final Set<String> _none = {};
 
+  /// Those drawn without the file, which a cloud disk had not downloaded.
+  final Set<String> _away = {};
+
   /// The jobs waiting, the last asked for at the end, those that take a moment apart from the rest.
   /// One asked for again is put there once more, and its earlier place, whose turn has gone by, is
   /// passed over.
@@ -105,6 +108,15 @@ class HostThumbnails {
     final prefix = '$path|';
     [for (final key in _cache.keys) if (key.startsWith(prefix)) key].forEach(_drop);
     _none.removeWhere((key) => key.startsWith(prefix));
+    _away.removeWhere((key) => key.startsWith(prefix));
+  }
+
+  /// The file was read, so it is here: what stood in for it is drawn again from it.
+  void arrived(String path) {
+    final prefix = '$path|';
+    if (_away.any((key) => key.startsWith(prefix)) || _none.any((key) => key.startsWith(prefix))) {
+      forget(path);
+    }
   }
 
   void _enqueue(_Job job) {
@@ -177,6 +189,7 @@ class HostThumbnails {
       final width = (answer.json['width'] as num?)?.toInt() ?? 0;
       final height = (answer.json['height'] as num?)?.toInt() ?? 0;
       if (pixels == null || width <= 0 || height <= 0) return null;
+      if (answer.json['away'] == true) _away.add(job.key);
       return await _image(pixels, width, height);
     } catch (_) {
       return null;
