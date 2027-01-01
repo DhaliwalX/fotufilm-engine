@@ -632,7 +632,7 @@ final class LayeredConstructionControlTests: XCTestCase {
 
     func testDiffusePressurePlateConservesEnergyAndLiftsInnerDisk() throws {
         var base = TransportFixtures.stack
-        base.rearReflectance = [0.65]
+        base.rearPlateReflectance = [0.65]
 
         var diffuse = base
         diffuse.rearPlateGapMM = 0.05
