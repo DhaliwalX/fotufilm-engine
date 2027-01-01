@@ -556,15 +556,16 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
                           ),
                   ),
                 ),
-                // The picked photos' bar keeps to the middle of the desk that is left.
+                // The picked photos' bar keeps to the desk that is left.
                 SpringBuilder(
-                  value: left - right,
-                  spring: Springs.smooth,
-                  builder: (context, over, child) => Positioned(
-                    left: 12 + math.max(0, over),
-                    right: 12 + math.max(0, -over),
-                    bottom: 16,
-                    child: child!,
+                  value: left,
+                  within: .25,
+                  builder: (context, left, bar) => SpringBuilder(
+                    value: right,
+                    within: .25,
+                    builder: (context, right, bar) =>
+                        Positioned(left: left + 12, right: right + 12, bottom: 16, child: bar!),
+                    child: bar,
                   ),
                   child: SpringPresence(
                     arriving: Springs.smooth,
