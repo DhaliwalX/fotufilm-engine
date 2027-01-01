@@ -8,6 +8,7 @@
 //   SpringPresence                   something that springs in when it comes and out when it goes
 //   SpringSize                       a box that springs to the size of what it holds
 //   SpringEdge                       a bar that comes in from an edge, pushing what is beside it
+//   SpringSlot, SpringSwap           a control in a row that comes and goes, and one in another's place
 //   SpringOpacity, SpringColor       a fade, and a colour that changes
 //   SpringLoop                       what goes on until something is done, pull after pull
 //   SpringRect                       a rectangle that springs to where it is wanted
@@ -252,14 +253,17 @@ class _SpringPresenceState extends State<SpringPresence> with SingleTickerProvid
 }
 
 /// Something at an edge of the window that takes its room by how far in it is, `shown` of its own
-/// height: what is beside it is attached to it, and moves as it does. It slides in from beyond the
-/// edge, the bottom one unless `top`. A spring that passes its mark takes that much more room, which
-/// `color` fills.
+/// height, or of its width at a `side`: what is beside it is attached to it, and moves as it does.
+/// It slides in from beyond the edge, the bottom one unless `top` or `side`. A spring that passes
+/// its mark takes that much more room, which `color` fills.
 class SpringEdge extends StatelessWidget {
   const SpringEdge(
-      {super.key, required this.shown, this.top = false, this.color, required this.child});
+      {super.key, required this.shown, this.top = false, this.side, this.color, required this.child});
   final Animation<double> shown;
   final bool top;
+
+  /// The left or the right edge.
+  final AxisDirection? side;
   final Color? color;
   final Widget child;
 
@@ -271,9 +275,80 @@ class SpringEdge extends StatelessWidget {
         animation: shown,
         child: child,
         builder: (context, child) => Align(
-          alignment: top ? Alignment.bottomCenter : Alignment.topCenter,
-          heightFactor: math.max(0, shown.value),
+          alignment: switch (side) {
+            AxisDirection.left => Alignment.topRight,
+            AxisDirection.right => Alignment.topLeft,
+            _ => top ? Alignment.bottomCenter : Alignment.topCenter,
+          },
+          widthFactor: side == null ? null : math.max(0, shown.value),
+          heightFactor: side == null ? math.max(0, shown.value) : null,
           child: child,
+        ),
+      ),
+    ),
+  );
+}
+
+/// Something in a row that is there or not: the row opens for it as it fades in, and closes after it.
+class SpringSlot extends StatelessWidget {
+  const SpringSlot({super.key, required this.child});
+  final Widget? child;
+
+  @override
+  Widget build(BuildContext context) => SpringPresence(
+    arriving: Springs.smooth,
+    builder: (context, shown, child) => FadeTransition(
+      opacity: shown.drive(springUnit),
+      child: AnimatedBuilder(
+        animation: shown,
+        child: child,
+        builder: (context, child) => ClipRect(
+          clipBehavior: shown.value == 1 ? Clip.none : Clip.hardEdge,
+          child: Align(widthFactor: math.max(0, shown.value), child: child),
+        ),
+      ),
+    ),
+    child: child,
+  );
+}
+
+/// What gives its place in a bar to something else: without `shown` it has moved up out of it as it
+/// faded, keeping its room and its state. [SpringSwap.comes] is what comes in from below meanwhile.
+class SpringSwap extends StatelessWidget {
+  const SpringSwap({super.key, required this.shown, required this.child});
+  final bool shown;
+  final Widget child;
+
+  static const _way = 10.0;
+
+  /// Something there only while it has the place, or null.
+  static Widget comes({required Widget? child}) => SpringPresence(
+    arriving: Springs.smooth,
+    builder: (context, shown, child) => AnimatedBuilder(
+      animation: shown,
+      child: child,
+      builder: (context, child) => _moved(shown.value, _way, child!),
+    ),
+    child: child,
+  );
+
+  static Widget _moved(double shown, double way, Widget child) => Opacity(
+    opacity: shown.clamp(0.0, 1.0),
+    child: Transform.translate(offset: Offset(0, way * (1 - shown)), child: child),
+  );
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    ignoring: !shown,
+    child: ExcludeFocus(
+      excluding: !shown,
+      child: ExcludeSemantics(
+        excluding: !shown,
+        child: SpringBuilder(
+          value: shown ? 1 : 0,
+          spring: Springs.smooth,
+          child: child,
+          builder: (context, value, child) => _moved(value, -_way, child!),
         ),
       ),
     ),

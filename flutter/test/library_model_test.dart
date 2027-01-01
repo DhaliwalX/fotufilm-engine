@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fotufilm_flutter/model/catalogue.dart';
+import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/library_files.dart';
 import 'package:fotufilm_flutter/model/library_model.dart';
 
@@ -10,6 +12,8 @@ LibraryPhoto photo(String path, {int modified = 0, String folder = 'f'}) =>
 List<String> names(List<LibraryPhoto> photos) => [for (final p in photos) p.path];
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test('names sort naturally, a raw beside its JPEG', () {
     final photos = [photo('IMG_10.jpg'), photo('IMG_9.jpg'), photo('IMG_9.arw'), photo('Photo 2.jpg'), photo('Photo.jpg')];
     expect(names(sortedPhotos([photos], const {}, 'name')),
@@ -28,9 +32,41 @@ void main() {
     final photos = [photo('a.jpg'), photo('roll/b.jpg'), photo('roll/deep/c.jpg'), photo('rolls/d.jpg')];
     final records = {'f/roll/b.jpg': {'rating': 3, 'edit': '{}'}};
     expect(names(filteredPhotos(photos, records, path: 'roll')), ['roll/b.jpg', 'roll/deep/c.jpg']);
-    expect(names(filteredPhotos(photos, records, search: 'DEEP')), ['roll/deep/c.jpg']);
-    expect(names(filteredPhotos(photos, records, minRating: 2)), ['roll/b.jpg']);
-    expect(names(filteredPhotos(photos, records, editedOnly: true)), ['roll/b.jpg']);
+    expect(names(filteredPhotos(photos, records, filters: const LibraryFilters(search: 'DEEP'))), ['roll/deep/c.jpg']);
+    expect(names(filteredPhotos(photos, records, filters: const LibraryFilters(minRating: 2))), ['roll/b.jpg']);
+    expect(names(filteredPhotos(photos, records, filters: const LibraryFilters(editedOnly: true))), ['roll/b.jpg']);
+  });
+
+  test('filters narrow by flag and by whether a photo was exported', () {
+    final photos = [for (final name in ['a', 'b', 'c', 'd']) photo('$name.jpg')];
+    final records = {
+      'f/a.jpg': {'flag': 'flagged', 'exported': true},
+      'f/b.jpg': {'flag': 'rejected'},
+      'f/c.jpg': {'flag': 'flagged'},
+    };
+    List<String> left(LibraryFilters filters) =>
+        names(filteredPhotos(photos, records, filters: filters));
+    const none = LibraryFilters();
+    final flagged = none.flagToggled(PhotoFlag.flagged);
+    expect(left(flagged), ['a.jpg', 'c.jpg']);
+    expect(left(flagged.flagToggled(PhotoFlag.unflagged)), ['a.jpg', 'c.jpg', 'd.jpg']);
+    expect(left(none.flagToggled(PhotoFlag.rejected)), ['b.jpg']);
+    expect(left(none.exportedIs(true)), ['a.jpg']);
+    expect(left(flagged.exportedIs(false)), ['c.jpg']);
+    // Another filter changed keeps these.
+    expect(left(flagged.exportedIs(false).but(search: 'a')), isEmpty);
+    expect([for (final (name, _) in flagged.exportedIs(false).each.values) ?name],
+        ['Flagged', 'Not exported']);
+    expect(flagged.exportedIs(false).each['exported']!.$2.exported, isNull);
+    expect(flagged.flagToggled(PhotoFlag.flagged).chosen, isFalse);
+  });
+
+  test('the keyboard goes on to the next photo left', () {
+    final photos = [for (final name in ['a', 'b', 'c', 'd']) photo('$name.jpg')];
+    expect(nextLeft(photos, {'f/a.jpg', 'f/b.jpg', 'f/d.jpg'}, 'f/b.jpg'), 'f/b.jpg');
+    expect(nextLeft(photos, {'f/a.jpg', 'f/d.jpg'}, 'f/b.jpg'), 'f/d.jpg');
+    expect(nextLeft(photos, {'f/a.jpg', 'f/b.jpg'}, 'f/d.jpg'), 'f/b.jpg');
+    expect(nextLeft(photos, const {}, 'f/a.jpg'), isNull);
   });
 
   test('the folder tree counts photos in each subfolder and below', () {
@@ -50,9 +86,6 @@ void main() {
     expect(s.anchor, 'f/b.jpg');
     s = nextSelection(photos, s, 'f/c.jpg', toggle: true);
     expect(s.selected, {'f/b.jpg', 'f/d.jpg'});
-    expect(steppedKey(photos, 'f/b.jpg', 2), 'f/d.jpg');
-    expect(steppedKey(photos, 'f/b.jpg', -10), 'f/a.jpg');
-    expect(steppedKey(photos, null, 1), 'f/a.jpg');
     expect(names(menuTargets(photos, s.selected, 'f/d.jpg')), ['b.jpg', 'd.jpg']);
     expect(names(menuTargets(photos, s.selected, 'f/a.jpg')), ['a.jpg']);
   });
@@ -73,6 +106,34 @@ void main() {
     expect(folderItems('/p/z.png', [('a.png', 1, 0)]), ['/p/z.png']);
     expect(stripPath('/home/someone/Pictures/a.png'), '~/Pictures/a.png');
     expect(stripPath('/folders/k3x9/Roll 1/a.png'), 'Roll 1/a.png');
+  });
+
+  test('a rename keeps the extension, which would otherwise take the photo out of the library',
+      () async {
+    final root = Directory.systemTemp.createTempSync('fotufilm-rename-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final file = File('${root.path}/one.jpg')..createSync();
+    final library = EditorModel(await Catalogue.load()).library..error = 'An earlier fault.';
+    final to = await library.renameAt(file.path, 'Harbour v1.2');
+    expect((to, library.error), ('${root.path}/Harbour v1.2.jpg', null));
+    expect(await library.renameAt(to!, 'three.JPEG'), '${root.path}/three.JPEG');
+  });
+
+  test('a place counts a folder inside another of its kind once', () async {
+    final library = EditorModel(await Catalogue.load()).library;
+    LibraryFolder folder(String path, int photos, {bool negative = false}) =>
+        LibraryFolder(id: path, path: path, name: path, added: 1, negative: negative)
+          ..photos = [
+            for (var i = 0; i < photos; i++)
+              LibraryPhoto(folderId: path, root: path, path: '$i.jpg', size: 1, modified: 1),
+          ];
+    library.folders.addAll([
+      folder('/trips/japan', 2),
+      folder('/trips', 5),
+      folder('/trips 2', 1),
+      folder('/trips/roll', 3, negative: true),
+    ]);
+    expect((library.countOf(allPhotos), library.countOf(allNegatives)), (6, 3));
   });
 
   test('names a folder can hold', () {

@@ -13,7 +13,7 @@ import FotufilmCore
 import FotufilmImaging
 #endif
 
-/// Stills through ImageIO and `HDRStillEncoderApple`: Display P3 SDR files carrying the source's
+/// Stills through ImageIO and `HDRStillEncoderApple`: SDR files in the still's colour space carrying the source's
 /// capture records by the chosen policy, plus full-headroom HDR exports across HEIC (ISO 21496-1
 /// RGB gain map), JPEG (ISO 21496-1 / Ultra HDR gain map), 16-bit cICP PNG (PQ/HLG), 10-bit AVIF,
 /// OpenEXR (16f/32f), 32-bit Float TIFF, and JPEG XL when supported — with full HDR Print Frame
@@ -75,10 +75,13 @@ struct ImageIOStillEncoder: HostStillEncoder {
             try writeHDR(image, hlg: hlg, still: still, properties: properties, to: url)
             return (image.width, image.height)
         }
-        guard let uti = Self.sdrIdentifiers[type],
-              let destination = CGImageDestinationCreateWithURL(
-                url as CFURL, uti as CFString, 1, nil) else {
+        guard let uti = Self.sdrIdentifiers[type] else {
             throw HostEngine.Failure(description: "This host cannot write \(type).")
+        }
+        // Nil where the folder is gone or cannot be written to.
+        guard let destination = CGImageDestinationCreateWithURL(
+            url as CFURL, uti as CFString, 1, nil) else {
+            throw HostEngine.Failure(description: "The image could not be written to \(url.path).")
         }
         var options = properties
         options[kCGImageDestinationLossyCompressionQuality as String] = quality
@@ -105,15 +108,18 @@ struct ImageIOStillEncoder: HostStillEncoder {
 
     /// The SDR picture, framed when the still has a print frame.
     static func picture(_ still: HostStill) throws -> CGImage {
+        guard let space = still.colorSpace.cgColorSpace else {
+            throw HostEngine.Failure(description: "The image could not be encoded.")
+        }
         let developed: CGImage?
         switch still.pixels {
         case .display8(let pixels):
             developed = image(Data(pixels), width: still.width, height: still.height, bits: 8,
-                              space: CGColorSpace(name: CGColorSpace.displayP3)!)
+                              space: space)
         case .display16(let pixels):
             developed = image(pixels.withUnsafeBytes { Data($0) }, width: still.width,
                               height: still.height, bits: 16,
-                              space: CGColorSpace(name: CGColorSpace.displayP3)!)
+                              space: space)
         }
         guard let developed else {
             throw HostEngine.Failure(description: "The image could not be encoded.")

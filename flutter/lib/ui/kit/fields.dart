@@ -19,6 +19,7 @@ class EditableField extends StatelessWidget {
     this.focusNode,
     required this.style,
     this.autofocus = false,
+    this.selectsAll,
     this.onSubmitted,
     this.onChanged,
     this.placeholder,
@@ -28,6 +29,9 @@ class EditableField extends StatelessWidget {
   final FocusNode? focusNode;
   final TextStyle style;
   final bool autofocus;
+
+  /// Whether it selects its text as the keys come to it; by default as the system's fields do.
+  final bool? selectsAll;
   final ValueChanged<String>? onSubmitted, onChanged;
   final String? placeholder;
 
@@ -46,6 +50,7 @@ class EditableField extends StatelessWidget {
           focusNode: focusNode,
           style: style,
           autofocus: autofocus,
+          selectAllOnFocus: selectsAll,
           cursorHeight: style.fontSize! + 2,
           cursorWidth: 1.2,
           onSubmitted: onSubmitted,

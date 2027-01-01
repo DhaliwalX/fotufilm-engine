@@ -4,6 +4,8 @@
 //
 //   {"snapshot": "name"}            the window's pixels to <dir>/name.png
 //   {"tap": [x, y]}                 a click at logical point (x, y)
+//   {"hover": [x, y]}               the pointer moved there; "timed": true logs the ms to the next
+//                                   develop
 //   {"where": "Color"}              logs where each text reading exactly that is on screen
 //                                   (left, top, width, height, in logical points)
 //   {"tapText": "Color"}            a click on the middle of that text; "nth": 1 the second of
@@ -28,7 +30,8 @@
 //   {"probe": "/path/x.png"}       logs the first pixel as Flutter decodes it
 //   {"export": ["/out.jpg", "image/jpeg"]}  exports the shown photograph with the dialog's settings
 //   {"exportSettings": {"type": "image/heic", "size": "0.5", "quality": 80,
-//                       "metadata": "strip", "hdr": true}}   the Export dialog's choices
+//                       "metadata": "strip", "hdr": true,
+//                       "colorSpace": "srgb"}}   the Export dialog's choices
 //   {"exportDir": "/dir"}           every export saves there without a panel
 //   {"exportAll": "/dir"}           Export All into a folder; add "cancelAfter": ms to cancel it
 //   {"exportOriginal": "/x.ARW"}    Export Original of the shown camera RAW
@@ -76,7 +79,7 @@
 //   {"libraryTrash": ["/dir/a.png"]}  moves library photos to the Trash
 //   {"libraryOpen": "/dir/a.png"}   opens a library photo with its roll, as a double-click does
 //   {"libraryRemove": "/dir"}       removes a folder from the library
-//   {"libraryTiles": "/dir"}        logs a library folder's photos as its tiles show them ('+'
+//   {"libraryTiles": "/dir"}        logs a library folder's photos as its prints show them ('+'
 //                                   as it prints, '!' edited), once those on show are developed
 //   {"libraryExport": ["/dir/a.png"], "to": "/out"}  exports library photos without opening them,
 //                                   as Export… on the chosen ones does
@@ -86,6 +89,7 @@
 //   {"key": "l", "meta": false}     presses and releases a key (a letter, a digit, Enter,
 //                                   Escape, Tab, Backspace, an arrow, space, =, +, -, \ or ,),
 //                                   with "meta", "shift", "alt" and "ctrl" held
+//   {"type": "text"}                puts text in the field that has the keys, as typing it does
 //   {"focus": true}                 logs the control the keys are at (its KeyTarget's name)
 //   {"focusOn": "Move crop"}        gives the keys to the control of that name
 //   and the menus' and keyboard's commands (commands_driver.dart)
@@ -257,6 +261,26 @@ class Driver {
       GestureBinding.instance.handlePointerEvent(PointerUpEvent(pointer: id, position: at, kind: PointerDeviceKind.mouse));
       await Future<void>.delayed(const Duration(milliseconds: 350));
     }
+    if (c['hover'] case [final num x, final num y]) {
+      final at = Offset(x.toDouble(), y.toDouble());
+      final renderer = editor.renderer, developed = renderer?.developed ?? 0;
+      final clock = Stopwatch()..start();
+      GestureBinding.instance
+          .handlePointerEvent(PointerHoverEvent(position: at, kind: PointerDeviceKind.mouse));
+      if (c['timed'] == true) {
+        while (renderer?.developed == developed && clock.elapsedMilliseconds < 5000) {
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+        }
+        final first = clock.elapsedMilliseconds, size = renderer?.lastPreview?['width'];
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+        while (renderer?.busy ?? false) {
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+        }
+        final last = renderer?.lastPreview;
+        _log('hover $first ms at $size, idle ${clock.elapsedMilliseconds} ms '
+            'at ${last?['width']} in ${last?['elapsed']} ms');
+      }
+    }
     if (c['drag'] case [final num x0, final num y0, final num x1, final num y1]) {
       final id = _pointer++;
       // A finger's drag scrolls what a mouse's does not: a phone's row of tabs.
@@ -288,8 +312,10 @@ class Driver {
       if (settings['size'] case final String size) exporter.size = size;
       if (settings['quality'] case final num quality) exporter.quality = quality.round();
       if (settings['metadata'] case final String metadata) exporter.metadata = metadata;
-      if (settings['hdr'] case final bool hdr) exporter.hdr = hdr;
+      if (settings['colorSpace'] case final String space) exporter.colorSpace = space;
       await exporter.loadOptions();
+      // Loading the options goes back to the edit's own HDR.
+      if (settings['hdr'] case final bool hdr) exporter.hdr = hdr;
       final o = exporter.options;
       _log('exportOptions metadata=${o?.metadata} hdr=${o?.hdr} unavailable=${o?.unavailable} '
           'types=${exporter.types.map((t) => t.$1).toList()} batch=${exporter.batchCount}');
@@ -483,7 +509,7 @@ class Driver {
           .map((p) => '${p.name}${frames.picture(p.file, edge: PhotoLibrary.thumbnailEdge) != null ? '+' : ''}'
               '${editor.library.records[p.key]?['edit'] == true ? '!' : ''}')
           .join(', ');
-      // The grid's tiles ask for their pictures; the log waits until no more come.
+      // The desk's prints ask for their pictures; the log waits until no more come.
       var shown = tiles();
       for (var quiet = 0, waited = 0; quiet < 12 && waited < 600; waited++) {
         await Future<void>.delayed(const Duration(milliseconds: 250));
@@ -506,6 +532,13 @@ class Driver {
           '${frames.picture(i.path) != null ? '+' : ''}${frames.edited(i) ? '!' : ''}'
           '${editor.selection.isChosenPath(i.path) ? '^' : ''}').join(', ')}'
           '${editor.library.handoff != null ? ' (handoff)' : ''}');
+    }
+    if (c['type'] case final String text) {
+      final field = FocusManager.instance.primaryFocus?.context?.findAncestorStateOfType<EditableTextState>();
+      field?.userUpdateTextEditingValue(
+          TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length)),
+          SelectionChangedCause.keyboard);
+      if (field == null) _log('no text field has the keys');
     }
     if (c['focus'] == true) {
       final node = FocusManager.instance.primaryFocus;

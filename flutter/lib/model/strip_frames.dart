@@ -78,12 +78,16 @@ class StripFrames {
   static const looseCopiesLimit = 16;
   static const _loosePictures = 120;
 
+  /// The pictures the library has on show at once, which are all kept: with fewer, each one
+  /// developed would put out another.
+  int shownPictures = 0;
+
   EngineConnection? get _engine => editor.engine;
 
   /// Whether the engine reads frames that are not open: one that opens files by their paths.
   bool get available => _engine?.opensPaths == true;
 
-  /// Tells when a frame was read or a picture came: the library's tiles listen.
+  /// Tells when a frame was read or a picture came: the library's prints listen.
   Listenable get changes => _changes;
   final _changes = _Changes();
 
@@ -108,6 +112,10 @@ class StripFrames {
 
   /// The frame at `path` that is not open, once read.
   WaitingFrame? peek(String path) => _frames[path];
+
+  /// The edit the negative at `path` prints with: the open photograph's, or the one its frame was
+  /// read with; null until then.
+  Json? editOf(String path) => _open(path)?.edit ?? _frames[path]?.edit;
 
   /// The frames read so far on `roll`.
   List<WaitingFrame> onRoll(String roll) =>
@@ -153,7 +161,7 @@ class StripFrames {
         continue;
       }
       _reading++;
-      _read(job.path).then((frame) {
+      _readWhere(job).then((frame) {
         _reads.remove(job.path);
         job.done.complete(frame);
         if (frame != null) {
@@ -164,6 +172,24 @@ class StripFrames {
         _reading--;
         _pumpReads();
       });
+    }
+  }
+
+  /// Browsing does not download a scan; one read for its own sake (an export, the roll's light)
+  /// is, and takes with it whoever browses.
+  Future<WaitingFrame?> _readWhere(_Read job) async {
+    bool browsing() => !job.wanted.contains(_always);
+    if (browsing() && (await _reach(job.path)).away && browsing()) return null;
+    return _read(job.path);
+  }
+
+  /// Whether a cloud disk has yet to download the file, and whether it is on a network disk.
+  Future<({bool away, bool network})> _reach(String path) async {
+    try {
+      final json = (await _engine!.callAside('fileReach', {'path': path})).json;
+      return (away: json['away'] == true, network: json['network'] == true);
+    } catch (_) {
+      return (away: false, network: false);
     }
   }
 
@@ -214,6 +240,35 @@ class StripFrames {
     frame.edit = edit;
     editor.keptEdits.keepEdit(frame.identity, edit);
     _changes.tell();
+  }
+
+  /// Changes the edit a photo that is not open will open with, and keeps it. False where the
+  /// photo could not be read.
+  Future<bool> change(StripItem item, Json Function(Json edit) next) async {
+    if (!available) return false;
+    if (item.negative) {
+      final frame = await read(item.path, copy: false);
+      if (frame == null) return false;
+      setEdit(frame, next(frame.edit));
+      editor.library.noteEdited(item.path, edited: _edited(frame.edit, frame.scan));
+      return true;
+    }
+    final String? identity;
+    try {
+      identity = await _identity(item.path);
+    } catch (_) {
+      return false;
+    }
+    if (identity == null) return false;
+    final edit = next(editor.keptEdits
+        .startingEdit(identity, editor.edit['stock'] as String?, quiet: true)
+        .edit);
+    editor.keptEdits.keepEdit(identity, edit);
+    final edited = _edited(edit, null);
+    if (editor.strip.holds(item.path)) _keptEdited[item.path] = edited;
+    editor.library.noteEdited(item.path, edited: edited);
+    _changed(item.path);
+    return true;
   }
 
   /// A file was renamed, replaced or moved to the Trash: what was read of it is forgotten.
@@ -272,7 +327,7 @@ class StripFrames {
     }
     loose = 0;
     for (final path in _pictures.keys.toList().reversed) {
-      if (editor.strip.holds(path) || ++loose <= _loosePictures) continue;
+      if (editor.strip.holds(path) || ++loose <= _loosePictures + shownPictures) continue;
       _pictures.remove(path);
     }
     _identities.removeWhere((path, _) => !editor.strip.holds(path));
@@ -326,6 +381,9 @@ class StripFrames {
     }
     return kept?.image;
   }
+
+  /// The edit the picture held at `path` was developed from.
+  Json? printedFrom(String path) => _pictures[path]?.edit;
 
   Future<void> _pumpPictures() async {
     if (_developing) return;
@@ -398,10 +456,17 @@ class StripFrames {
   }
 
   /// Asks what a waiting photograph's edit is kept under, so `edited` can say; a negative's
-  /// comes with its small copy.
+  /// comes with its small copy. That reads the whole file, so for one that would come over the
+  /// network the library's record says instead.
   Future<void> identify(String path) async {
     if (!available || _identities.containsKey(path) || !_identifying.add(path)) return;
     try {
+      final reach = await _reach(path);
+      if (reach.away || reach.network) {
+        _keptEdited[path] = editor.library.recordedEdited(path);
+        if (_keptEdited[path] == true) _changed(path);
+        return;
+      }
       final identity = _identities[path] = await _identity(path);
       final start = editor.keptEdits.startingEdit(identity, null, quiet: true);
       _keptEdited[path] = start.saved && _edited(start.edit, null);

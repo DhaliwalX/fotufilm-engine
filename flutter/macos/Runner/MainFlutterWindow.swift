@@ -117,6 +117,8 @@ enum WindowChannel {
       case "usualWindow":
         (window as? MainFlutterWindow)?.showUsual()
         result(nil)
+      case "reducesMotion":
+        result(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
       case "takeOpenedFiles":
         result(OpenedFiles.shared.take(listening: channel))
       case "samplePhoto":
@@ -134,6 +136,12 @@ enum WindowChannel {
           result(NSWorkspace.shared.open(URL(fileURLWithPath: path)))
         } else {
           result(false)
+        }
+      case "downloadedPart":
+        if let path = call.arguments as? String {
+          CloudDownload(path: path, result: result).start()
+        } else {
+          result(nil)
         }
       case "openURL":
         if let text = call.arguments as? String, let url = URL(string: text) {
@@ -155,6 +163,62 @@ enum WindowChannel {
         result(FlutterMethodNotImplemented)
       }
     }
+    // Flutter does not hear of Reduce Motion on macOS.
+    NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
+    ) { _ in
+      channel.invokeMethod("reducesMotion",
+                           arguments: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    }
+  }
+}
+
+/// How much of a file iCloud has downloaded, 0 to 1, as Spotlight says; nil where it does not. Asked
+/// for a file whose first byte is still awaited (lib/model/file_arrival_io.dart).
+private final class CloudDownload {
+  private let path: String
+  private var result: FlutterResult?
+  private let query = NSMetadataQuery()
+  private var observer: NSObjectProtocol?
+
+  init(path: String, result: @escaping FlutterResult) {
+    self.path = path
+    self.result = result
+  }
+
+  /// On the main thread, whose run loop the query gathers on. What waits for it keeps it alive.
+  func start() {
+    let file = URL(fileURLWithPath: path)
+    // A query for a path finds nothing, and only the iCloud scope knows the part downloaded.
+    query.predicate = NSPredicate(format: "%K == %@", NSMetadataItemFSNameKey, file.lastPathComponent)
+    query.searchScopes = [NSMetadataQueryAccessibleUbiquitousExternalDocumentsScope,
+                          file.deletingLastPathComponent()]
+    observer = NotificationCenter.default.addObserver(
+      forName: .NSMetadataQueryDidFinishGathering, object: query, queue: .main
+    ) { _ in self.finish() }
+    // It answers in tens of milliseconds, or not at all.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.finish() }
+    if !query.start() { finish() }
+  }
+
+  private func finish() {
+    guard let result else { return }
+    self.result = nil
+    query.stop()
+    if let observer { NotificationCenter.default.removeObserver(observer) }
+    observer = nil
+    // The Desktop and Documents folders iCloud keeps have a second path.
+    func resolved(_ path: String) -> String {
+      URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+    }
+    let wanted = resolved(path)
+    let item = (0..<query.resultCount).lazy
+      .compactMap { self.query.result(at: $0) as? NSMetadataItem }
+      .first {
+        ($0.value(forAttribute: NSMetadataItemPathKey) as? String).map(resolved) == wanted
+      }
+    let percent = item?.value(forAttribute: NSMetadataUbiquitousItemPercentDownloadedKey) as? NSNumber
+    result(percent.map { $0.doubleValue / 100 })
   }
 }
 

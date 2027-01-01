@@ -45,18 +45,23 @@ final class PrintStockCatalogueTests: XCTestCase {
 
     func testProcessDecidesWhereAStockIsOffered() {
         let negative = TestStocks.negative
+        let monochrome = TestStocks.monochrome
         let reversal = TestStocks.reversal
         for paper in Self.printed {
             let process = paper.printProcess!
             XCTAssertEqual(PrintPaper.choices(for: reversal).contains(paper), process.printsReversal,
                            paper.id)
-            XCTAssertEqual(PrintPaper.choices(for: negative).contains(paper), !process.printsReversal,
-                           paper.id)
+            XCTAssertEqual(PrintPaper.choices(for: negative).contains(paper),
+                           !process.printsReversal && !process.isMonochrome, paper.id)
+            XCTAssertEqual(PrintPaper.choices(for: monochrome).contains(paper),
+                           !process.printsReversal, paper.id)
             let still = PrintPaper.stripChoices(for: negative, gauge: .still35)
             let motion = PrintPaper.stripChoices(for: negative, gauge: .super35)
+            let silver = PrintPaper.stripChoices(for: monochrome, gauge: .super35)
             let slide = PrintPaper.stripChoices(for: reversal, gauge: .still35)
             XCTAssertEqual(still.contains(paper), process == .photoPaper, paper.id)
             XCTAssertEqual(motion.contains(paper), process == .releasePrintFilm, paper.id)
+            XCTAssertEqual(silver.contains(paper), process.isProjected, paper.id)
             XCTAssertEqual(slide.contains(paper), process == .positivePaper, paper.id)
         }
     }
@@ -68,7 +73,7 @@ final class PrintStockCatalogueTests: XCTestCase {
             XCTAssertEqual(paper.isProjected, process.isProjected, paper.id)
             XCTAssertEqual(paper.isPositivePaper, process.isPositiveWorking, paper.id)
             XCTAssertEqual(paper.enlargerBlurMM, process.enlargerBlurMM, paper.id)
-            XCTAssertEqual(paper.ladStatusA != nil, process.isProjected, paper.id)
+            XCTAssertEqual(paper.ladStatusA != nil, process.isTimedToLAD, paper.id)
             XCTAssertEqual(paper.frameBaseRGB(viewingKelvin: nil) != nil, process.isReflection,
                            paper.id)
             let trim = SpectralRuntime.reflectionPrintDensityTrim(for: paper)

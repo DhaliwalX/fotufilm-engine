@@ -118,6 +118,11 @@ class _ExportDialogState extends State<ExportDialog> {
     final isExr = x.type == exrType;
     final hdr = isHdrFormat && hdrOffered && x.effectivePhotoHDR(batch: batch);
     final showHdrTransfer = hdr && hdrTransferStillTypes.contains(x.type);
+    final showColorSpace = !hdr &&
+        !isExr &&
+        !dpx &&
+        x.colorSpaces.isNotEmpty &&
+        (batch || x.options?.dpx != true);
     final showLinearGamut = isExr || (hdr && x.type == 'image/tiff');
     // The last settings kept are a movie's while one is shown.
     final last = files != null && doc?.isMovie == true ? null : x.last;
@@ -235,6 +240,7 @@ class _ExportDialogState extends State<ExportDialog> {
                     ],
                     onChanged: (v) => x.photoHDRTransfer = v,
                   )),
+                if (showColorSpace) _colorSpaceRow(x.type),
                 if (isExr)
                   _SelectRow('Bit Depth', PickerField<int>(
                     value: x.exrDepth,
@@ -254,7 +260,7 @@ class _ExportDialogState extends State<ExportDialog> {
                     onChanged: (v) => x.hdrGamut = v,
                   )),
                 _Detail('${batch ? (many ? '$count photos' : '1 photo') : _pixels(x.delivered(doc!))} · '
-                    '${_stillSpecLabel(x.type, dpx: dpx, hdr: hdr, transfer: x.photoHDRTransfer, exrDepth: x.exrDepth, gamut: x.hdrGamut)}'),
+                    '${_stillSpecLabel(x.type, dpx: dpx, hdr: hdr, transfer: x.photoHDRTransfer, exrDepth: x.exrDepth, gamut: x.hdrGamut, colorSpace: showColorSpace ? x.colorSpaceLabel(x.type) : 'Display P3')}'),
                 if (dpx)
                   const _Detail('Printing density for grading. In DaVinci Resolve, read it as '
                       'Cineon Film Log.'),
@@ -287,13 +293,14 @@ class _ExportDialogState extends State<ExportDialog> {
     required String transfer,
     required int exrDepth,
     required String gamut,
+    required String colorSpace,
   }) {
     if (dpx) return 'Cineon log · 10-bit';
     final gamutName = gamut == 'rec2020' ? 'Rec.2020' : 'Display P3';
     final trName = transfer == 'pq' ? 'PQ (HDR10)' : 'HLG';
     if (type == exrType) return '$gamutName Linear · $exrDepth-bit Float · HDR';
     if (!hdr) {
-      return 'Display P3 · ${type == 'image/tiff' || type == 'image/png' ? '16-bit' : '8-bit'}';
+      return '$colorSpace · ${deepStillTypes.contains(type) ? '16-bit' : '8-bit'}';
     }
     return switch (type) {
       'image/heic' => 'Display P3 · ISO 21496-1 Gain Map · HDR',
@@ -305,6 +312,13 @@ class _ExportDialogState extends State<ExportDialog> {
       _ => 'Display P3 · HDR',
     };
   }
+
+  /// Color Space for a file of `type`: the Print panel's choice.
+  Widget _colorSpaceRow(String type) => _SelectRow('Color Space', PickerField<String>(
+        value: exporter.colorSpaceFor(type),
+        options: [for (final s in exporter.colorSpacesFor(type)) PickerOption(s.id, s.label)],
+        onChanged: (v) => exporter.colorSpace = v,
+      ));
 
   /// Export To, for a photograph another app sent: that app, or a file.
   Widget _destinationRow(RoundTripPhoto sent) => _SelectRow('Export To', PickerField<String>(
@@ -341,7 +355,8 @@ class _ExportDialogState extends State<ExportDialog> {
             onChanged: (v) => setState(() => _scope = v),
           )),
         _Detail('${all ? '$count photos' : '${size.width} × ${size.height} pixels'} · '
-            'Display P3 · 16-bit TIFF'),
+            '${exporter.colorSpaceLabel('image/tiff')} · 16-bit TIFF'),
+        if (exporter.colorSpaces.isNotEmpty) _colorSpaceRow('image/tiff'),
         _Detail('Exports ${all ? 'each finished image' : 'the finished image'} at full size '
             'beside its original, with the current crop and adjustments. ${sent.sender} adds '
             'it to the catalogue, stacked with the original.'),

@@ -26,6 +26,24 @@ void showMenuAt(BuildContext context, Offset position, List<MenuItem> items, {do
   );
 }
 
+/// A menu's Flag row: `flags` are what its photos have, ticked where they agree. With `keys`, the
+/// rows name the library's keys for them.
+MenuItem flagMenu(Set<PhotoFlag> flags, ValueChanged<PhotoFlag> onFlag, {bool keys = false}) =>
+    MenuItem(label: 'Flag', submenu: [
+      for (final (flag, key) in const [
+        (PhotoFlag.flagged, 'P'),
+        (PhotoFlag.rejected, 'X'),
+        (PhotoFlag.unflagged, 'U'),
+      ])
+        MenuItem(
+          label: flag.label,
+          detail: keys ? key : null,
+          checked: flags.length == 1 && flags.single == flag,
+          selection: MenuSelection.single,
+          onSelected: () => onFlag(flag),
+        ),
+    ]);
+
 class _MenuPlacement extends SingleChildLayoutDelegate {
   _MenuPlacement(this.at, this.width);
   final Offset at;
@@ -117,6 +135,8 @@ class _RenameDialogState extends State<_RenameDialog> {
             child: EditableField(
               controller: _name,
               focusNode: _focus,
+              // The extension is left out of the selection.
+              selectsAll: false,
               style: editorText(context),
               onChanged: (_) => setState(() {}),
               onSubmitted: (_) => _submit(),
@@ -168,7 +188,7 @@ void showResetDirectoryEditsDialog(
       context,
       title: 'Reset all edits in “$name”?',
       body: 'Every saved edit in this folder will be cleared and returned to defaults. '
-          'Ratings and the files themselves are not changed.',
+          'Ratings, flags and the files themselves are not changed.',
       action: 'Reset Edits',
       onConfirm: onConfirm,
     );

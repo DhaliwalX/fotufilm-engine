@@ -8,6 +8,7 @@ import 'focus.dart';
 import 'icons.dart';
 import 'pointers.dart';
 import 'progress_ring.dart';
+import 'spring.dart';
 import 'tooltip.dart';
 
 /// Tracks hover and press for a control that tints itself. A control that opens a menu or a
@@ -96,7 +97,11 @@ class QuietButton extends StatefulWidget {
     this.busy = false,
     this.color,
     this.fill,
+    this.radius,
   });
+
+  /// Its corners', where it lies in something rounder than a bar.
+  final double? radius;
 
   final String? icon, label, tooltip;
   final VoidCallback? onPressed;
@@ -147,7 +152,8 @@ class _QuietButtonState extends State<QuietButton> with PointerTint {
         : fill == null || tint == null
             ? tint ?? fill
             : Color.alphaBlend(tint, fill);
-    final radius = fill == null ? Metrics.radius : widget.size * Metrics.squircle;
+    final radius =
+        widget.radius ?? (fill == null ? Metrics.radius : widget.size * Metrics.squircle);
     return HoverTip(
       message: widget.tooltip,
       child: tinted(
@@ -157,25 +163,36 @@ class _QuietButtonState extends State<QuietButton> with PointerTint {
         selected: widget.selected ? true : null,
         expanded: widget.expanded,
         radius: radius,
-        child: Container(
-          height: widget.size,
-          constraints: BoxConstraints(minWidth: widget.size),
-          padding: widget.label == null ? null : const EdgeInsets.symmetric(horizontal: 8),
-          decoration: fill == null
-              ? BoxDecoration(color: bg, borderRadius: BorderRadius.circular(radius))
-              : ShapeDecoration(
-                  color: bg,
-                  shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(radius))),
-          // Centred in its own width, so a text button under a stretching column stays its size.
-          child: Center(
-            widthFactor: 1,
-            child: widget.label != null
-              ? Text(widget.label!, style: editorText(context, color: fg))
-              : widget.busy
-              ? ProgressRing(size: widget.iconSize * .8)
-              : RotatedBox(
-                  quarterTurns: widget.upsideDown ? 2 : 0,
-                  child: AppIcon(widget.icon!, size: widget.iconSize, color: fg)),
+        // Chosen, pointed to or no longer offered, it changes over rather than at once.
+        child: SpringColor(
+          color: bg ?? palette.hover.withValues(alpha: 0),
+          child: SpringColor(
+            color: fg,
+            // Centred in its own width, so a text button under a stretching column stays its size.
+            builder: (context, fg, _) => Center(
+              widthFactor: 1,
+              child: Row(mainAxisSize: MainAxisSize.min, spacing: 5, children: [
+                if (widget.busy)
+                  ProgressRing(size: widget.iconSize * .8)
+                else if (widget.icon case final icon?)
+                  RotatedBox(
+                      quarterTurns: widget.upsideDown ? 2 : 0,
+                      child: AppIcon(icon, size: widget.iconSize, color: fg)),
+                if (widget.label case final label?)
+                  Flexible(child: Text(label, style: editorText(context, color: fg))),
+              ]),
+            ),
+          ),
+          builder: (context, bg, child) => Container(
+            height: widget.size,
+            constraints: BoxConstraints(minWidth: widget.size),
+            padding: widget.label == null ? null : const EdgeInsets.symmetric(horizontal: 8),
+            decoration: fill == null
+                ? BoxDecoration(color: bg, borderRadius: BorderRadius.circular(radius))
+                : ShapeDecoration(
+                    color: bg,
+                    shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(radius))),
+            child: child,
           ),
         ),
       ),

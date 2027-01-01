@@ -1,6 +1,6 @@
 // The app's own dialogs: the host that shows the one the editor asks for (Settings, Plug-ins, a
-// film pack's notice, an update, Browser support, 2.0's question about Vogel), and the card and
-// alert they are drawn in (Spectrum's Dialog and AlertDialog).
+// film pack's notice, an update, Browser support, What's New, 2.0's question about Vogel), and the
+// card and alert they are drawn in (Spectrum's Dialog and AlertDialog).
 import 'package:flutter/widgets.dart';
 
 import '../../model/app_dialogs.dart';
@@ -14,6 +14,7 @@ import 'shortcuts_dialog.dart';
 import 'support_dialog.dart';
 import 'update_dialog.dart';
 import 'vogel_intro_dialog.dart';
+import 'whats_new_dialog.dart';
 
 /// Shows the dialog `editor.dialogs` asks for over the window, and refreshes the film packs and
 /// plug-ins when the window comes back to the front: either may have changed behind it. It takes
@@ -22,7 +23,7 @@ class AppDialogHost extends StatefulWidget {
   const AppDialogHost({super.key, required this.editor, this.phone = false});
   final EditorModel editor;
 
-  /// A phone's screen, where Settings is a page of its own rather than a dialog.
+  /// A phone's screen, where Settings and What's New are pages of their own rather than dialogs.
   final bool phone;
 
   @override
@@ -60,7 +61,8 @@ class _AppDialogHostState extends State<AppDialogHost> {
       dialogs
         ..open = requested
         ..requested = null;
-      _shown = widget.phone && requested == AppDialog.settings
+      _shown = widget.phone &&
+              (requested == AppDialog.settings || requested == AppDialog.whatsNew)
           ? showPage(context, (close) => _dialog(requested))
           : showModal(context, (close) => _dialog(requested),
               dismissible: requested != AppDialog.update && requested != AppDialog.vogelIntro);
@@ -80,6 +82,7 @@ class _AppDialogHostState extends State<AppDialogHost> {
       if (dialog == AppDialog.plugins) widget.editor.plugins.dialogClosed();
       if (dialog == AppDialog.filmPack) widget.editor.filmPacks.notice = null;
       if (dialog == AppDialog.vogelIntro) widget.editor.vogelIntro.dialogClosed();
+      if (dialog == AppDialog.whatsNew) widget.editor.whatsNew.dialogClosed();
       if (dialogs.open == dialog) dialogs.close();
     };
   }
@@ -94,6 +97,7 @@ class _AppDialogHostState extends State<AppDialogHost> {
       AppDialog.update => UpdateDialog(editor: editor, onClose: close),
       AppDialog.support => SupportDialog(onClose: close),
       AppDialog.shortcuts => ShortcutsDialog(editor: editor, onClose: close),
+      AppDialog.whatsNew => WhatsNewDialog(onClose: close, page: widget.phone),
       AppDialog.vogelIntro => VogelIntroDialog(editor: editor),
     };
   }

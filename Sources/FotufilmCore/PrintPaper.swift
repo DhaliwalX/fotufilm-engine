@@ -45,6 +45,8 @@ public enum PrintPaper: String, CaseIterable, Sendable {
     /// values set up on the stock's laboratory aim density (`CineonLog`). Nothing is timed,
     /// inverted or finished.
     case cineonLog = "cineon-log"
+    /// KODAK Black-and-White Print Film 2302 (H-1-2302), measured. Black-and-white negatives only.
+    case kodak2302 = "kodak-2302"
 
     /// Default for engine and headless callers.
     public static let `default`: PrintPaper = .ektacolorEdge
@@ -79,6 +81,7 @@ public enum PrintPaper: String, CaseIterable, Sendable {
         case .exr5386: return .print(.exr5386)
         case .agfaCP30: return .print(.agfaCP30)
         case .eternaCP3521XD: return .print(.eternaCP3521XD)
+        case .kodak2302: return .print(.kodak2302)
         case .labScan: return .labScan
         case .telecine: return .telecine
         case .cineonLog: return .cineonLog
@@ -178,11 +181,14 @@ public enum PrintPaper: String, CaseIterable, Sendable {
             && digitalReference.usesGradedCurve
     }
 
-    /// Transparent positives print onto positive paper. Integral instant sheets are already prints.
+    /// Transparent positives print onto positive paper, and only black-and-white negatives onto
+    /// silver print film. Integral instant sheets are already prints.
     public static func choices(for stock: FilmStock) -> [PrintPaper] {
         if stock.isReflectionPrint { return [.screen] }
         if stock.isReversal { return [.screen] + media(printedBy: .positivePaper) }
-        return allCases.filter { !$0.isPositivePaper }
+        return allCases.filter {
+            !$0.isPositivePaper && (stock.isMonochrome || $0.printProcess?.isMonochrome != true)
+        }
     }
 
     /// The medium a stock actually reaches when the edit asks for this one: the request where it
@@ -204,13 +210,15 @@ public enum PrintPaper: String, CaseIterable, Sendable {
 
     /// Preview media for the selected gauge, with an explicitly named native medium first.
     /// Reversal film offers positive paper and direct viewing. Negative film offers photo paper
-    /// on still gauges, and release print film, Telecine and Cineon Log on motion-picture gauges.
+    /// on still gauges, and release print film, Telecine and Cineon Log on motion-picture gauges,
+    /// where silver print film leads for a black-and-white negative.
     public static func stripChoices(for stock: FilmStock,
                                     gauge: FilmFormat) -> [PrintPaper] {
         if stock.isReflectionPrint { return [.screen] }
         if stock.isReversal { return media(printedBy: .positivePaper) + [.screen] }
         var offered: [PrintPaper] = gauge.isMotionPicture
-            ? media(printedBy: .releasePrintFilm) + [.telecine, .cineonLog]
+            ? (stock.isMonochrome ? media(printedBy: .silverPrintFilm) : [])
+                + media(printedBy: .releasePrintFilm) + [.telecine, .cineonLog]
             : media(printedBy: .photoPaper)
         if let native = stock.nativePrintMedium,
            let index = offered.firstIndex(of: native) {

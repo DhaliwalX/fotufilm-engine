@@ -28,6 +28,9 @@ abstract final class HostWindow {
   /// Whether the window fills the screen, for the maximise button; kept on Windows alone.
   static final maximized = ValueNotifier<bool>(false);
 
+  /// Whether macOS asks for less motion, which Flutter does not say there; elsewhere false.
+  static final reducesMotion = ValueNotifier<bool>(false);
+
   /// Commands are the system's menu bar.
   static bool get usesMenuBar => _macApp;
 
@@ -73,10 +76,12 @@ abstract final class HostWindow {
       {List<String> arguments = const []}) async {
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'maximized') maximized.value = call.arguments == true;
+      if (call.method == 'reducesMotion') reducesMotion.value = call.arguments == true;
       if (call.method == 'open') {
         await open([for (final p in call.arguments as List) editorPath(p as String)]);
       }
     });
+    if (_macApp) reducesMotion.value = await _call('reducesMotion') == true;
     final paths = [...arguments.where((a) => !a.startsWith('-'))];
     try {
       paths.addAll(await _channel.invokeListMethod<String>('takeOpenedFiles') ?? const []);
@@ -103,6 +108,11 @@ abstract final class HostWindow {
 
   /// Opens a file in the app the system chooses for it.
   static Future<bool> openFile(String path) async => await _call('openFile', path) == true;
+
+  /// How much of the file at `path` iCloud has downloaded, 0 to 1. Null where the system does not
+  /// say: for a file already here, one another service keeps, and on other systems.
+  static Future<double?> downloadedPart(String path) async =>
+      _macApp ? (await _call('downloadedPart', path) as num?)?.toDouble() : null;
 
   /// Opens a web address in the browser.
   static Future<bool> openUrl(String url) async => await _call('openURL', url) == true;

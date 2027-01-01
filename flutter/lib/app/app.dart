@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import '../model/editor.dart';
 import '../ui/theme/theme.dart';
 import 'environment.dart';
+import 'host_window.dart';
 import 'touch_scale.dart';
 import 'window_buttons.dart';
 import 'workspace.dart';
@@ -31,8 +32,16 @@ class FotufilmApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData(fontFamily: editorFont, useMaterial3: true),
       // A phone draws everything larger, the menus and dialogs too (touch_scale.dart).
-      builder: (context, child) => 
-          WindowButtons(palette: palette, child: TouchScale(child: child!)),
+      builder: (context, child) => ValueListenableBuilder(
+        valueListenable: HostWindow.reducesMotion,
+        builder: (context, still, child) {
+          final media = MediaQuery.of(context);
+          return MediaQuery(
+              data: media.copyWith(disableAnimations: media.disableAnimations || still),
+              child: child!);
+        },
+        child: WindowButtons(palette: palette, child: TouchScale(child: child!)),
+      ),
       home: PaletteScope(
         palette: palette,
         child: Workspace(editor: editor, phone: phone),

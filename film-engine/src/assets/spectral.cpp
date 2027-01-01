@@ -174,6 +174,18 @@ const std::array<Spectrum81, 3>& releasePrinterBeams() noexcept {
     return beams;
 }
 
+Spectrum81 fixedReleasePrinterLamp(const std::array<double, 3>& beam_gain) noexcept
+{
+    const auto& beams = releasePrinterBeams();
+    Spectrum81 lamp{};
+    for (size_t w = 0; w < kSpectralBands; ++w) {
+        double v = 0.0;
+        for (int b = 0; b < 3; ++b) v += beam_gain[b] * static_cast<double>(beams[b][w]);
+        lamp[w] = static_cast<float>(v);
+    }
+    return lamp;
+}
+
 Spectrum81 solveAdditiveReleasePrinterLamp(const Spectrum81& midgrey_transmittance,
                                            const std::array<Spectrum81, 3>& print_sens,
                                            const std::array<double, 3>& target_relative_e,

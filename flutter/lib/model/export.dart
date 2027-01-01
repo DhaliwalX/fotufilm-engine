@@ -15,6 +15,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 
 import '../app/environment.dart';
 import '../engine/engine.dart';
+import 'desk.dart' show photoCount;
 import 'edit.dart';
 import 'editor.dart';
 import 'export_sizes.dart';
@@ -61,6 +62,13 @@ const dpxType = 'image/x-dpx';
 
 /// Export Original's format: the camera RAW file itself.
 const originalType = 'original';
+
+/// The still formats written at 16 bits a channel.
+const deepStillTypes = {'image/tiff', 'image/png'};
+
+/// A colour space standard-range stills may be written in; `needs16Bits` keeps it to the formats
+/// that hold it without banding.
+typedef ExportColorSpace = ({String id, String label, bool needs16Bits});
 
 /// The export sheet's names for each metadata policy.
 const metadataLabels = {
@@ -286,6 +294,38 @@ class ExportTool {
     editor.notify();
   }
 
+  /// The colour spaces the engine writes stills in; none where it only has its own (a browser).
+  List<ExportColorSpace> get colorSpaces => [
+        for (final s in ((_capabilities['exportColorSpaces'] as List?) ?? const []).cast<Map>())
+          (
+            id: s['id'] as String,
+            label: s['label'] as String,
+            needs16Bits: s['needs16Bits'] == true,
+          ),
+      ];
+
+  /// Those a file of `type` can hold.
+  List<ExportColorSpace> colorSpacesFor(String type) =>
+      [for (final s in colorSpaces) if (!s.needs16Bits || deepStillTypes.contains(type)) s];
+
+  /// Color Space, the app's setting: the Print panel's and the export dialog's one choice.
+  String get colorSpace => _settings.get<String>('photoColorSpace') ?? _displayP3;
+  set colorSpace(String value) {
+    _settings.set('photoColorSpace', value);
+    editor.notify();
+  }
+
+  static const _displayP3 = 'display-p3';
+
+  /// The space a file of `type` is written in: the one chosen, or Display P3 where the file
+  /// cannot hold it.
+  String colorSpaceFor(String type) =>
+      colorSpacesFor(type).any((s) => s.id == colorSpace) ? colorSpace : _displayP3;
+
+  /// The name of the space a file of `type` is written in.
+  String colorSpaceLabel(String type) =>
+      colorSpaces.where((s) => s.id == colorSpaceFor(type)).firstOrNull?.label ?? 'Display P3';
+
   String get videoHDRTransfer => _settings.get<String>('videoHDRTransfer') ?? 'pq';
   set videoHDRTransfer(String value) {
     _settings.set('videoHDRTransfer', value);
@@ -491,6 +531,8 @@ class ExportTool {
       {void Function()? onStarted}) async {
     final engine = _engine;
     if (engine == null) return null;
+    // Another export's notice is not about this one.
+    saved = null;
     final job = ExportJob._(title, handles, work);
     if (!engine.exportsInBackground) {
       return _run<SavedExport?>(title, () async {
@@ -607,6 +649,7 @@ class ExportTool {
       'hdrTransfer': photoHDRTransfer,
       'exrDepth': exrDepth,
       'hdrGamut': hdrGamut,
+      'colorSpace': colorSpaceFor(type),
       'photoQuality': photoQuality,
       'filename': filename,
       'path': destination.path,
@@ -616,6 +659,7 @@ class ExportTool {
       _report(job, 'Exporting $filename');
       final (answer, name) =
           await _written(destination, () => engine.callInBackground('export', request));
+      editor.library.noteExported(doc.path);
       return SavedExport(
           filename: name ?? answer.json['filename'] as String? ?? filename,
           path: answer.json['path'] as String? ?? destination.path);
@@ -625,7 +669,8 @@ class ExportTool {
   /// A photograph written to `path` with no panel, as it goes back to the app that sent it
   /// (round_trip.dart): at full size, or no longer than `maxEdge` for the picture that app's
   /// panel shows (panel_session.dart). `finish` runs once the engine has written the file and
-  /// answers where it ended up; `discard` runs when it was not written.
+  /// answers where it ended up; `discard` runs when it was not written. A panel's picture stays in
+  /// Display P3, and a finished file takes the chosen `colorSpace`.
   Future<SavedExport?> exportTo(PhotoDocument doc, String path,
       {required String type,
       required String metadata,
@@ -633,6 +678,7 @@ class ExportTool {
       String? to,
       int? maxEdge,
       int? quality,
+      String colorSpace = _displayP3,
       Future<String> Function()? finish,
       Future<void> Function()? discard}) async {
     if (_engine == null || doc.isMovie) {
@@ -646,6 +692,7 @@ class ExportTool {
       'quality': clampedQuality / 100,
       'metadata': metadata,
       'hdr': false,
+      'colorSpace': colorSpace,
       'photoQuality': photoQuality,
       'filename': path.split('/').last,
       'path': path,
@@ -684,10 +731,13 @@ class ExportTool {
     // A photo that is not open is developed from its file, with the edit it would open with.
     final items = <Json>[];
     final docs = <PhotoDocument>[];
+    // Each one's name and file, which a rename may change for an open one before it is written.
+    final sources = <(String, String Function())>[];
     for (final item in batch) {
       final doc = item.doc;
       if (doc != null) {
         docs.add(doc);
+        sources.add((doc.name, () => doc.path));
         items.add({
           ..._request(doc),
           'name': doc.name,
@@ -699,6 +749,7 @@ class ExportTool {
       final edit = await editor.strip.frames.exportEdit(item);
       if (cancelled?.call() == true) break;
       if (edit == null) continue;
+      sources.add((item.name, () => item.path));
       items.add({
         ...renderRequest(
           catalogue: editor.catalogue,
@@ -729,11 +780,12 @@ class ExportTool {
       'hdrTransfer': photoHDRTransfer,
       'exrDepth': exrDepth,
       'hdrGamut': hdrGamut,
+      'colorSpace': colorSpaceFor(type),
       'photoQuality': photoQuality,
       'directory': destination.path,
     };
     _remember(batch: true);
-    return _queue('${items.length} photos', [for (final d in docs) d.handle], (engine, job) async {
+    return _queue(photoCount(items.length), [for (final d in docs) d.handle], (engine, job) async {
       _report(job, 'Preparing export', 0);
       final (answer, folder) = await _written(destination, partial: true,
           () => engine.callInBackground('exportBatch', request, (progress) {
@@ -761,8 +813,13 @@ class ExportTool {
       ];
       if (problems.isNotEmpty) editor.showError(problems.join(' '));
       if (written.isEmpty) return null;
+      // The engine names those it could not write, not those it wrote.
+      final unwritten = {for (final f in failed) f['name']};
+      for (final (name, path) in sources) {
+        if (!unwritten.contains(name)) editor.library.noteExported(path());
+      }
       return SavedExport(
-        filename: '${written.length} photos',
+        filename: photoCount(written.length),
         path: written.first['path'] as String,
         count: written.length,
         directory: folder ?? answer.json['directory'] as String? ?? destination.path,
@@ -808,6 +865,7 @@ class ExportTool {
                 '${progress['frames']} frames');
       }));
       _settings.set('lastVideoExport', current);
+      editor.library.noteExported(doc.path);
       return _show(SavedExport(
           filename: name ?? answer.json['filename'] as String? ?? filename,
           path: answer.json['path'] as String? ?? destination.path));
@@ -827,6 +885,7 @@ class ExportTool {
           destination,
           () => engine.callInBackground('exportOriginal',
               {'handle': handle, 'filename': name, 'type': '', 'path': destination.path}));
+      editor.library.noteExported(doc.path);
       return SavedExport(
           filename: saved ?? answer.json['filename'] as String? ?? name,
           path: answer.json['path'] as String? ?? destination.path);

@@ -332,6 +332,27 @@ final class HostHDRTests: XCTestCase {
             _ = try service.call("export", params: JSONSerialization.data(withJSONObject: expReq), payload: nil)
             XCTAssertTrue(FileManager.default.fileExists(atPath: outPath), "Missing \(mime) export")
         }
+
+        // With HDR off in the export, the file is the print with HDR Output off.
+        func standardRange(hdrOutput: Bool, _ space: String) throws -> Data {
+            var request = renderReq
+            var controls = try XCTUnwrap(editDict["profile"] as? [String: Any])
+            controls["printHdrEnabled"] = hdrOutput
+            request["edit"] = ["stock": "gold200", "profile": controls]
+            request["profileRequest"] = ["medium": "endura-premier", "controls": controls]
+            let path = dir.appendingPathComponent("sdr-\(hdrOutput)-\(space).tiff").path
+            request["path"] = path
+            request["type"] = "image/tiff"
+            request["hdr"] = false
+            request["colorSpace"] = space
+            request["metadata"] = "strip"
+            _ = try service.call("export", params: JSONSerialization.data(withJSONObject: request), payload: nil)
+            return try Data(contentsOf: URL(fileURLWithPath: path))
+        }
+        for space in ["display-p3", "srgb"] {
+            XCTAssertEqual(try standardRange(hdrOutput: true, space),
+                           try standardRange(hdrOutput: false, space), space)
+        }
         #endif
     }
 

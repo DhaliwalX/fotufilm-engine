@@ -179,11 +179,15 @@ up for notch identification; sheet lettering has not been verified and is omitte
 | Agfachrome RSX II 200 | 120 | RSX II 200 / AGFA |
 | LomoChrome Metropolis, Purple, Turquoise | 135 | LOMO♥ frame METROPOLIS, PURPLE or TURQUOISE, on both edges |
 | Lomography Color Negative 100 | 135, 120 | 100-2 on 135; LOMO♥ frame ◄ CN 100 on 120 |
+| Vision3 50D | 35 mm still, Super 35, Super 16 | 5203 / ER |
+| Vision3 200T | 35 mm still, Super 35, Super 16 | 5213 / EO |
 | Vision3 250D | 35 mm still, Super 35, Super 16 | 5207 / EN |
 | Vision3 500T | 35 mm still, Super 35, Super 16 | 5219 / EJ |
+| Vision 500T 5279 | 35 mm still, Super 35 | 5279 |
+| EXR 100T | 35 mm still, Super 35 | 5248 |
 | Double-X | 35 mm still, Super 35, Super 16 | 5222 / KE |
 | VERITA 200D | 35 mm still, Super 35, Super 16 | 5206 / ET |
-| Eterna 500, Eterna Vivid 500, F-64D, Reala 500D | 35 mm still, Super 35, Super 16 | FN73 / FUJI 500, FN47 / FUJI V500, FN22 / FUJI F-64D, FN92 / FUJI 500D |
+| Eterna 500, Eterna Vivid 160, Eterna Vivid 500, F-64D, Reala 500D | 35 mm still, Super 35, Super 16 | FN73 / FUJI 500, FN43 / FUJI 160, FN47 / FUJI V500, FN22 / FUJI F-64D, FN92 / FUJI 500D |
 | CineStill 800T | 135 | EJ (2021 rolls) |
 
 Sources:
@@ -204,7 +208,9 @@ Sources:
 - [Kodak 35 mm KEYKODE diagram](https://www.kodak.com/content/products-brochures/Film/post-production-35mm-keykode-diagram.pdf)
   and [16 mm KEYKODE guide](https://www.kodak.com/content/products-brochures/Film/post-production-16mm-keykode-diagram.pdf),
   PDF p. 2: gauge-specific production inscriptions. A single cinema frame shows only a stock-code
-  fragment, not an entire foot of KEYKODE data squeezed into one frame.
+  fragment, not an entire foot of KEYKODE data squeezed into one frame. EXR 100T and Vision 500T
+  predate these guides: they use the same 35 mm layout with their own type numbers, and no 16 mm
+  letters are documented.
 - Fujifilm datasheets with rebate diagrams:
   [Provia 100F, AF3-036E](https://asset.fujifilm.com/www/za/files/2019-09/4ca5dfc19ecbea6b26c635b5079d6ff3/films_provia-100f_datasheet_01.pdf) p. 4,
   [PRO 400H, AF3-176E](https://asset.fujifilm.com/www/za/files/2019-09/d68b00b13f1b6234629342317be9cf2b/films_pro-400h_datasheet_01.pdf) p. 6,
@@ -223,7 +229,7 @@ Sources:
   5001/KL from a [Kodak process table](https://www.dagiebrundert.de/alle%20Bilder/Kodachromemagicbath.pdf);
   no legible developed edge of either has been found.
 - Fujifilm's [Motion Picture Film Manual KB-0707E](https://www.theodoropoulos.info/attachments/076_fujifilm_motion_picture_film_manual.pdf),
-  PDF pp. 2, 13–19 and 31–34 (KB-1101E for Eterna Vivid 500), gives the FN identification mark
+  PDF pp. 2, 7, 13–19 and 31–34 (KB-1101E for Eterna Vivid 500), gives the FN identification mark
   and film name on 35 mm and 16 mm. Key numbers, emulsion and roll numbers are omitted.
   [VERITA 200D, H-1-5206](https://www.kodak.com/content/pdfs/motion/KODAK-VERITA-200D-5206-7206-technical-information.pdf),
   p. 2, gives 5206/7206 and identification code ET; its manufacturer word is not documented and is omitted.

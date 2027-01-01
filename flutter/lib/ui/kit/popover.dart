@@ -98,7 +98,20 @@ bool dismissTopOverlay() {
 
 /// The keys of an open overlay, which the workspace leaves with it (workspace.dart `_keepKeys`).
 class OverlayFocusScope extends FocusScopeNode {
-  OverlayFocusScope() : super(debugLabel: 'overlay');
+  OverlayFocusScope() : opener = _lastHeld(FocusManager.instance.primaryFocus), super(debugLabel: 'overlay');
+
+  /// What had the keys before it opened, which gets them back.
+  final FocusNode? opener;
+  bool _left = false;
+
+  /// A dialog opened by an item of a menu opens as the menu goes: what had the keys before the
+  /// menu gets them back, not the menu.
+  static FocusNode? _lastHeld(FocusNode? node) {
+    final overlay = node is OverlayFocusScope
+        ? node
+        : node?.ancestors.whereType<OverlayFocusScope>().firstOrNull;
+    return overlay != null && overlay._left ? overlay.opener : node;
+  }
 }
 
 /// Inserts an overlay whose content `builder` draws with `shown`, 0 to 1 as it comes in and back
@@ -107,7 +120,6 @@ AnchoredOverlay showOverlay(BuildContext context,
     Widget Function(BuildContext context, Animation<double> shown, VoidCallback close) builder) {
   final handle = AnchoredOverlay._();
   final palette = Palette.of(context);
-  final opener = FocusManager.instance.primaryFocus;
   final scope = OverlayFocusScope();
   handle._entry = OverlayEntry(
     builder: (context) => PaletteScope(
@@ -141,6 +153,8 @@ AnchoredOverlay showOverlay(BuildContext context,
     if (handle.isOpen && !scope.hasFocus) scope.requestFocus();
   });
   handle._returnKeys = () {
+    scope._left = true;
+    final opener = scope.opener;
     if (opener != null && opener.context != null && opener.canRequestFocus) opener.requestFocus();
   };
   return handle;
@@ -162,7 +176,7 @@ class _PresenceState extends State<_Presence> with SingleTickerProviderStateMixi
   late final Animation<double> _shown = _controller.drive(springUnit);
 
   bool get _still =>
-      WidgetsBinding.instance.platformDispatcher.accessibilityFeatures.disableAnimations;
+      context.getInheritedWidgetOfExactType<MediaQuery>()?.data.disableAnimations ?? false;
 
   @override
   void initState() {

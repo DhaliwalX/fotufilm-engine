@@ -29842,6 +29842,7 @@
   },
   "name": "Double-X 5222",
   "nativeFormatID": "super35",
+  "nativePrintMedium": "kodak-2302",
   "paperCurve": {
     "dMin": 0.05,
     "gamma": 2.9,

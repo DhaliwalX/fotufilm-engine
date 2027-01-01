@@ -1,35 +1,11 @@
-// The panels' controls that change with the window: the film library's sidebar toggle, the compact
-// layout's rail of labelled panel buttons along the bottom, and the close button on each
-// of its docks.
+// The compact layout's controls: its rail of labelled panel buttons along the bottom, the film
+// list's way to the film's settings, and the close button on each of its docks.
 import 'package:flutter/widgets.dart';
 
 import '../../model/editor.dart';
-import '../../model/negative_document.dart' show isNegative;
 import '../../model/panel_layout.dart';
 import '../kit/kit.dart';
 import '../theme/theme.dart';
-
-/// Collapses or expands the film library; in the compact layout it closes the film dock.
-class FilmSidebarToggle extends StatelessWidget {
-  const FilmSidebarToggle({super.key, required this.editor});
-  final EditorModel editor;
-
-  @override
-  // The compact rail's Film button opens and closes the film dock.
-  Widget build(BuildContext context) => editor.layout.compact
-      ? const SizedBox.shrink()
-      : QuietButton(
-        icon: 'sidebar',
-        tooltip: isNegative(editor.edit)
-            ? (editor.filmOpen ? 'Collapse folders' : 'Expand folders')
-            : (editor.filmOpen ? 'Collapse films' : 'Expand films'),
-        selected: editor.filmOpen,
-        onPressed: () {
-          editor.endEdit();
-          editor.toggleFilm();
-        },
-      );
-}
 
 /// The compact film list's Film settings: the Film panel, in the inspector's dock.
 class FilmSettingsButton extends StatelessWidget {
@@ -37,13 +13,11 @@ class FilmSettingsButton extends StatelessWidget {
   final EditorModel editor;
 
   @override
-  Widget build(BuildContext context) => editor.layout.compact
-      ? QuietButton(
-          icon: 'adjustments',
-          tooltip: 'Film settings',
-          onPressed: editor.layout.filmSettings,
-        )
-      : const SizedBox.shrink();
+  Widget build(BuildContext context) => QuietButton(
+        icon: 'adjustments',
+        tooltip: 'Film settings',
+        onPressed: editor.layout.filmSettings,
+      );
 }
 
 /// A compact dock's close button; nothing in the side-by-side layout.
@@ -56,7 +30,7 @@ class PanelDismissButton extends StatelessWidget {
   Widget build(BuildContext context) => editor.layout.compact
       ? QuietButton(
           icon: 'close',
-          tooltip: side == PanelSide.film ? 'Close film library' : 'Close adjustments',
+          tooltip: side == PanelSide.library ? 'Close film library' : 'Close adjustments',
           size: Metrics.compactTouch,
           onPressed: () => editor.layout.dismiss(side),
         )

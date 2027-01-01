@@ -1,7 +1,10 @@
 // The photo library's photos and the rules over them, without state or files: which files a folder
 // shows, their order, the filters, the subfolder tree, selection and keyboard steps, and what
 // opening a photo brings into the strip (web/src/media-types.js).
+import 'package:flutter/foundation.dart' show immutable;
+
 import 'catalogue.dart';
+import 'photo_captures.dart' show CaptureChoice, CaptureFacet, notRecorded;
 
 /// Camera RAW extensions (media-types.js `RAW_EXTENSIONS`).
 const rawExtensions = [
@@ -9,19 +12,19 @@ const rawExtensions = [
   'raw', 'rwl', 'pef', 'ptx', 'srw', '3fr', 'fff', 'iiq', 'kdc', 'dcr', 'mrw', 'mos', 'erf',
   'mef', 'mdc', 'x3f',
 ];
-const _imageExtensions = [
+const imageExtensions = [
   'jpg', 'jpeg', 'png', 'webp', 'avif', 'gif', 'bmp', 'heic', 'heif', 'tif', 'tiff', 'exr', //
 ];
 const _videoExtensions = ['mp4', 'mov', 'm4v', 'webm', 'mkv'];
 
 /// Every extension a library folder shows, chosen by name alone (`LIBRARY_EXTENSIONS`).
-const libraryExtensions = {...rawExtensions, ..._imageExtensions, ..._videoExtensions};
+const libraryExtensions = {...rawExtensions, ...imageExtensions, ..._videoExtensions};
 
 /// 'raw', 'image', 'video', or null for a file the library leaves out (`libraryMediaKind`).
 String? libraryMediaKind(String name) {
   final extension = name.split('.').last.toLowerCase();
   if (rawExtensions.contains(extension)) return 'raw';
-  if (_imageExtensions.contains(extension)) return 'image';
+  if (imageExtensions.contains(extension)) return 'image';
   if (_videoExtensions.contains(extension)) return 'video';
   return null;
 }
@@ -95,11 +98,28 @@ const libraryRatings = [
   (5, '★★★★★'),
 ];
 
-/// Per-photo records, by key: `rating`, and `edit` where an edit is kept.
+/// What was decided of a photo: kept, rejected, or nothing yet.
+enum PhotoFlag {
+  flagged('Flagged'),
+  unflagged('Unflagged'),
+  rejected('Rejected');
+
+  const PhotoFlag(this.label);
+  final String label;
+}
+
+/// Per-photo records, by key: `rating`, `flag` where one is set, `edit` where an edit is kept, and
+/// `exported` once the photo was exported.
 typedef LibraryRecords = Map<String, Json>;
 
 int ratingOf(LibraryRecords records, String key) =>
     (records[key]?['rating'] as num?)?.toInt() ?? 0;
+
+PhotoFlag flagOf(LibraryRecords records, String key) => switch (records[key]?['flag']) {
+      'flagged' => PhotoFlag.flagged,
+      'rejected' => PhotoFlag.rejected,
+      _ => PhotoFlag.unflagged,
+    };
 
 int _compare(String a, String b) => a.compareTo(b);
 int _byName(LibraryPhoto a, LibraryPhoto b) =>
@@ -120,25 +140,136 @@ List<LibraryPhoto> sortedPhotos(
   return [for (final list in lists) ...list]..sort(by);
 }
 
-/// The filters over the grid (`filteredPhotos`). `path` narrows a folder to one of its
-/// subfolders and everything below it.
+/// The filters over the prints.
+@immutable
+class LibraryFilters {
+  const LibraryFilters(
+      {this.search = '',
+      this.minRating = 0,
+      this.editedOnly = false,
+      this.rawOnly = false,
+      this.flags = const {},
+      this.exported,
+      this.captures = const {}});
+
+  final String search;
+  final int minRating;
+  final bool editedOnly, rawOnly;
+
+  /// The flags chosen; none leaves every photo.
+  final Set<PhotoFlag> flags;
+
+  /// Only the photos exported, or only those not; null leaves both.
+  final bool? exported;
+
+  /// What was chosen of how the photos were taken; no facet is without a value.
+  final CaptureChoice captures;
+
+  /// Whether the menu's filters leave any out, and whether these or the search do.
+  bool get chosen => byRecord || rawOnly || captures.isNotEmpty;
+  bool get any => chosen || search.isNotEmpty;
+
+  /// Whether what they leave depends on the photos' records.
+  bool get byRecord => minRating > 0 || editedOnly || flags.isNotEmpty || exported != null;
+
+  LibraryFilters but(
+          {String? search,
+          int? minRating,
+          bool? editedOnly,
+          bool? rawOnly,
+          Set<PhotoFlag>? flags,
+          CaptureChoice? captures}) =>
+      LibraryFilters(
+          search: search ?? this.search,
+          minRating: minRating ?? this.minRating,
+          editedOnly: editedOnly ?? this.editedOnly,
+          rawOnly: rawOnly ?? this.rawOnly,
+          flags: flags ?? this.flags,
+          exported: exported,
+          captures: captures ?? this.captures);
+
+  /// With only the photos exported, or not; null for both.
+  LibraryFilters exportedIs(bool? exported) => LibraryFilters(
+      search: search,
+      minRating: minRating,
+      editedOnly: editedOnly,
+      rawOnly: rawOnly,
+      flags: flags,
+      exported: exported,
+      captures: captures);
+
+  /// With a flag chosen, or no longer.
+  LibraryFilters flagToggled(PhotoFlag flag) =>
+      but(flags: flags.contains(flag) ? flags.difference({flag}) : {...flags, flag});
+
+  /// Each of the menu's filters: its name, short, or null while it is off, and these without it.
+  Map<String, (String?, LibraryFilters)> get each => {
+        'flag': (
+          flags.isEmpty
+              ? null
+              : [for (final f in PhotoFlag.values) if (flags.contains(f)) f.label].join(', '),
+          but(flags: const {}),
+        ),
+        'rating': (
+          minRating == 0 ? null : '${'★' * minRating}${minRating < 5 ? '+' : ''}',
+          but(minRating: 0),
+        ),
+        'edited': (editedOnly ? 'Edited' : null, but(editedOnly: false)),
+        'raw': (rawOnly ? 'RAW' : null, but(rawOnly: false)),
+        'exported': (
+          switch (exported) { null => null, true => 'Exported', false => 'Not exported' },
+          exportedIs(null),
+        ),
+        for (final facet in CaptureFacet.values)
+          facet.name: (
+            switch (captures[facet]?.toList()) {
+              null => null,
+              [final value] when value != notRecorded => value,
+              [final value] => '${facet.label}: $value',
+              final values => '${facet.label}: ${values.length}',
+            },
+            without(facet),
+          ),
+      };
+
+  /// With nothing chosen of `facet`.
+  LibraryFilters without(CaptureFacet facet) => but(captures: {
+        for (final e in captures.entries)
+          if (e.key != facet) e.key: e.value,
+      });
+
+  /// With a value of `facet` chosen, or no longer.
+  LibraryFilters toggled(CaptureFacet facet, String value) {
+    final values = {...?captures[facet]};
+    if (!values.remove(value)) values.add(value);
+    return but(captures: {...without(facet).captures, if (values.isNotEmpty) facet: values});
+  }
+}
+
+/// The photos the filters leave (`filteredPhotos`). `path` narrows a folder to one of its
+/// subfolders and everything below it; `taken` says whether a photo is one of those chosen by
+/// how it was taken.
 List<LibraryPhoto> filteredPhotos(
   List<LibraryPhoto> photos,
   LibraryRecords records, {
   String path = '',
-  String search = '',
-  int minRating = 0,
-  bool editedOnly = false,
+  LibraryFilters filters = const LibraryFilters(),
+  bool Function(LibraryPhoto photo, CaptureChoice choice)? taken,
 }) {
-  final query = search.trim().toLowerCase();
+  final LibraryFilters(:minRating, :editedOnly, :rawOnly, :flags, :exported, :captures) = filters;
+  final query = filters.search.trim().toLowerCase();
   final prefix = path.isEmpty ? '' : '$path/';
-  if (prefix.isEmpty && query.isEmpty && minRating == 0 && !editedOnly) return photos;
+  if (prefix.isEmpty && query.isEmpty && !filters.chosen) return photos;
   return [
     for (final photo in photos)
       if ((prefix.isEmpty || photo.path.startsWith(prefix)) &&
           (query.isEmpty || photo.path.toLowerCase().contains(query)) &&
           ratingOf(records, photo.key) >= minRating &&
-          (!editedOnly || records[photo.key]?['edit'] != null))
+          (!editedOnly || records[photo.key]?['edit'] != null) &&
+          (!rawOnly || photo.kind == 'raw') &&
+          (flags.isEmpty || flags.contains(flagOf(records, photo.key))) &&
+          (exported == null || (records[photo.key]?['exported'] == true) == exported) &&
+          (captures.isEmpty || taken == null || taken(photo, captures)))
         photo,
   ];
 }
@@ -175,6 +306,40 @@ Map<String, FolderNode> folderTree(List<LibraryPhoto> photos) {
   return tree;
 }
 
+/// The newest photo of each folder of a folderTree, by its path.
+Map<String, LibraryPhoto> newestPhotos(List<LibraryPhoto> photos) {
+  final newest = <String, LibraryPhoto>{};
+  for (final photo in photos) {
+    var path = photo.directory;
+    while (true) {
+      final known = newest[path];
+      if (known == null ||
+          photo.modified > known.modified ||
+          (photo.modified == known.modified && photo.order.compareTo(known.order) < 0)) {
+        newest[path] = photo;
+      }
+      if (path.isEmpty) break;
+      final slash = path.lastIndexOf('/');
+      path = slash < 0 ? '' : path.substring(0, slash);
+    }
+  }
+  return newest;
+}
+
+/// A folder's subfolders and the newest photo in each, known for as long as its photos are the
+/// same list.
+class LibraryTree {
+  LibraryTree._(List<LibraryPhoto> photos)
+      : nodes = folderTree(photos),
+        newest = newestPhotos(photos);
+
+  static final _known = Expando<LibraryTree>();
+  static LibraryTree of(List<LibraryPhoto> photos) => _known[photos] ??= LibraryTree._(photos);
+
+  final Map<String, FolderNode> nodes;
+  final Map<String, LibraryPhoto> newest;
+}
+
 /// The grid's chosen photos, and where the next Shift range starts.
 class LibrarySelection {
   const LibrarySelection([this.selected = const {}, this.anchor]);
@@ -201,12 +366,15 @@ LibrarySelection nextSelection(List<LibraryPhoto> photos, LibrarySelection curre
   return LibrarySelection({key}, key);
 }
 
-/// Arrow keys move by one tile or one row of the wrapped grid (`steppedKey`).
-String? steppedKey(List<LibraryPhoto> photos, String? key, int step) {
-  if (photos.isEmpty) return null;
-  final index = photos.indexWhere((p) => p.key == key);
-  if (index < 0) return photos.first.key;
-  return photos[(index + step).clamp(0, photos.length - 1)].key;
+/// Where the keyboard goes on from `key` once only `left` of `photos` are still shown: to the next
+/// one left after it, or the last before it.
+String? nextLeft(List<LibraryPhoto> photos, Set<String> left, String? key) {
+  final at = photos.indexWhere((p) => p.key == key);
+  if (at < 0 || left.contains(key)) return key;
+  return [...photos.skip(at), ...photos.take(at).toList().reversed]
+      .where((p) => left.contains(p.key))
+      .firstOrNull
+      ?.key;
 }
 
 /// What a context menu acts on: the selection when the photo is in it, else the photo alone.

@@ -4,6 +4,7 @@
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../model/app_dialogs.dart';
 import '../../model/editor.dart';
 import '../../model/film_packs.dart';
 import '../../model/film_suggestion.dart';
@@ -150,6 +151,16 @@ class _SettingsDialogState extends State<SettingsDialog> {
             setting: 'updateChecksAutomatically',
             settings: _settings),
         _SettingSwitch(label: 'Include Pre-releases', setting: 'updatePrereleases', settings: _settings),
+      ],
+      // A phone's gallery has no menu to open it from.
+      if (widget.page) ...[
+        const PaneHeading('About'),
+        const SizedBox(height: 6),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: PillButton('What’s New',
+              onPressed: () => editor.dialogs.request(AppDialog.whatsNew)),
+        ),
       ],
       const PaneHeading('Reset'),
       const SizedBox(height: 6),

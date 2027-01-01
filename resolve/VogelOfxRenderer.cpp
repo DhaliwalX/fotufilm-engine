@@ -254,8 +254,11 @@ bool isMonochromeStockID(const std::string &id) {
 }
 
 const char *nativePrintMediumForStock(const std::string &id) {
-    if (id == "vision500t" || id == "vision250d" || id == "verita200d") return "vision2383";
-    if (id == "eterna500" || id == "eternavivid500" || id == "reala500d" || id == "f64d") return "eterna-cp";
+    if (id == "vision500t" || id == "vision250d" || id == "vision200t" || id == "vision50d"
+        || id == "vision500t5279" || id == "verita200d") return "vision2383";
+    if (id == "exr100t") return "exr-5386";
+    if (id == "doublex5222") return "kodak-2302";
+    if (id == "eterna500" || id == "eternavivid500" || id == "eternavivid160" || id == "reala500d" || id == "f64d") return "eterna-cp";
     if (id == "phoenix200") return "screen";
     return nullptr;
 }
@@ -292,7 +295,8 @@ void resolveGateMM(const std::string &formatID, float coverage, int width, int h
 
 bool isTungstenStockID(const std::string &id) {
     static const char *kTung[] = {
-        "vision500t", "cinestill800t", "eterna500", "eternavivid500",
+        "vision500t", "vision200t", "vision500t5279", "exr100t", "cinestill800t",
+        "eterna500", "eternavivid500", "eternavivid160",
     };
     for (const char *s : kTung) {
         if (id == s) return true;
@@ -456,16 +460,16 @@ bool resolveMedium(ff_context_t ctx,
             outMedium = FF_MEDIUM_DIRECT_VIEW;
             return true;
         }
-        if (isMono) {
-            outMedium = FF_MEDIUM_DIGITAL_OUTPUT;
-            return true;
-        }
         if (const char *nativeMedium = nativePrintMediumForStock(stockID)) {
             if (std::strcmp(nativeMedium, "screen") == 0) {
                 outMedium = FF_MEDIUM_DIGITAL_OUTPUT;
                 return true;
             }
             return pickPrint(nativeMedium);
+        }
+        if (isMono) {
+            outMedium = FF_MEDIUM_DIGITAL_OUTPUT;
+            return true;
         }
         return pickPaper("ektacolor-edge");
     }
@@ -476,6 +480,7 @@ bool resolveMedium(ff_context_t ctx,
     if (paperID == "eterna-cp-3521xd")                       return pickPrint("eterna-cp-3521xd");
     if (paperID == "exr-5386")                               return pickPrint("exr-5386");
     if (paperID == "agfa-cp30")                              return pickPrint("agfa-cp30");
+    if (paperID == "kodak-2302")                             return isMono ? pickPrint("kodak-2302") : pickPaper("ektacolor-edge");
     if (paperID == "ektacolor-edge")                         return pickPaper("ektacolor-edge");
     if (paperID == "endura-premier")                         return pickPaper("endura-premier");
     if (paperID == "crystal-archive")                        return pickPaper("crystal-archive");

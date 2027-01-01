@@ -1,6 +1,6 @@
 // The photo library: the folders the person chose, read in place, their photos and per-photo
-// ratings, and the file actions (rename, show in the Finder, move to the Trash). The grid's own
-// state (scope, filters, selection) is the view's. Opening a photo hands it to the editor
+// ratings and flags, and the file actions (rename, show in the Finder, move to the Trash). The grid's own
+// state (filters, selection) is the view's. Opening a photo hands it to the editor
 // with its roll.
 import 'dart:ui' as ui;
 
@@ -11,6 +11,10 @@ import 'editor.dart';
 import 'host_thumbnails.dart';
 import 'library_files.dart';
 import 'library_model.dart';
+import 'photo_captures.dart';
+import 'photo_info.dart';
+import 'photo_shapes.dart';
+import 'edit_settings.dart' show pastedEdit;
 import 'saved_edits.dart';
 
 /// A folder in the library and what was read from it.
@@ -45,6 +49,13 @@ class LibraryFolder {
   Json toJson() => {'id': id, 'path': path, 'name': name, 'added': added, 'negative': negative};
 }
 
+/// What the library shows: one of its places, a folder, or one of its subfolders.
+typedef LibraryScope = ({String folderId, String path});
+
+/// The places: every photo, and every scanned negative.
+const LibraryScope allPhotos = (folderId: 'all', path: ''),
+    allNegatives = (folderId: 'negatives', path: '');
+
 /// The opened photo's picture flying from its tile to the viewer.
 class LibraryHandoff {
   const LibraryHandoff(
@@ -65,15 +76,44 @@ class PhotoLibrary extends ChangeNotifier {
   }
   final EditorModel editor;
 
-  /// The tiles' and the strip's pictures of files, drawn by the engine.
+  /// The prints' and the strip's pictures of files, drawn by the engine.
   late final thumbnails = HostThumbnails(() => editor.engine);
 
-  /// The tiles' picture edge: tiles are at most ~280 px, sharp at 2x.
-  static const thumbnailEdge = 480;
+  /// The picture edge of the prints at the library's middle size.
+  static const thumbnailEdge = 640;
+
+  /// The shapes of the photos seen so far, for their prints to lie in before they are read.
+  late final shapes = PhotoShapes(editor.settings);
+
+  /// How they were taken, for the filters.
+  late final captures = PhotoCaptures(editor.settings, _readInfo);
+
+  /// Whether files say how they were taken: the browser's engine does not read them for it.
+  bool get readsCaptures => editor.engine?.opensPaths == true;
+
+  final _infos = <String, Future<PhotoInfo?>>{};
+
+  /// What a photo's file says of itself; null where the engine cannot say.
+  Future<PhotoInfo?> infoOf(LibraryPhoto photo) {
+    if (_infos.length > 500) _infos.clear();
+    return _infos['${photo.file}|${photo.size}:${photo.modified}'] ??= _readInfo(photo);
+  }
+
+  Future<PhotoInfo?> _readInfo(LibraryPhoto photo) async {
+    try {
+      final reply = await editor.engine?.callAside('photoInfo', {'path': photo.file});
+      return reply == null ? null : PhotoInfo.fromJson(reply.json);
+    } catch (_) {
+      return null;
+    }
+  }
 
   static const _foldersKey = 'library.folders', _recordsKey = 'library.records';
 
   bool open = false;
+
+  /// What is on the desk.
+  LibraryScope scope = allPhotos;
   final List<LibraryFolder> folders = [];
   LibraryRecords records = {};
   String? error;
@@ -91,13 +131,35 @@ class PhotoLibrary extends ChangeNotifier {
   void setOpen(bool value) {
     if (value == open || (value && editor.exporting)) return;
     open = value;
-    if (open) _start();
+    if (value) {
+      refresh();
+    } else {
+      shapes.keep();
+      captures.keep();
+    }
     notifyListeners();
     // The film rows come back into view.
     if (!open) editor.renderer?.developShown();
   }
 
   void toggle() => setOpen(!open);
+
+  /// Shows the library at `where`.
+  void show(LibraryScope where) {
+    if (editor.exporting) return;
+    scope = where;
+    open ? notifyListeners() : setOpen(true);
+  }
+
+  /// The folders a place gathers. One inside another of its kind is gathered with that one.
+  List<LibraryFolder> foldersOf(LibraryScope place) {
+    final own = [for (final f in folders) if (f.negative == (place == allNegatives)) f];
+    return [for (final f in own) if (!own.any((o) => f.path.startsWith('${o.path}/'))) f];
+  }
+
+  /// How many photos a place holds.
+  int countOf(LibraryScope place) => foldersOf(place).fold(0, (sum, f) => sum + f.photos.length);
+
   /// Loads and scans saved folders if they have not been read yet, without opening the full grid.
   void ensureLoaded() => _start();
   void dismissError() => _set(() => error = null);
@@ -106,6 +168,16 @@ class PhotoLibrary extends ChangeNotifier {
   void _set(VoidCallback change) {
     change();
     notifyListeners();
+  }
+
+  /// Reads the folders again, for files that came or went since: as the library opens, and as
+  /// the window comes back to it.
+  void refresh() {
+    if (!_started) return _start();
+    if (kIsWeb) return;
+    for (final folder in folders) {
+      if (folder.status != 'scanning') scan(folder, quiet: true);
+    }
   }
 
   /// Saved folders show at once and are read again for changes.
@@ -140,7 +212,7 @@ class PhotoLibrary extends ChangeNotifier {
 
   List _savedFolders() => editor.settings.get<List>(_foldersKey) ?? const [];
 
-  /// An edit to a library folder's photo marks it edited, for the grid's mark and its Edited
+  /// An edit to a library folder's photo marks it edited, for the print's mark and its Edited
   /// filter, whether or not the library has been shown yet. A negative is edited while its edit
   /// says more than its roll shares (strip_frames.dart): its film and Scan Setup alone do not
   /// mark it, and an edit taken back clears the mark.
@@ -152,6 +224,21 @@ class PhotoLibrary extends ChangeNotifier {
     }
     noteEdited(doc.path,
         edited: doc.edit['negative'] == null || editor.strip.frames.editedAt(doc.path) != false);
+  }
+
+  /// Whether the record of the photo at `file` says it was edited.
+  bool recordedEdited(String file) {
+    final key = keyOf(file);
+    if (key == null) return false;
+    _loadRecords();
+    return records[key]?['edit'] == true;
+  }
+
+  /// The photo at `file` was opened, so it is on this computer: what could not be read of it
+  /// before is asked again.
+  void arrived(String file) {
+    thumbnails.arrived(file);
+    _infos.removeWhere((key, _) => key.startsWith('$file|'));
   }
 
   /// Whether the photo at `file` was edited is known: its record follows.
@@ -189,18 +276,39 @@ class PhotoLibrary extends ChangeNotifier {
     return (records[key]?['rating'] as num?)?.toInt() ?? 0;
   }
 
+  /// A photo's flag.
+  PhotoFlag flagAt(String key) {
+    _loadRecords();
+    return flagOf(records, key);
+  }
+
+  /// The photo at `file` was exported: its record says so from now on.
+  void noteExported(String file) {
+    final key = keyOf(file);
+    if (key == null) return;
+    _loadRecords();
+    if (records[key]?['exported'] == true) return;
+    records = {...records, key: {...?records[key], 'exported': true}};
+    _saveRecords();
+    notifyListeners();
+  }
+
   void _saveFolders() =>
       editor.settings.set(_foldersKey, [for (final f in folders) f.toJson()]);
   void _saveRecords() => editor.settings.set(_recordsKey, records);
 
   LibraryFolder? folderById(String id) => folders.where((f) => f.id == id).firstOrNull;
 
-  /// Reads a folder's photos again. A refresh keeps the photos that did not change.
-  Future<void> scan(LibraryFolder folder) async {
-    _set(() {
-      folder.status = 'scanning';
-      folder.error = null;
-    });
+  /// Reads a folder's photos again. A refresh keeps the photos that did not change. A `quiet`
+  /// one says nothing until something did.
+  Future<void> scan(LibraryFolder folder, {bool quiet = false}) async {
+    final shown = (folder.status, folder.photos);
+    if (!quiet) {
+      _set(() {
+        folder.status = 'scanning';
+        folder.error = null;
+      });
+    }
     try {
       final rows = await listFolder(folder.path);
       final photos = [
@@ -224,13 +332,16 @@ class PhotoLibrary extends ChangeNotifier {
           else
             photo,
       ];
-      folder.status = 'ready';
+      folder
+        ..status = 'ready'
+        ..error = null;
     } catch (e) {
       folder
         ..status = 'error'
         ..photos = const []
         ..error = folderProblem(folder.path, e);
     }
+    if (quiet && folder.status == shown.$1 && listEquals(folder.photos, shown.$2)) return;
     if (folders.contains(folder)) notifyListeners();
   }
 
@@ -276,19 +387,21 @@ class PhotoLibrary extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Forgets a folder with its ratings; its files are not changed.
+  /// Forgets a folder with its ratings and flags; its files are not changed.
   void removeFolder(String id) {
     final folder = folderById(id);
     if (folder != null) forgetFolder(folder.path);
     folders.removeWhere((f) => f.id == id);
     records.removeWhere((key, _) => key.startsWith('$id/'));
+    shapes.forgetFolder(id);
+    captures.forgetFolder(id);
     _saveFolders();
     _saveRecords();
     notifyListeners();
   }
 
   /// Resets every saved and open edit inside `folderId` (or its subfolder `path` when non-empty):
-  /// clears kept edits, negative roll leadership, library edited markers (keeping ratings), cached
+  /// clears kept edits, negative roll leadership, library edited markers (keeping ratings and flags), cached
   /// waiting frames, and resets any open photographs from that directory back to fresh defaults.
   Future<void> resetDirectoryEdits(String folderId, {String path = ''}) async {
     if (editor.exporting) return;
@@ -428,6 +541,19 @@ class PhotoLibrary extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Flags or rejects photos, or takes that back.
+  void flag(Iterable<String> keys, PhotoFlag flag) {
+    _loadRecords();
+    records = {...records};
+    for (final key in keys) {
+      final record = {...?records[key]}..remove('flag');
+      if (flag != PhotoFlag.unflagged) record['flag'] = flag.name;
+      record.isEmpty ? records.remove(key) : records[key] = record;
+    }
+    _saveRecords();
+    notifyListeners();
+  }
+
   /// Renames a photo in its folder; its rating follows it, and an open photograph or a waiting
   /// one in the strip keeps its place. Answers its new key, or null when the name was refused.
   Future<String?> renamePhoto(LibraryPhoto photo, String name) async {
@@ -439,6 +565,10 @@ class PhotoLibrary extends ChangeNotifier {
   /// or a waiting one in the strip keeps its place. Answers its new path, or null when the name
   /// was refused (the library's notice, or the editor's outside it, says why).
   Future<String?> renameAt(String file, String name) async {
+    error = null;
+    // Without its extension the library would not know the file for a photo.
+    final dot = file.lastIndexOf('.');
+    if (name.isNotEmpty && libraryMediaKind(name) == null && libraryMediaKind(file) != null) name += file.substring(dot);
     final String path;
     try {
       path = renameFile(file, name);
@@ -515,6 +645,45 @@ class PhotoLibrary extends ChangeNotifier {
     return gone;
   }
 
+  /// The photos picked in the library, in its order: what the Edit menu's Copy Settings and Paste
+  /// Settings act on while it is open.
+  final picked = ValueNotifier<List<LibraryPhoto>>(const []);
+
+  /// The edit of a photo, open or not, as it would open; null, and a notice, where it cannot be
+  /// read.
+  Future<Json?> editOf(LibraryPhoto photo) async {
+    final doc = editor.documents.where((d) => d.path == photo.file).firstOrNull;
+    final edit = doc?.edit ??
+        await editor.strip.frames.exportEdit(StripItem(photo.file, negative: photo.negative));
+    if (edit == null) _set(() => error = 'Settings not copied. ${photo.name} could not be read.');
+    return edit;
+  }
+
+  /// Pastes the copied settings onto photos, open or not: an open one's is a step Undo reverses,
+  /// and one that is not open is kept with its new edit. Movies are left out.
+  Future<void> pasteSettings(List<LibraryPhoto> photos) async {
+    final settings = editor.presets.copied;
+    if (settings == null || editor.exporting) return;
+    final failed = <String>[];
+    for (final photo in photos) {
+      if (photo.kind == 'video') continue;
+      Json pasted(Json edit) => pastedEdit(editor.catalogue, edit, settings, editor.stocks);
+      try {
+        final doc = editor.documents.where((d) => d.path == photo.file).firstOrNull;
+        if (doc != null) {
+          editor.presets.put(doc, pasted(doc.edit));
+        } else if (!await editor.strip.frames
+            .change(StripItem(photo.file, negative: photo.negative), pasted)) {
+          failed.add('${photo.name} could not be read.');
+        }
+      } on EditProblem catch (e) {
+        failed.add('${photo.name}: ${e.message}');
+      }
+    }
+    editor.notify();
+    _set(() => error = failed.isEmpty ? error : 'Settings not pasted. ${failed.join(' ')}');
+  }
+
   /// Shows photos in the Finder.
   Future<void> reveal(List<LibraryPhoto> photos) =>
       HostWindow.reveal([for (final p in photos) p.file]);
@@ -538,14 +707,20 @@ class PhotoLibrary extends ChangeNotifier {
       if (photo.key == shown) shownFile = photo.file;
       files.add(PhotoFile(photo.name, path: photo.file, negative: photo.negative));
     }
+    final gone = [for (final name in missing) '$name is no longer in its folder.'].join(' ');
+    error = null;
+    // With none of those chosen left there is nothing to open, and the folder is read again.
+    if (shownFile == null && !files.any((f) => list.any((p) => p.file == f.path))) {
+      open ? error = gone : editor.showError(gone);
+      notifyListeners();
+      if (folder != null) scan(folder);
+      return;
+    }
     this.handoff = shownFile == null ? null : handoff;
     _landed = false;
     setOpen(false);
-    if (files.isNotEmpty) await editor.strip.openRoll(files, shown: shownFile ?? files.first.path!);
-    if (missing.isNotEmpty) {
-      error = [for (final name in missing) '$name is no longer in its folder.'].join(' ');
-      notifyListeners();
-    }
+    await editor.strip.openRoll(files, shown: shownFile ?? files.first.path!);
+    if (missing.isNotEmpty) editor.showError([?editor.error, gone].join(' '));
   }
 
   /// Flies a picture from somewhere else (the gallery's tile) to the viewer.

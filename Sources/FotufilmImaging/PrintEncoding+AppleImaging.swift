@@ -90,6 +90,33 @@ extension PrintEncoding {
             shouldInterpolate: false, intent: .defaultIntent)
     }
 
+    /// A finished Display P3 picture at 16 bits a channel in another colour space, a band of rows
+    /// at a time into file-backed memory: a phone does not hold a full-size print twice.
+    public static func converted(_ image: CGImage, to still: StillColorSpace) -> CGImage? {
+        guard still != .displayP3 else { return image }
+        let (width, height) = (image.width, image.height)
+        guard let displayP3 = StillColorSpace.displayP3.cgColorSpace, let space = still.cgColorSpace,
+              width > 0, height > 0, width <= Int.max / height / 8,
+              let target = MappedBuffer(byteCount: width * height * 8) else { return nil }
+        let rows = min(height, 512)
+        guard let band = CGContext(data: nil, width: width, height: rows, bitsPerComponent: 16,
+                                   bytesPerRow: width * 8, space: displayP3,
+                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                                       | CGBitmapInfo.byteOrder16Little.rawValue),
+              let source = band.data?.assumingMemoryBound(to: UInt16.self) else { return nil }
+        band.setBlendMode(.copy)
+        band.interpolationQuality = .none
+        for top in stride(from: 0, to: height, by: rows) {
+            let count = min(rows, height - top)
+            guard let part = image.cropping(to: CGRect(x: 0, y: top, width: width, height: count)) else { return nil }
+            band.draw(part, in: CGRect(x: 0, y: rows - count, width: width, height: count))
+            still.convert(displayP3: source,
+                          into: target.baseAddress.advanced(by: top * width * 8).assumingMemoryBound(to: UInt16.self),
+                          width: width, height: count)
+        }
+        return makeImage(takingOwnershipOf: target, width: width, height: height, colorSpace: space)
+    }
+
     /// The Core Graphics tag corresponding to an engine output-converter contract.
     public static func colorSpace(for output: FilmOutputColorSpace) -> CGColorSpace? {
         switch output.rawValue {
@@ -114,5 +141,17 @@ extension PrintEncoding {
         }
     }
 
+}
+
+extension StillColorSpace {
+    /// The space a file is tagged with.
+    public var cgColorSpace: CGColorSpace? {
+        switch self {
+        case .displayP3: return CGColorSpace(name: CGColorSpace.displayP3)
+        case .sRGB: return CGColorSpace(name: CGColorSpace.sRGB)
+        case .adobeRGB: return CGColorSpace(name: CGColorSpace.adobeRGB1998)
+        case .proPhotoRGB: return CGColorSpace(name: CGColorSpace.rommrgb)
+        }
+    }
 }
 #endif

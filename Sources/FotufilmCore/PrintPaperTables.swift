@@ -57,7 +57,7 @@ extension PrintPaper {
     /// Density at which the published reciprocal-exposure sensitivity was measured.
     /// Kodak labels D = 1.0; Fuji explicitly states 1.0 above minimum density.
     func sensitivityReferenceExposures(for stock: FilmStock) -> [Float] {
-        precondition(isProjected)
+        precondition(printProcess?.isTimedToLAD == true)
         return printCurves(for: stock).map {
             $0.logExposure(density: printStock?.releaseSetup?.sensitivityAboveMinimum == true
                 ? $0.dMin + 1 : 1)
