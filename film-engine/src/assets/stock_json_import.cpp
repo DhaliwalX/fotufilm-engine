@@ -898,24 +898,28 @@ struct StockOut {
     Spec   base_mask_spectrum;
     double thickness_um = 125.0;
     double refractive_index = 1.5;
+    bool   has_backing_absorber = false;
+    Spec   backing_absorber;
     bool   has_haze = false;
     double haze_sigma_mm = 0.0;
 
-    Spec emulsion_depths_um;
-    Spec mtf_sigma_mm;
-    bool has_mtf_two_scale = false; // written only where a layer has a second MTF scale
-    Spec mtf_secondary_sigma_mm;
-    Spec mtf_primary_share;
-    bool has_halo_shape = false;
-    Spec halo_components_mm;
-    Spec halo_weights;
-    Spec halo_strength_rgb;
-    Spec turb_near_sigma_mm;
-    Spec turb_wide_sigma_mm;
-    Spec turb_near_share;
-    Spec turb_strength_rgb;
-    bool has_halo_return_matrix = false;
-    Spec halo_return_matrix_3x3;
+    Spec    emulsion_depths_um;
+    Spec    mtf_sigma_mm;
+    bool    has_mtf_two_scale = false; // written only where a layer has a second MTF scale
+    Spec    mtf_secondary_sigma_mm;
+    Spec    mtf_primary_share;
+    bool    has_halo_shape = false;
+    Spec    halo_components_mm;
+    Spec    halo_weights;
+    Spec    halo_strength_rgb;
+    Spec    turb_near_sigma_mm;
+    Spec    turb_wide_sigma_mm;
+    Spec    turb_near_share;
+    Spec    turb_strength_rgb;
+    bool    has_halo_return_matrix = false;
+    Spec    halo_return_matrix_3x3;
+    uint8_t backing_kind = 0u;
+    Spec    halo_stack_params;
 
     double                    iso = 100.0;
     double                    reference_kelvin = 5500.0;
@@ -1016,6 +1020,41 @@ TurbidityFields deriveEmulsionTurbidity(Ctx& ctx, const JsonValue& stock, double
         }
     }
 
+    // Grain morphology (tabular vs cubic angular exponent q) and physical coating thickness/depths
+    double q0 = 2.0;
+    double emUm = is_mono ? 10.0 : 18.0;
+    bool hasRecDepths = false;
+    double recDepthsUm[3] = {0.0, 0.0, 0.0};
+    if (const JsonValue* lt = member(stock, "layeredTransport"); lt && lt->isObject()) {
+        if (const JsonValue* ang = member(*lt, "angularExponent"); ang && ang->isArray() && !ang->array().empty()) {
+            const JsonValue& a0 = ang->array()[0];
+            if (a0.isNumber()) {
+                q0 = pyMax(0.0, a0.number());
+            } else if (a0.isArray() && !a0.array().empty()) {
+                const JsonValue& elem = (54u < a0.array().size()) ? a0.array()[54u] : a0.array().back();
+                if (elem.isNumber()) q0 = pyMax(0.0, elem.number());
+            }
+        }
+        if (const JsonValue* lyrs = member(*lt, "layers"); lyrs && lyrs->isArray() && !lyrs->array().empty() && lyrs->array()[0].isObject()) {
+            const JsonValue* tv = member(lyrs->array()[0], "thicknessMM");
+            const double t0 = (tv && tv->isNumber()) ? tv->number() : 0.0;
+            if (t0 > 0.0 && t0 < 0.06) {
+                emUm = clampd(t0 * 1000.0, 4.0, 60.0);
+            }
+        }
+        if (const JsonValue* rd = member(*lt, "recordDepthMM"); rd && rd->isArray() && rd->array().size() >= 3u) {
+            if (rd->array()[0].isNumber() && rd->array()[1].isNumber() && rd->array()[2].isNumber()) {
+                const double d0 = rd->array()[0].number() * 1000.0;
+                if (d0 > 1e-3) {
+                    hasRecDepths = true;
+                    for (size_t c = 0; c < 3u; ++c) recDepthsUm[c] = pyMax(0.5, rd->array()[c].number() * 1000.0);
+                }
+            }
+        }
+    }
+    const double morph = clampd(1.0 - 0.14 * clampd((q0 - 2.0) / 2.0, -0.35, 1.0), 0.84, 1.05);
+    const double thickScale = clampd(emUm / (is_mono ? 10.0 : 18.0), 0.75, 1.25);
+
     const double speedT    = clampd(std::log2(pyMax(iso, 25.0) / 100.0), -1.5, 5.0);
     const double speedNorm = clampd((speedT + 1.0) / 4.0, 0.0, 1.35);
     Spec sn, sw, sh, wt;
@@ -1025,20 +1064,27 @@ TurbidityFields deriveEmulsionTurbidity(Ctx& ctx, const JsonValue& stock, double
         sh = {0.62, 0.62, 0.62};
         wt = {0.22, 0.17, 0.12};
     } else if (is_mono) {
-        const double w = clampd(0.11 + 0.09 * speedNorm, 0.0, 0.45);
-        sn = {0.016 + 0.008 * speedNorm};
-        sw = {0.044 + 0.024 * speedNorm};
+        const double w = clampd((0.11 + 0.09 * speedNorm) * morph, 0.0, 0.45);
+        sn = {(0.016 + 0.008 * speedNorm) * thickScale};
+        sw = {(0.044 + 0.024 * speedNorm) * thickScale};
         sh = {0.62};
         wt = {w};
     } else {
         const double revW  = is_rev ? 0.72 : 1.0;
         const double revSn = is_rev ? 0.90 : 1.0;
         const double revSw = is_rev ? 0.88 : 1.0;
-        const double wR    = (0.14 + 0.11 * speedNorm) * revW;
-        const double snR   = (0.017 + 0.007 * speedNorm) * revSn;
-        const double swR   = (0.048 + 0.020 * speedNorm) * revSw;
-        const double wRatios[3] = {1.0, 0.70, 0.48};
-        const double sRatios[3] = {1.0, 0.78, 0.58};
+        const double wR    = (0.14 + 0.11 * speedNorm) * revW * morph;
+        const double snR   = (0.017 + 0.007 * speedNorm) * revSn * thickScale;
+        const double swR   = (0.048 + 0.020 * speedNorm) * revSw * thickScale;
+        double wRatios[3] = {1.0, 0.70, 0.48};
+        double sRatios[3] = {1.0, 0.78, 0.58};
+        if (hasRecDepths) {
+            for (size_t c = 1; c < 3u; ++c) {
+                const double dr = clampd(recDepthsUm[c] / recDepthsUm[0], 0.15, 1.0);
+                sRatios[c] = 0.5 * sRatios[c] + 0.5 * libmPow(dr, 0.45);
+                wRatios[c] = 0.5 * wRatios[c] + 0.5 * libmPow(dr, 0.55);
+            }
+        }
         sn.resize(3); sw.resize(3); sh = {0.62, 0.62, 0.62}; wt.resize(3);
         for (size_t c = 0; c < 3; ++c) {
             sn[c] = snR * sRatios[c];
@@ -1055,6 +1101,207 @@ TurbidityFields deriveEmulsionTurbidity(Ctx& ctx, const JsonValue& stock, double
     out.near_share    = std::move(sh);
     out.strength_rgb  = std::move(wt);
     return out;
+}
+
+struct HaloStackMeta {
+    double  thickness_um         = 125.0;
+    double  refractive_index     = 1.5;
+    Spec    emulsion_depths_um;
+    uint8_t backing_kind         = 0u;
+    Spec    halo_stack_params;
+    bool    has_backing_absorber = false;
+    Spec    backing_absorber;
+};
+
+// Mirrors extract_halo_stack_meta in ffpack_import.py operation-for-operation.
+HaloStackMeta extractHaloStackMeta(const JsonValue& stock, bool is_mono, bool is_rev, bool is_refl,
+                                   const Spec& base_spec, const Spec& hal_strength,
+                                   double default_thickness_um, double default_n,
+                                   const std::array<double, 3>& default_depths_um) {
+    auto sampleBand = [](const JsonValue* v, size_t band, double def) -> double {
+        if (!v || v->isNull()) return def;
+        if (v->isNumber()) return v->number();
+        if (v->isArray() && !v->array().empty()) {
+            const auto& a = v->array();
+            const JsonValue& elem = (band < a.size()) ? a[band] : a.back();
+            if (elem.isNumber()) return elem.number();
+        }
+        return def;
+    };
+
+    double thicknessUm     = default_thickness_um;
+    double refractiveIndex = default_n;
+    double emUm            = is_mono ? 10.0 : 18.0;
+    double depthsUm[3]     = {
+        is_mono ? 8.0 : default_depths_um[0],
+        is_mono ? 8.0 : default_depths_um[1],
+        is_mono ? 8.0 : default_depths_um[2],
+    };
+    double q[3]            = {2.01, 2.01, 2.01};
+    double capP            = 0.5;
+    Spec ahOd81(static_cast<size_t>(kBands), 0.0);
+    double baseBulkOd      = 0.005;
+    bool hasFixedRear      = false;
+    double fixedRearRefl   = 0.0;
+    bool hasLt             = false;
+    bool hasPreAbs         = false;
+    bool hasPostAbs        = false;
+    double maxBulkOd       = 0.0;
+
+    if (const JsonValue* lt = member(stock, "layeredTransport"); lt && lt->isObject()) {
+        if (const JsonValue* layersRaw = member(*lt, "layers"); layersRaw && layersRaw->isArray() && !layersRaw->array().empty()) {
+            hasLt = true;
+            const auto& layers = layersRaw->array();
+            if (const JsonValue* rd = member(*lt, "recordDepthMM"); rd && rd->isArray() && !rd->array().empty()) {
+                if (is_mono && rd->array()[0].isNumber()) {
+                    const double d0 = pyMax(1.0, rd->array()[0].number() * 1000.0);
+                    depthsUm[0] = depthsUm[1] = depthsUm[2] = d0;
+                } else if (!is_mono && rd->array().size() >= 3u) {
+                    for (size_t c = 0; c < 3u; ++c) {
+                        if (rd->array()[c].isNumber()) depthsUm[c] = pyMax(1.0, rd->array()[c].number() * 1000.0);
+                    }
+                }
+            }
+            if (const JsonValue* ang = member(*lt, "angularExponent"); ang && ang->isArray() && !ang->array().empty()) {
+                for (size_t c = 0; c < 3u; ++c) {
+                    const JsonValue& src = (c < ang->array().size()) ? ang->array()[c] : ang->array()[0];
+                    q[c] = clampd(sampleBand(&src, 54u, 2.01), 0.5, 6.0);
+                }
+            }
+            if (const JsonValue* cap = member(*lt, "captureProbability"); cap && cap->isArray() && !cap->array().empty()) {
+                capP = clampd(sampleBand(&cap->array()[0], 54u, 0.5), 0.05, 1.0);
+            }
+            if (const JsonValue* rr = member(*lt, "rearReflectance"); rr && !rr->isNull()) {
+                hasFixedRear  = true;
+                fixedRearRefl = clampd(sampleBand(rr, 54u, 0.0), 0.0, 1.0);
+            }
+
+            int supportIdx = -1;
+            for (size_t idx = 0; idx < layers.size(); ++idx) {
+                if (layers[idx].isObject()) {
+                    const JsonValue* lid = member(layers[idx], "id");
+                    if (lid && lid->isString() && lid->string() == "support") {
+                        supportIdx = static_cast<int>(idx);
+                        break;
+                    }
+                }
+            }
+            if (supportIdx < 0) {
+                double bestT = 0.05;
+                for (size_t idx = 0; idx < layers.size(); ++idx) {
+                    if (layers[idx].isObject()) {
+                        const JsonValue* tv = member(layers[idx], "thicknessMM");
+                        const double tMm = (tv && tv->isNumber()) ? tv->number() : 0.0;
+                        if (tMm >= bestT) {
+                            bestT = tMm;
+                            supportIdx = static_cast<int>(idx);
+                        }
+                    }
+                }
+            }
+
+            if (layers[0].isObject() && supportIdx != 0) {
+                const JsonValue* tv = member(layers[0], "thicknessMM");
+                const double t0 = (tv && tv->isNumber()) ? tv->number() : 0.0;
+                if (t0 > 0.0) emUm = clampd(t0 * 1000.0, 4.0, 60.0);
+            }
+
+            if (supportIdx >= 0 && layers[static_cast<size_t>(supportIdx)].isObject()) {
+                const JsonValue& sup = layers[static_cast<size_t>(supportIdx)];
+                const JsonValue* stv = member(sup, "thicknessMM");
+                const double stMm = pyMax(0.02, (stv && stv->isNumber()) ? stv->number() : (thicknessUm * 1e-3));
+                thicknessUm     = pyRound(stMm * 1000.0, 4);
+                refractiveIndex = pyRound(clampd(sampleBand(member(sup, "refractiveIndex"), 42u, default_n), 1.35, 1.85), 5);
+                const double supOd = clampd(sampleBand(member(sup, "absorptionPerMM"), 54u, 0.0) * stMm / kLn10, 0.0, 2.0);
+                maxBulkOd = pyMax(maxBulkOd, supOd);
+                if (supOd > 0.005) baseBulkOd = supOd;
+            }
+
+            for (size_t idx = 0; idx < layers.size(); ++idx) {
+                if (static_cast<int>(idx) == supportIdx || !layers[idx].isObject()) continue;
+                const JsonValue& ly = layers[idx];
+                const JsonValue* tv = member(ly, "thicknessMM");
+                const double tMm = (tv && tv->isNumber()) ? pyMax(0.0, tv->number()) : 0.0;
+                if (tMm <= 0.0) continue;
+                const JsonValue* ab = member(ly, "absorptionPerMM");
+                double lMax = 0.0;
+                Spec lOd(static_cast<size_t>(kBands), 0.0);
+                for (size_t w = 0; w < static_cast<size_t>(kBands); ++w) {
+                    const double v = pyMax(0.0, sampleBand(ab, w, 0.0)) * tMm / kLn10;
+                    lOd[w] = v;
+                    if (v > lMax) lMax = v;
+                }
+                if (lMax > 1e-5) {
+                    for (size_t w = 0; w < static_cast<size_t>(kBands); ++w) ahOd81[w] += lOd[w];
+                    if (supportIdx >= 0 && static_cast<int>(idx) < supportIdx) hasPreAbs = true;
+                    else if (supportIdx >= 0 && static_cast<int>(idx) > supportIdx) hasPostAbs = true;
+                }
+            }
+        }
+    }
+
+    double maxAhOd = pyMaxOf(ahOd81);
+    const double od450 = ahOd81[14u];
+    const double od650 = ahOd81[54u];
+    const bool isFlatCarbon = (od650 >= 0.85) && (std::fabs(od450 - od650) <= 0.02 * pyMax(od450, 1e-6));
+
+    uint8_t backingKind = 1u;
+    if (is_refl) {
+        backingKind = 1u;
+    } else if (hasLt && maxAhOd <= 1e-5 && maxBulkOd <= 0.02 && !hasFixedRear) {
+        backingKind = 4u;
+    } else if (is_mono) {
+        backingKind = 3u;
+        if (maxBulkOd <= 0.02) {
+            baseBulkOd = (od650 > 0.05) ? clampd(0.50 * od650, 0.24, 0.38) : 0.28;
+        }
+        std::fill(ahOd81.begin(), ahOd81.end(), 0.0);
+        maxAhOd = 0.0;
+    } else if (hasPreAbs && hasPostAbs) {
+        backingKind = 5u;
+    } else if (hasPostAbs || (isFlatCarbon && hal_strength[0] <= 0.0015)) {
+        backingKind = 2u;
+    } else if (hasLt) {
+        backingKind = 1u;
+    } else {
+        if (hal_strength[0] >= 0.12) backingKind = 4u;
+        else if (hal_strength[0] > 0.0 && hal_strength[0] <= 0.0015) backingKind = 2u;
+        else backingKind = 1u;
+    }
+
+    const bool hasBackingAbs = (maxAhOd > 1e-5);
+    if (hasBackingAbs) {
+        for (double& v : ahOd81) v = pyRound(clampd(v, 0.0, 5.95), 6);
+    }
+    for (size_t c = 0; c < 3u; ++c) {
+        depthsUm[c] = pyRound(clampd(depthsUm[c], 1.0, emUm * 0.95), 4);
+    }
+
+    int flags = 0;
+    if (!is_mono && !is_rev && (base_spec[14u] - base_spec[54u] > 0.15)) flags |= 1;
+    if (!is_mono && !is_refl) flags |= 2;
+    if (q[0] >= 3.0) flags |= 4;
+    if (is_refl) flags |= 8;
+    if (hasFixedRear) flags |= 16;
+
+    HaloStackMeta m;
+    m.thickness_um         = thicknessUm;
+    m.refractive_index     = refractiveIndex;
+    m.emulsion_depths_um   = is_mono ? Spec{depthsUm[0]} : Spec{depthsUm[0], depthsUm[1], depthsUm[2]};
+    m.backing_kind         = backingKind;
+    m.has_backing_absorber = hasBackingAbs;
+    m.backing_absorber     = std::move(ahOd81);
+    m.halo_stack_params    = {
+        pyRound(emUm, 6),
+        pyRound(depthsUm[0], 6), pyRound(depthsUm[1], 6), pyRound(depthsUm[2], 6),
+        pyRound(q[0], 6), pyRound(q[1], 6), pyRound(q[2], 6),
+        pyRound(capP, 6),
+        pyRound(m.backing_absorber[54u], 6), pyRound(m.backing_absorber[34u], 6), pyRound(m.backing_absorber[14u], 6),
+        pyRound(baseBulkOd, 6),
+        static_cast<double>(flags),
+        pyRound(fixedRearRefl, 6),
+    };
+    return m;
 }
 
 bool extractHaloReturnMatrix(Ctx& ctx, const JsonValue& stock, bool is_mono, Spec& out_flat) {
@@ -2004,8 +2251,14 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
         out.unit_dyes = {Spec(kBands, 1.0)};
         out.callier_q = {1.42};
         out.base_mask_spectrum = Spec(kBands, refDmin);
+        const HaloStackMeta hmeta = extractHaloStackMeta(stock, true, false, false, out.base_mask_spectrum, halStrength,
+                                                         gauge->thickness_um, gauge->n, {8.0, 8.0, 8.0});
+        out.thickness_um         = hmeta.thickness_um;
+        out.refractive_index     = hmeta.refractive_index;
+        out.has_backing_absorber = hmeta.has_backing_absorber;
+        out.backing_absorber     = hmeta.backing_absorber;
         const double hw = pyMin(halStrength[0], 1.0);
-        out.emulsion_depths_um = {8.0};
+        out.emulsion_depths_um = hmeta.emulsion_depths_um;
         out.mtf_sigma_mm       = {mtfRaw[0]};
         setMtfTwoScale(1);
         out.has_halo_shape     = true;
@@ -2016,6 +2269,8 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
         out.turb_wide_sigma_mm = turb.wide_sigma_mm;
         out.turb_near_share    = turb.near_share;
         out.turb_strength_rgb  = turb.strength_rgb;
+        out.backing_kind       = hmeta.backing_kind;
+        out.halo_stack_params  = hmeta.halo_stack_params;
         out.spectral_sensitivities = {monoSens};
         out.grain = extractGrainPhysics(ctx, stock, 1, 0.03);
         out.rms_at_d1           = grainStrengthOr(0.015);
@@ -2169,7 +2424,13 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
         out.unit_dyes = {unitDyes[0], unitDyes[1], unitDyes[2]};
         out.callier_q = {1.0, 1.0, 1.0};
         out.base_mask_spectrum = baseSpec;
-        out.emulsion_depths_um = {12.0, 7.0, 3.0};
+        const HaloStackMeta hmeta = extractHaloStackMeta(stock, false, true, isRefl, baseSpec, halStrength,
+                                                         gauge->thickness_um, gauge->n, {12.0, 7.0, 3.0});
+        out.thickness_um         = hmeta.thickness_um;
+        out.refractive_index     = hmeta.refractive_index;
+        out.has_backing_absorber = hmeta.has_backing_absorber;
+        out.backing_absorber     = hmeta.backing_absorber;
+        out.emulsion_depths_um = hmeta.emulsion_depths_um;
         out.mtf_sigma_mm       = mtfFirst3;
         setMtfTwoScale(3);
         out.halo_strength_rgb  = {pyRound(halStrength[0], 8), pyRound(halStrength[1], 8), pyRound(halStrength[2], 8)};
@@ -2185,6 +2446,8 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
         out.turb_strength_rgb      = turb.strength_rgb;
         out.has_halo_return_matrix = hasHaloReturnMat;
         if (hasHaloReturnMat) out.halo_return_matrix_3x3 = haloReturnMat;
+        out.backing_kind           = hmeta.backing_kind;
+        out.halo_stack_params      = hmeta.halo_stack_params;
         out.spectral_sensitivities = {spectral.sens[0], spectral.sens[1], spectral.sens[2]};
         const double lumaCorr = numberIfPresent(ctx, stock, "grainLumaCorrelation", 0.55, "grainLumaCorrelation");
         Spec lw = numberListOr(ctx, stock, "grainLayerWeights", {1.0, 1.0, 1.15}, "grainLayerWeights");
@@ -2257,10 +2520,16 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
     out.mask_headroom_d   = {pyRound(refDmins[0], 4), pyRound(refDmins[1], 4), pyRound(refDmins[2], 4)};
     out.callier_q         = {1.0, 1.0, 1.0, 1.45};
     out.base_mask_spectrum = baseSpec;
+    const HaloStackMeta hmeta = extractHaloStackMeta(stock, false, false, false, baseSpec, halStrength,
+                                                     gauge->thickness_um, gauge->n, {14.0, 8.0, 3.0});
+    out.thickness_um         = hmeta.thickness_um;
+    out.refractive_index     = hmeta.refractive_index;
+    out.has_backing_absorber = hmeta.has_backing_absorber;
+    out.backing_absorber     = hmeta.backing_absorber;
     out.has_haze      = true;
     out.haze_sigma_mm = pyMax(0.0, numberOr(ctx, stock, "halationHazeMM", 0.002, "halationHazeMM"));
     const double hw = pyMin(halStrength[0], 1.0);
-    out.emulsion_depths_um = {14.0, 8.0, 3.0};
+    out.emulsion_depths_um = hmeta.emulsion_depths_um;
     out.mtf_sigma_mm       = mtfFirst3;
     setMtfTwoScale(3);
     out.has_halo_shape     = true;
@@ -2274,6 +2543,8 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
     out.turb_strength_rgb      = turb.strength_rgb;
     out.has_halo_return_matrix = hasHaloReturnMat;
     if (hasHaloReturnMat) out.halo_return_matrix_3x3 = haloReturnMat;
+    out.backing_kind           = hmeta.backing_kind;
+    out.halo_stack_params      = hmeta.halo_stack_params;
     out.spectral_sensitivities = {spectral.sens[0], spectral.sens[1], spectral.sens[2]};
     const double lumaCorr = numberIfPresent(ctx, stock, "grainLumaCorrelation", 0.60, "grainLumaCorrelation");
     Spec lw = numberListOr(ctx, stock, "grainLayerWeights", {0.9, 1.0, 2.0}, "grainLayerWeights");
@@ -2336,8 +2607,9 @@ std::vector<uint8_t> serializeStock(const StockOut& s) {
     // BaseSupport
     const auto bsId   = fbb.CreateString(baseId);
     const auto bsSpec = spectralCurve(s.base_mask_spectrum);
+    const auto bsBack = s.has_backing_absorber ? spectralCurve(s.backing_absorber) : flatbuffers::Offset<SpectralCurve>{};
     const auto baseSupport = CreateBaseSupport(fbb, bsId, bsSpec, toFloat(s.thickness_um), toFloat(s.refractive_index),
-                                               0, s.has_haze ? toFloat(s.haze_sigma_mm) : 0.0f);
+                                               bsBack, s.has_haze ? toFloat(s.haze_sigma_mm) : 0.0f);
 
     // OpticalStack
     const auto osId     = fbb.CreateString(optId);
@@ -2353,9 +2625,11 @@ std::vector<uint8_t> serializeStock(const StockOut& s) {
     const auto osTurbShare = !s.turb_near_share.empty() ? floatVector(s.turb_near_share) : flatbuffers::Offset<flatbuffers::Vector<float>>{};
     const auto osTurbStrength = !s.turb_strength_rgb.empty() ? floatVector(s.turb_strength_rgb) : flatbuffers::Offset<flatbuffers::Vector<float>>{};
     const auto osHaloMat = s.has_halo_return_matrix ? floatVector(s.halo_return_matrix_3x3) : flatbuffers::Offset<flatbuffers::Vector<float>>{};
+    const auto osHaloStack = !s.halo_stack_params.empty() ? floatVector(s.halo_stack_params) : flatbuffers::Offset<flatbuffers::Vector<float>>{};
     const auto opticalStack = CreateOpticalStack(fbb, osId, osDepths, osMtf, osComps, osWeights, osStrength,
                                                  osMtfSecondary, osMtfShare,
-                                                 osTurbNear, osTurbWide, osTurbShare, osTurbStrength, osHaloMat);
+                                                 osTurbNear, osTurbWide, osTurbShare, osTurbStrength, osHaloMat,
+                                                 s.backing_kind, osHaloStack);
 
     // Sensitometry
     std::vector<flatbuffers::Offset<DevelopmentCondition>> condOffs;

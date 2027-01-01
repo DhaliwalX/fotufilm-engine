@@ -498,7 +498,8 @@ bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConf
                     d.print_hdr_headroom_stops, d.print_hdr_shoulder,
                     d.print_hdr_specular_expand, d.print_hdr_highlight_chroma,
                     d.lens_mtf_sigma_mm, d.lens_glare_strength, d.lens_glare_sigma_mm,
-                    d.emulsion_glow_scale, d.output_softness_scale})) {
+                    d.emulsion_glow_scale, d.output_softness_scale,
+                    d.base_thickness_um_override, d.base_refractive_index_override})) {
         err = "ff_graph_desc_t contains non-finite float (NaN/Inf)";
         return false;
     }
@@ -604,8 +605,15 @@ bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConf
     g.simulate.halation_source_colour      = d.halation_source_colour;
     g.simulate.halation_haze_mm            = d.halation_haze_mm;
     g.simulate.halation_rgb_gain           = {d.halation_rgb_gain[0], d.halation_rgb_gain[1], d.halation_rgb_gain[2]};
+    if (d.base_support_mode > FF_BASE_SUPPORT_GREY_BULK) {
+        err = "Invalid base_support_mode (must be 0..2)";
+        return false;
+    }
     g.simulate.anti_halation_scale         = d.anti_halation_scale;
     g.simulate.base_thickness_scale        = (d.base_thickness_scale > 0.0f) ? d.base_thickness_scale : 1.0f;
+    g.simulate.base_thickness_um_override  = (d.base_thickness_um_override > 0.0f) ? d.base_thickness_um_override : 0.0f;
+    g.simulate.base_refractive_index_override = (d.base_refractive_index_override > 1.0f) ? d.base_refractive_index_override : 0.0f;
+    g.simulate.base_support_mode           = d.base_support_mode;
     g.simulate.pressure_plate_reflectance  = d.pressure_plate_reflectance;
     g.simulate.coupler_self_scale          = d.coupler_self_scale;
     g.simulate.coupler_reach_scale         = d.coupler_reach_scale;
@@ -993,7 +1001,8 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
                     d.print_finish_highlights, d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance,
                     d.vc_magenta, d.vc_yellow,
                     d.print_hdr_headroom_stops, d.print_hdr_shoulder,
-                    d.print_hdr_specular_expand, d.print_hdr_highlight_chroma})) {
+                    d.print_hdr_specular_expand, d.print_hdr_highlight_chroma,
+                    d.base_thickness_um_override, d.base_refractive_index_override})) {
         err = "ff_stream_desc_t contains non-finite float (NaN/Inf)";
         return false;
     }
@@ -1038,8 +1047,15 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
     sc.simulate.halation_source_colour      = d.halation_source_colour;
     sc.simulate.halation_haze_mm            = d.halation_haze_mm;
     sc.simulate.halation_rgb_gain           = {d.halation_rgb_gain[0], d.halation_rgb_gain[1], d.halation_rgb_gain[2]};
+    if (d.base_support_mode > FF_BASE_SUPPORT_GREY_BULK) {
+        err = "Invalid base_support_mode (must be 0..2)";
+        return false;
+    }
     sc.simulate.anti_halation_scale         = d.anti_halation_scale;
     sc.simulate.base_thickness_scale        = (d.base_thickness_scale > 0.0f) ? d.base_thickness_scale : 1.0f;
+    sc.simulate.base_thickness_um_override  = (d.base_thickness_um_override > 0.0f) ? d.base_thickness_um_override : 0.0f;
+    sc.simulate.base_refractive_index_override = (d.base_refractive_index_override > 1.0f) ? d.base_refractive_index_override : 0.0f;
+    sc.simulate.base_support_mode           = d.base_support_mode;
     sc.simulate.pressure_plate_reflectance  = d.pressure_plate_reflectance;
     sc.simulate.coupler_self_scale          = d.coupler_self_scale;
     sc.simulate.coupler_reach_scale         = d.coupler_reach_scale;

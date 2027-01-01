@@ -107,6 +107,7 @@ add_library(FilmAssets STATIC
     src/assets/json_value.cpp
     src/assets/stock_json_import.cpp
     src/assets/pack_loader.cpp
+    src/physics/halation_physics.cpp
 )
 # The run-time stock importer mirrors the offline Python importer's double arithmetic operation for
 # operation; fused multiply-add contraction would change its results in the last bit.

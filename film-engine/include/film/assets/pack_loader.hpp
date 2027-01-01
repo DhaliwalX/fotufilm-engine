@@ -81,6 +81,16 @@ struct ResolvedFilmStock {
         0.0f, 0.0f, 1.0f
     };
     bool                         has_halo_return_matrix = false;
+    // Physical base support & optical stack properties for the multi-layer halation solver.
+    float                        base_thickness_um     = 130.0f;
+    float                        base_refractive_index = 1.49f;
+    float                        base_haze_sigma_mm    = 0.002f;
+    bool                         has_backing_absorber  = false;
+    Spectrum81                   backing_absorber_od{};
+    std::array<float, 3>         emulsion_depths_um{14.0f, 8.0f, 3.0f};
+    uint8_t                      backing_kind          = 0u; // film::physics::BackingKind
+    bool                         has_halo_stack_params = false;
+    std::array<float, 14>        halo_stack_params{};
     float                        grain_rms_48um = 0.0f;
     float                        grain_clump_radius_mm = 0.004f;
     float                        grain_mottle_share = 0.0f;

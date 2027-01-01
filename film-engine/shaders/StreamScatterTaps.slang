@@ -26,6 +26,7 @@ struct StreamScatterTapsParams {
     float4 ret_row1;
     float4 ret_row2;
     float4 halo_weights;   // as DevelopPreDir, xyz; w = table x per log2 exposure
+    float4 direct_weights; // xyz = direct core weight per channel
     float4 dir_row0;       // w = table x at log2 exposure 0
     float4 dir_row1;
     float4 dir_row2;
@@ -90,7 +91,8 @@ void streamScatterTaps(uint3 tid : SV_DispatchThreadID, uint3 ltid : SV_GroupThr
             hfloat3 halo = sScatter[i] * q + sScatter[i + 1u] * q + sScatter[i + 8u] * q + sScatter[i + 9u] * q;
             uint2 p = tid.xy >> uint2(1u);
             hfloat3 e = hfloat3(gTierB.Load(int3(int2(p), 0)).xyz);
-            float3 x = log2(max(float3(lerp(e, halo, hfloat3(gParams.halo_weights.xyz))), float3(1e-6f))) * gParams.halo_weights.w
+            float3 totalE = max(float3(e) * gParams.direct_weights.xyz + float3(halo) * gParams.halo_weights.xyz, float3(1e-6f));
+            float3 x = log2(totalE) * gParams.halo_weights.w
                      + gParams.dir_row0.w;
             float3 r = float3(gRelease.SampleLevel(gLinearSampler, float2(x.x, 0.5f), 0.0f).x,
                               gRelease.SampleLevel(gLinearSampler, float2(x.y, 0.5f), 0.0f).y,

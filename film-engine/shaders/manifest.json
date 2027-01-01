@@ -15,6 +15,7 @@
     { "file": "SeparableBlurH16.slang",        "entry": "separableBlurH16",        "stage": "compute",  "stem": "separable_blur_h16" },
     { "file": "SeparableBlurV16.slang",        "entry": "separableBlurV16",        "stage": "compute",  "stem": "separable_blur_v16" },
     { "file": "SeparableBlurV16Mix.slang",     "entry": "separableBlurV16Mix",     "stage": "compute",  "stem": "separable_blur_v16_mix" },
+    { "file": "HalationRing.slang",            "entry": "halationRing",            "stage": "compute",  "stem": "halation_ring" },
     { "file": "ScatterCombine.slang",          "entry": "scatterCombine",          "stage": "compute",  "stem": "scatter_combine" },
     { "file": "MediumMtfDensity2D.slang",      "entry": "mediumMtfDensity2D",      "stage": "compute",  "stem": "medium_mtf_density_2d" },
     { "file": "MediumMtfDensity2D.slang",      "entry": "mediumMtfDensityMono2D",  "stage": "compute",  "stem": "medium_mtf_density_mono_2d", "defines": ["FILM_MEDIUM_MTF_MONO"] },

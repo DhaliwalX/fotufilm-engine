@@ -629,4 +629,37 @@ final class LayeredConstructionControlTests: XCTestCase {
             XCTAssertGreaterThan(zip(render.planes[0], film.planes[0]).map { abs($0 - $1) }.max() ?? 0, 1e-5)
         }
     }
+
+    func testDiffusePressurePlateConservesEnergyAndLiftsInnerDisk() throws {
+        var base = TransportFixtures.stack
+        base.rearReflectance = [0.65]
+
+        var diffuse = base
+        diffuse.rearPlateGapMM = 0.05
+        diffuse.rearPlateDiffuseShare = 0.65
+
+        for r in 0..<3 {
+            let specular = try LayeredTransportSolver.solve(base, receiver: r, band: 0)
+            let withDiffuse = try LayeredTransportSolver.solve(diffuse, receiver: r, band: 0)
+            XCTAssertLessThan(withDiffuse.accountingResidual, 1e-6,
+                              "diffuse pressure-plate bounce must preserve exact energy accounting")
+            XCTAssertGreaterThan(withDiffuse.captured, 0)
+            // Diffuse re-emission shifts sub-critical return smoothly across the air gap
+            XCTAssertNotEqual(withDiffuse.captured, specular.captured)
+        }
+    }
+
+    func testPhoenix200HasUnbackedMasklessTransport() throws {
+        guard let stock = FilmStock.named("phoenix200") else {
+            XCTFail("phoenix200 preset should load")
+            return
+        }
+        let lt = try XCTUnwrap(stock.layeredTransport, "phoenix200 should carry layeredTransport")
+        XCTAssertFalse(lt.layers.contains { $0.id == "effective-absorber" },
+                       "phoenix200 must not carry an opaque anti-halation absorber layer")
+        XCTAssertGreaterThan(stock.halationStrength[0], 0.15)
+        XCTAssertGreaterThan(stock.halationStrength[1], 0.04)
+        XCTAssertGreaterThan(stock.halationStrength[0], stock.halationStrength[1])
+        XCTAssertGreaterThan(stock.halationStrength[1], stock.halationStrength[2])
+    }
 }

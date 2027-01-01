@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { RenderSession } from '../../src/render-session.js'
-import { VogelWebGpuDeveloper } from '../../src/vogel-webgpu-developer.js'
+import { VogelWebGpuDeveloper, resolveVogelFormatSupport } from '../../src/vogel-webgpu-developer.js'
 import {
   PRINT_TONE_FIXED,
   patchNegativeVogelPlan,
@@ -399,4 +399,17 @@ test('scaledRawImage builds a bounded 2048px linear working copy with camera mat
   assert.ok(Math.abs(working.linear.data[1] - 0.5) < 1e-3)
   assert.ok(Math.abs(working.linear.data[2] - 0.0) < 1e-3)
   assert.equal(working.linear.data[3], 1.0)
+})
+
+test('resolveVogelFormatSupport matches FilmFormat base overrides across 35mm, 120, 4x5, and instax', () => {
+  const trix = { id: 'trix400', is_mono: true, gauge_w: 36, gauge_h: 24 }
+  const portra = { id: 'portra400', is_mono: false, gauge_w: 36, gauge_h: 24 }
+  const instax = { id: 'instaxmini', is_mono: false, is_instant: true, gauge_w: 62, gauge_h: 46 }
+
+  assert.deepEqual(resolveVogelFormatSupport('35mm', trix), [0, 0, 0])
+  assert.deepEqual(resolveVogelFormatSupport('120', trix), [100, 1.48, 1])
+  assert.deepEqual(resolveVogelFormatSupport('4x5', trix), [190, 1.61, 1])
+  assert.deepEqual(resolveVogelFormatSupport('4x5', portra), [190, 1.61, 0])
+  assert.deepEqual(resolveVogelFormatSupport('35mm', instax), [0, 0, 0])
+  assert.deepEqual(resolveVogelFormatSupport('35mm', portra, 2), [0, 0, 2])
 })

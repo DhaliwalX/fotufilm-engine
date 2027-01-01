@@ -226,6 +226,8 @@ public:
         vec("optics", oa->turb_near_share(), ob->turb_near_share(), w + "turb_near_share");
         vec("optics", oa->turb_strength_rgb(), ob->turb_strength_rgb(), w + "turb_strength_rgb");
         vec("optics", oa->halo_return_matrix_3x3(), ob->halo_return_matrix_3x3(), w + "halo_return_matrix_3x3");
+        same(oa->backing_kind() == ob->backing_kind(), w + "backing_kind");
+        vec("optics", oa->halo_stack_params(), ob->halo_stack_params(), w + "halo_stack_params");
 
         num("sensitometry", sa->iso(), sb->iso(), w + "iso");
         num("sensitometry", sa->reference_illuminant_kelvin(), sb->reference_illuminant_kelvin(), w + "kelvin");

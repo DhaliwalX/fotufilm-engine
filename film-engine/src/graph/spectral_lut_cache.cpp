@@ -667,6 +667,23 @@ GpuTextureHandle SpectralLUTCache::getOrBuildDonorExposureLUT(const ResolvedFilm
         camera_obs);
 }
 
+GpuTextureHandle SpectralLUTCache::getOrBuildHalationExposureLUT(
+    const ResolvedFilmStock& stock,
+    const std::array<Spectrum81, 3>& halo_sensitivities,
+    bool match_working_white_balance,
+    DispatchStats* out_build_stats,
+    const CameraSensorObservation* camera_obs)
+{
+    return getOrBuildExposureLUTForSensitivities(
+        halo_sensitivities,
+        stock.reference_illuminant_kelvin,
+        match_working_white_balance,
+        "HalationExposureLUT_RPR1_3x33x33",
+        "HalationExposureLUT_3x97x97",
+        out_build_stats,
+        camera_obs);
+}
+
 Spectrum81 SpectralLUTCache::cameraCaptureIlluminant(const CameraSensorObservation& camera_obs,
                                                      float reference_illuminant_kelvin,
                                                      bool match_working_white_balance) noexcept

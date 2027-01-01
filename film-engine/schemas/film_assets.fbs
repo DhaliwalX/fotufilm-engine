@@ -77,6 +77,12 @@ table OpticalStack {
     turb_strength_rgb: [float];
     // Optional row-normalized 3x3 cross-layer base-reflection halation return matrix (row-major; identity when empty).
     halo_return_matrix_3x3: [float];
+    // Physical antihalation backing architecture: 0=Auto, 1=AHU, 2=Remjet, 3=GreyBase, 4=Unbacked, 5=RearDye.
+    backing_kind: ubyte = 0;
+    // Optional 14-float packed physical film-stack parameters for the multi-layer halation solver:
+    //   [emulsion_um, depthR_um, depthG_um, depthB_um, qR, qG, qB, capP,
+    //    ahOD_R, ahOD_G, ahOD_B, baseBulkOD, flagsBitmask, fixedRearRefl]
+    halo_stack_params: [float];
 }
 
 table DonorLayer {

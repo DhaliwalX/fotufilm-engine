@@ -160,4 +160,39 @@ final class FilmFormatTests: XCTestCase {
         XCTAssertEqual(round.nativeFormatID, "70mm")
         XCTAssertNil(FilmFormat.preset(id: "70mm"))
     }
+
+    func testVogelSupportOverridesByFormatAndStock() throws {
+        let trix = try XCTUnwrap(FilmStock.named("trix400"))
+        let aero = try XCTUnwrap(FilmStock.named("aerocolor2460"))
+        let portra = try XCTUnwrap(FilmStock.named("portra400"))
+
+        // Native 35 mm keeps stock-native support (Tri-X grey base, Aerocolor 100 um ESTAR)
+        let trix35 = FilmFormat.still35.vogelSupportOverrides(for: trix, stockID: "trix400")
+        XCTAssertEqual(trix35.thicknessUM, 0)
+        XCTAssertEqual(trix35.refractiveIndex, 0)
+        XCTAssertEqual(trix35.supportMode, 0)
+
+        let aero35 = FilmFormat.still35.vogelSupportOverrides(for: aero, stockID: "aerocolor2460")
+        XCTAssertEqual(aero35.thicknessUM, 0)
+        XCTAssertEqual(aero35.refractiveIndex, 0)
+        XCTAssertEqual(aero35.supportMode, 0)
+
+        // Tri-X on 120 switches to 100 um clear acetate + rear washable AH dye (mode 1)
+        let trix120 = FilmFormat.mediumFormat120.vogelSupportOverrides(for: trix, stockID: "trix400")
+        XCTAssertEqual(trix120.thicknessUM, 100.0, accuracy: 0.1)
+        XCTAssertEqual(trix120.refractiveIndex, 1.48, accuracy: 0.01)
+        XCTAssertEqual(trix120.supportMode, 1)
+
+        // Tri-X on 4x5 switches to 190 um clear ESTAR + rear AH dye (mode 1)
+        let trix45 = FilmFormat.largeFormat4x5.vogelSupportOverrides(for: trix, stockID: "trix400")
+        XCTAssertEqual(trix45.thicknessUM, 190.0, accuracy: 0.1)
+        XCTAssertEqual(trix45.refractiveIndex, 1.64, accuracy: 0.01)
+        XCTAssertEqual(trix45.supportMode, 1)
+
+        // Color film on 120 updates slab geometry while keeping native backing architecture (mode 0)
+        let portra120 = FilmFormat.mediumFormat120.vogelSupportOverrides(for: portra, stockID: "portra400")
+        XCTAssertEqual(portra120.thicknessUM, 100.0, accuracy: 0.1)
+        XCTAssertEqual(portra120.refractiveIndex, 1.48, accuracy: 0.01)
+        XCTAssertEqual(portra120.supportMode, 0)
+    }
 }
