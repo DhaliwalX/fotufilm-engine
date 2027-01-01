@@ -231,3 +231,9 @@ before publishing.
 The same build runs on every change to the engine or the editor on `main`, and on pull requests
 that touch packaging, without making a release. The Linux kernels are cached until their sources
 change or go a week unused; a run without them takes much longer.
+
+Each run also keeps a `store-package`, the same Windows app as an MSIX
+(`tool/package-windows-store.ps1`) for the Microsoft Store, which signs it. Its names come from the
+repository variables `STORE_IDENTITY_NAME`, `STORE_IDENTITY_PUBLISHER` and
+`STORE_PUBLISHER_DISPLAY_NAME`, as Partner Center's Product identity page gives them; without them
+it is a test package. Upload it in Partner Center. It isn't added to the GitHub release.
