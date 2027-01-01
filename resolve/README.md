@@ -171,8 +171,8 @@ fields show the format, medium, and renderer actually in use. At the top of the
 inspector, **Render Engine** lets you switch between the default **Vogel (Beta)** GPU
 engine and the **Halide** engine.
 
-Vogel renders the **Full** stage, including Cineon Log, with the same film settings as the
-Fotufilm app; choose Halide for a split pipeline. Emulsion Glow, Lens Softness and Output
+Vogel renders every stage and medium, including Cineon Log, with the same film settings as
+the Fotufilm app. Emulsion Glow, Lens Softness and Output
 Softness work on Vogel only. Halation Model, Estimated Halation Shape, Grain Model, Regional
 Tone Mask and Render Mode work on Halide only. A control that the chosen engine, film or
 medium does not use is greyed out.
@@ -275,10 +275,11 @@ already handed back are reported on the node's next frame.
 | Print Only | Turns that density data into the final image. |
 | Texture Only | Adds selected spatial effects to the input image. |
 
-Place **Negative Only** immediately before **Print Only**. Use the same film,
-gauge, and development settings in both nodes. Do not put grading, resizing, blur,
+Place **Negative Only** immediately before **Print Only**. Use the same render engine, film,
+gauge, output medium, and development settings in both nodes. Do not put grading, resizing, blur,
 or a color conversion between them: the intermediate values are data, not an image.
-Use a 32-bit float path to preserve them.
+Use a 32-bit float path to preserve them. The pair reproduces Full, except that Lab
+Scan levels and Auto Levels' color balance are read from the scene, which Print Only never sees.
 
 ## Test a built bundle
 

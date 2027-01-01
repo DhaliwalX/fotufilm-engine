@@ -88,6 +88,7 @@ enum VogelFilm {
                          width: Int, height: Int, seed: UInt32, encode: Bool,
                          measure: () throws -> (scene: [Float], width: Int, height: Int)) rethrows
         -> ff_stream_desc_t {
+        let stage = options.stage
         let medium = medium(paper: paper, stock: stock).kind
         let isCineonLog = (paper == .cineonLog)
         let printToneEligible = !isCineonLog && (
@@ -369,7 +370,24 @@ enum VogelFilm {
         let wantsAutoLevelsMeter = (paper == .screen && options.digitalReference == .autoLevels
                                     && !isPrintToneActive
                                     && !stock.isReversal && !stock.isReflectionPrint)
-        if wantsLabScanMeter || wantsAutoLevelsMeter {
+        if stage == .print, wantsLabScanMeter {
+            // The negative is already developed: the scan's own controls ride the print, and no scene sets it up.
+            let setup = LabScanTiming.setup(
+                for: developedStock, sceneHighlightStops: nil, sceneMedianStops: nil, exposureEV: safeExposureEV,
+                scanExposure: safeScreenEV, keys: options.screenCMY, reexposesFilm: false)
+            labScanScale = (setup.scale.x, setup.scale.y, setup.scale.z)
+            labScanShift = (setup.print.x, setup.print.y, setup.print.z)
+        } else if stage == .print, wantsAutoLevelsMeter {
+            // Auto Levels exposed the negative to put the stop it prints mid-grey on the film's own, so the
+            // frame's white lies one distance over it whatever the scene was.
+            if DigitalReferenceStyle.AutoLevelsRule.placesFilm(stock) {
+                let shift = DigitalReferenceStyle.autoLevels.receiverLevels(
+                    for: developedStock,
+                    sceneHighlightStops: DigitalReferenceStyle.AutoLevelsRule.printWhiteOverGrey).shift
+                digitalAutoShift = (shift, shift, shift)
+            }
+            digitalHasExternalAuto = 1
+        } else if stage == .full || stage == .negative, wantsLabScanMeter || wantsAutoLevelsMeter {
             var measuredScene: AutoAdjustment.SceneStops? = nil
             var measuredChMedians: SIMD3<Float>? = nil
             let needMeasure = (options.sceneHighlightStops == nil)
@@ -425,8 +443,8 @@ enum VogelFilm {
                     sceneHighlightStops: effHighlight,
                     sceneMedianStops: effMedian,
                     exposureEV: safeExposureEV,
-                    scanExposure: safeScreenEV,
-                    keys: options.screenCMY,
+                    scanExposure: stage == .full ? safeScreenEV : 0,  // a split negative leaves these to its print
+                    keys: stage == .full ? options.screenCMY : .zero,
                     reexposesFilm: true)
                 labScanScale = (setup.scale.x, setup.scale.y, setup.scale.z)
                 labScanShift = (setup.print.x, setup.print.y, setup.print.z)
@@ -618,6 +636,13 @@ enum VogelFilm {
         film.print_hdr_highlight_chroma = printHDRHighlightChroma
         film.vc_magenta = vcMagenta
         film.vc_yellow = vcYellow
+        film.pipeline_stage = ff_pipeline_stage_t(rawValue: UInt32(stage.ordinal))
+        film.texture_stages = UInt32(options.textureStages.rawValue)
+        // `NegativeInterchange` counts the clear film's density, which the engine's own film leaves out.
+        if let record = developedStock.curves.first {
+            let base = (0..<3).map { finite((developedStock.curves.count > $0 ? developedStock.curves[$0] : record).dMin) }
+            film.interchange_base_d = (base[0], base[1], base[2])
+        }
         film.lens_optics_preset = lensOpticsPreset
         film.lens_veiling_glare = totalVeilingGlare
         film.lens_bloom_strength = diffusionBloomStrength
@@ -648,7 +673,7 @@ enum VogelFilm {
             + "\(film.receiver_bands_nm.0),\(film.receiver_bands_nm.1),\(film.receiver_bands_nm.2)|"
             + "\(film.vc_magenta),\(film.vc_yellow)|"
             + "\(film.print_tone_mode),\(film.delivery_intent),\(film.delivery_limit_gamut),\(film.print_hdr_headroom_stops)|"
-            + "\(film.output_softness_scale > 0)"
+            + "\(film.output_softness_scale > 0),\(film.pipeline_stage.rawValue)"
     }
 
     static func finite(_ value: Float, fallback: Float = 0) -> Float {

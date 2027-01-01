@@ -508,6 +508,26 @@ typedef struct ff_still_render_result {
     float    proxy_p50_d[3];
 } ff_still_render_result_t;
 
+/* A cut of the pipeline. The negative stage ends at the developed film and the print stage starts there: the
+ * frame between them holds base-10 optical density of the red-, green- and blue-sensitive records in RGB, with
+ * no colour space or transfer, and the two in series make the full picture. The texture stage lays the film's
+ * spatial character over the frame it is given, in that frame's own light, and leaves its colour alone. */
+typedef enum ff_pipeline_stage {
+    FF_STAGE_FULL     = 0,
+    FF_STAGE_NEGATIVE = 1,
+    FF_STAGE_PRINT    = 2,
+    FF_STAGE_TEXTURE  = 3
+} ff_pipeline_stage_t;
+
+typedef enum ff_texture_stage {
+    FF_TEXTURE_EMULSION_MTF = 1 << 0,
+    FF_TEXTURE_HALATION     = 1 << 1,
+    FF_TEXTURE_ADJACENCY    = 1 << 2,
+    FF_TEXTURE_GRAIN        = 1 << 3,
+    FF_TEXTURE_ENLARGER     = 1 << 4,
+    FF_TEXTURE_ALL          = (1 << 5) - 1
+} ff_texture_stage_t;
+
 typedef struct ff_stream_desc {
     uint32_t              struct_size;
     const char*           stock_id;
@@ -704,6 +724,13 @@ typedef struct ff_stream_desc {
     float                 lens_bloom_sigma_px;
     float                 lens_veiling_glare;
     uint32_t              lens_optics_preset;           /* ff_lens_optics_preset_t (0 = none) */
+
+    /* ---- Split pipeline (struct_size compatible) ---- */
+    ff_pipeline_stage_t   pipeline_stage;               /* Read by ff_stream_prepare. Default 0 = FF_STAGE_FULL. Any other stage takes and
+                                                           gives float frames, and develops as still_quality does. */
+    uint32_t              texture_stages;               /* ff_texture_stage_t bits FF_STAGE_TEXTURE carries. Default all. */
+    float                 interchange_base_d[3];        /* The clear film's density by record, which the density one stage hands the next
+                                                           includes. Give both stages the same. Default 0 = density over the base. */
 } ff_stream_desc_t;
 
 typedef struct ff_stream_frame_result {

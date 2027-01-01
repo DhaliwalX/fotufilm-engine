@@ -699,6 +699,8 @@ func fotufilm_bridge_vogel_frame(_ stockIndex: Int32, _ format: Int32, _ paperIn
     }
     // A grade is finished frame by frame, so every frame is developed as the app develops a still.
     film.still_quality = 1
+    // A host renders frames in any order, so none is timed on the ones before it.
+    film.enable_temporal_stats = 0
 
     let print = VogelFilm.medium(paper: paper, stock: stock).id
     guard copyOut(print ?? "", printID, capacity) >= 0 else { return 0 }

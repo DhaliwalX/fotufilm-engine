@@ -997,7 +997,8 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
                     d.print_finish_highlights, d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance,
                     d.vc_magenta, d.vc_yellow,
                     d.print_hdr_headroom_stops, d.print_hdr_shoulder,
-                    d.print_hdr_specular_expand, d.print_hdr_highlight_chroma})) {
+                    d.print_hdr_specular_expand, d.print_hdr_highlight_chroma,
+                    d.interchange_base_d[0], d.interchange_base_d[1], d.interchange_base_d[2]})) {
         err = "ff_stream_desc_t contains non-finite float (NaN/Inf)";
         return false;
     }
@@ -1059,6 +1060,10 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
     sc.meter_interval_frames                = std::min(d.meter_interval_frames, 60u);
     sc.realtime                             = (d.realtime != 0);
     sc.still_quality                        = (d.still_quality != 0);
+    if (d.pipeline_stage < FF_STAGE_FULL || d.pipeline_stage > FF_STAGE_TEXTURE) { err = "Invalid ff_pipeline_stage_t"; return false; }
+    sc.stage              = static_cast<film::session::PipelineStage>(d.pipeline_stage);
+    sc.texture_stages     = d.texture_stages & static_cast<uint32_t>(FF_TEXTURE_ALL);
+    sc.interchange_base_d = {d.interchange_base_d[0], d.interchange_base_d[1], d.interchange_base_d[2]};
     sc.simulate.gate_rect_px                = {d.gate_rect_px[0], d.gate_rect_px[1], d.gate_rect_px[2], d.gate_rect_px[3]};
     sc.simulate.gate_radius_px              = d.gate_radius_px;
     sc.simulate.gate_corner_px              = d.gate_corner_px;
@@ -1580,6 +1585,7 @@ void ff_stream_desc_init_default(ff_stream_desc_t* desc) {
     desc->emulsion_glow_scale   = 1.0f;
     desc->output_softness_scale = 1.0f;
     for (size_t i = 0; i < 81; ++i) desc->lens_custom_filter_trans[i] = 1.0f;
+    desc->texture_stages = FF_TEXTURE_ALL;
     desc->enable_halation       = 1;
     desc->enable_dir            = 1;
     desc->enable_grain          = 1;

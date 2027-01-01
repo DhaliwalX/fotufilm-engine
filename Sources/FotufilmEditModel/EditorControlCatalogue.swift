@@ -1110,8 +1110,8 @@ public enum EditorControlCatalogue {
                     + "different filter on a different stock — an 85B is a correction on tungsten film "
                     + "and a heavy warm cast on daylight film. It also adds the veiling glare of two more "
                     + "air-glass faces, whatever the Veiling Glare slider says — and that added glare is "
-                    + "why this control is live only on the Full stage: no kernel this build carries can "
-                    + "measure it in a span that ends at the developed negative.",
+                    + "why the Halide engine offers this control on the Full stage alone: it has no kernel "
+                    + "that can measure it in a span that ends at the developed negative.",
                 kind: .choice(.dynamic(.lensFilters), value: 0), composed: true, order: 10),
             commandLine: CommandLineFlag("--filter", placeholder: "<ids>",
                                          help: "Absorbing filters on the front of the lens, comma separated "
@@ -1174,7 +1174,7 @@ public enum EditorControlCatalogue {
                     + "worked out against the emulsion, which restores the luminance record without "
                     + "cancelling the colour change. None is a fixed manual exposure, so the light "
                     + "the filter took lands on the film as underexposure. Ignored with no filter "
-                    + "fitted, and live only on the Full stage, which is the only span a filter is live in.",
+                    + "fitted, and live only where a filter is.",
                 kind: .choice(.dynamic(.meterings), value: 1), paramOffset: 1, bridge: .indexPlusOne,
                 order: 40),
             web: .runtime,

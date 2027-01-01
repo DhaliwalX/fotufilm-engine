@@ -407,7 +407,8 @@ bool VogelOfxSession::renderMetal(const std::string &resourcesPath,
         h = static_cast<int>(sh);
         return true;
     };
-    if (!impl_->describe(resourcesPath, req.codeValues ? FF_FMT_RGBA32_FLOAT : FF_FMT_RGBA16_FLOAT, req, desc,
+    const bool exact = req.codeValues || req.writesDensity || req.scenePrimaries;
+    if (!impl_->describe(resourcesPath, exact ? FF_FMT_RGBA32_FLOAT : FF_FMT_RGBA16_FLOAT, req, desc,
                          printID, readScene, errorOut)) {
         return false;
     }
@@ -442,7 +443,9 @@ bool VogelOfxSession::renderCpu(const std::string &resourcesPath,
         const auto *srcRow = reinterpret_cast<const float *>(
             reinterpret_cast<const uint8_t *>(srcPixels) + static_cast<ptrdiff_t>(srcY) * srcRowBytes);
         float *dstRow = impl_->cpuWork.data() + static_cast<size_t>(y) * static_cast<size_t>(req.width) * 4u;
-        if (req.cameraInput >= 0) {
+        if (req.readsDensity) {
+            std::memcpy(dstRow, srcRow, static_cast<size_t>(req.width) * 4u * sizeof(float));
+        } else if (req.cameraInput >= 0) {
             (void)fotufilm_bridge_decode_camera(req.cameraInput, srcRow, dstRow, req.width,
                                                 req.premultiplied ? 1 : 0);
         } else {
@@ -528,7 +531,11 @@ bool VogelOfxSession::renderCpu(const std::string &resourcesPath,
         }
         auto *dstRow = reinterpret_cast<float *>(
             reinterpret_cast<uint8_t *>(dstPixels) + static_cast<ptrdiff_t>(dstY) * dstRowBytes);
-        encodePixels(req.outputEncoding, req.outputTransform, workRow, dstRow, req.width, req.premultiplied, req.fitGamut);
+        if (req.writesDensity) {
+            std::memcpy(dstRow, workRow, static_cast<size_t>(req.width) * 4u * sizeof(float));
+        } else {
+            encodePixels(req.outputEncoding, req.outputTransform, workRow, dstRow, req.width, req.premultiplied, req.fitGamut);
+        }
     }
     return true;
 }

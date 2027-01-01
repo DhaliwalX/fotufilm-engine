@@ -32,6 +32,9 @@ struct VogelOfxRequest {
     bool premultiplied = false;
     bool fitGamut = false;
     bool codeValues = false; // Cineon Log: printing density codes, which half floats cannot hold exactly
+    bool readsDensity = false;  // Print Only: the frame is the developed negative, and is taken as it is
+    bool writesDensity = false; // Negative Only: so is what it delivers
+    bool scenePrimaries = false; // Texture Only: the frame itself comes back, in the light it arrived in
 };
 
 /// Per-OFX-instance Vogel GPU renderer backed by `FilmCAPI`.

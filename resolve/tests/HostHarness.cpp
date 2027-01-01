@@ -5370,10 +5370,17 @@ int runVogelOfxTests(bool benchmarkOnly) {
         // Every control the panel offers on Vogel must do something: a control left enabled is turned in each of
         // these set-ups, and the picture must answer. The rest of the set-up gives it something to act on.
         {
-            struct Setup { const char *stock, *paper; };
+            struct Setup { const char *stock, *paper; int stage = FOTUFILM_BRIDGE_STAGE_FULL; };
             const Setup setups[] = {
                 {"500T", "Match"}, {"Portra 400", "Edge"}, {"Portra 400", "Digital Reference"},
                 {"Gold 200", "Lab Scan"}, {"Portra 400", "Negative"}, {"HP5", "Edge"}, {"Provia", "Match"},
+                {"500T", "Match", FOTUFILM_BRIDGE_STAGE_NEGATIVE}, {"HP5", "Edge", FOTUFILM_BRIDGE_STAGE_NEGATIVE},
+                {"Provia", "Match", FOTUFILM_BRIDGE_STAGE_NEGATIVE},
+                {"500T", "Match", FOTUFILM_BRIDGE_STAGE_PRINT}, {"Portra 400", "Edge", FOTUFILM_BRIDGE_STAGE_PRINT},
+                {"Portra 400", "Digital Reference", FOTUFILM_BRIDGE_STAGE_PRINT},
+                {"Gold 200", "Lab Scan", FOTUFILM_BRIDGE_STAGE_PRINT}, {"HP5", "Edge", FOTUFILM_BRIDGE_STAGE_PRINT},
+                {"500T", "Match", FOTUFILM_BRIDGE_STAGE_TEXTURE}, {"HP5", "Edge", FOTUFILM_BRIDGE_STAGE_TEXTURE},
+                {"Provia", "Match", FOTUFILM_BRIDGE_STAGE_TEXTURE},
             };
             auto set = [&](const char *name, double value) {
                 setChoice(plugin, instanceHandle, instance.params, name, static_cast<int>(value));
@@ -5392,6 +5399,10 @@ int runVogelOfxTests(bool benchmarkOnly) {
                 "renderEngine", "stage", "renderMode", "colorManagement", "inputColorSpace", "outputColorSpace",
                 "colorSpace", "pushCondition", "grainAnimation",
             };
+            // A print node keeps the gauge its negative was developed at, whether or not its medium reads it.
+            const std::set<std::string> gauge = {"format", "frameCoverage"};
+            // A negative node is told which print it is for, and only one that meters the scene exposes it apart.
+            const std::set<std::string> printed = {"paper", "digitalReference", "labScanDodging"};
             const int w = 1280, h = 720;
             provisionFrame(w, h);
             for (size_t i = 0; i < source->pixels.size(); i += 4) {
@@ -5401,8 +5412,10 @@ int runVogelOfxTests(bool benchmarkOnly) {
                 for (int c = 0; c < 3; ++c)
                     source->pixels[i + c] = (y > h * 3u / 4u ? 0.3f * x / w : source->pixels[i + c] * 0.7f) + lamp;
             }
+            const std::vector<float> scene = source->pixels;
             for (const Setup &setup : setups) {
                 applyDefaults(instance.params);
+                source->pixels = scene;
                 set("renderEngine", 1);
                 set("colorSpace", spaceMenuIndex(fotufilm::Encoding::DaVinciIntermediate));
                 set("stock", std::max(optionIndexContaining("stock", setup.stock), 0));
@@ -5418,8 +5431,15 @@ int runVogelOfxTests(bool benchmarkOnly) {
                 set("fringeAmount", 0.3);
                 set("fringeRadius", 300);
                 set("digitalReference", 1);
-                check(renderOnce(w, h, 0.0) == kOfxStatOK,
-                      (std::string("Vogel renders ") + setup.stock + " on " + setup.paper).c_str());
+                if (setup.stage == FOTUFILM_BRIDGE_STAGE_PRINT) {
+                    set("stage", FOTUFILM_BRIDGE_STAGE_NEGATIVE);
+                    check(renderOnce(w, h, 0.0) == kOfxStatOK, "Vogel develops the negative a print node reads");
+                    source->pixels = output->pixels;
+                }
+                set("stage", setup.stage);
+                const std::string what = std::string(setup.stock) + " on " + setup.paper
+                    + (setup.stage == FOTUFILM_BRIDGE_STAGE_FULL ? "" : ", stage " + std::to_string(setup.stage));
+                check(renderOnce(w, h, 0.0) == kOfxStatOK, ("Vogel renders " + what).c_str());
                 const std::vector<float> resting = output->pixels;
                 std::string dead;
                 int turned = 0;
@@ -5452,14 +5472,155 @@ int runVogelOfxTests(bool benchmarkOnly) {
                         for (size_t i = 0; i < resting.size() && !answered; ++i)
                             answered = output->pixels[i] != resting[i];
                     }
-                    if (!answered) dead += " " + name;
+                    const bool carried = (setup.stage == FOTUFILM_BRIDGE_STAGE_PRINT && gauge.count(name)) ||
+                                         (setup.stage == FOTUFILM_BRIDGE_STAGE_NEGATIVE && printed.count(name));
+                    if (!answered && !carried) dead += " " + name;
                     ++turned;
                     set(name.c_str(), before);
                 }
                 if (!dead.empty()) std::printf("       no effect:%s\n", dead.c_str());
-                check(turned > 20 && dead.empty(),
-                      (std::string("every control offered on Vogel changes ") + setup.stock + " on "
-                       + setup.paper).c_str());
+                check(turned > 5 && dead.empty(), ("every control offered on Vogel changes " + what).c_str());
+            }
+
+            // A split pipeline, as two nodes carry it: the negative's output is the print's input, untouched.
+            struct Split { const char *stock, *paper; double worst; int reference = 1; double bleach = 0; };
+            const Split splits[] = {
+                {"500T", "Match", 1e-4}, {"Portra 400", "Edge", 1e-4}, {"Portra 400", "Digital Reference", 1e-4},
+                {"Portra 400", "Negative", 1e-4}, {"HP5", "Edge", 1e-4}, {"Provia", "Match", 1e-4},
+                {"Gold 200", "Cineon", 1e-4},
+                {"Portra 400", "Digital Reference", 1e-4, 0}, {"Portra 400", "Digital Reference", 1e-4, 3},
+                // The silver a bleach bypass leaves has its own grain, which the three records do not carry.
+                {"500T", "Match", 0.03, 1, 1.0},
+                // Full times these two from the scene, which a print node does not see.
+                {"Portra 400", "Digital Reference", 0.15, 2}, {"HP5", "Digital Reference", 1e-3, 2},
+                {"Portra 400", "Lab Scan", 0.15, 1},
+            };
+            auto render = [&](bool metal) {
+#ifdef __APPLE__
+                if (metal) {
+                    void *in = HostMetal::buffer(source->pixels.size() * sizeof(float));
+                    void *out = HostMetal::buffer(output->pixels.size() * sizeof(float));
+                    std::memcpy(HostMetal::contents(in), source->pixels.data(), source->pixels.size() * sizeof(float));
+                    propSetPointer(handleOf(source->image), kOfxImagePropData, 0, in);
+                    propSetPointer(handleOf(output->image), kOfxImagePropData, 0, out);
+                    propSetInt(handleOf(renderArgs), kOfxImageEffectPropMetalEnabled, 0, 1);
+                    propSetPointer(handleOf(renderArgs), kOfxImageEffectPropMetalCommandQueue, 0, HostMetal::queue());
+                    const bool ok = renderOnce(w, h, 0.0) == kOfxStatOK;
+                    HostMetal::sync();
+                    std::memcpy(output->pixels.data(), HostMetal::contents(out), output->pixels.size() * sizeof(float));
+                    propSetInt(handleOf(renderArgs), kOfxImageEffectPropMetalEnabled, 0, 0);
+                    propSetPointer(handleOf(source->image), kOfxImagePropData, 0, source->pixels.data());
+                    propSetPointer(handleOf(output->image), kOfxImagePropData, 0, output->pixels.data());
+                    HostMetal::release(in);
+                    HostMetal::release(out);
+                    return ok;
+                }
+#endif
+                return renderOnce(w, h, 0.0) == kOfxStatOK;
+            };
+            struct Gap { double worst = 0, mean = 0; };
+            auto gap = [&](const std::vector<float> &a, const std::vector<float> &b) {
+                Gap g;
+                for (size_t i = 0; i < a.size(); ++i) {
+                    const double d = std::fabs(static_cast<double>(a[i]) - b[i]);
+                    g.worst = std::max(g.worst, std::isfinite(d) ? d : 1e9);
+                    g.mean += d / a.size();
+                }
+                return g;
+            };
+            const bool hostMetal =
+#ifdef __APPLE__
+                HostMetal::queue() != nullptr;
+#else
+                false;
+#endif
+            for (const Split &split : splits) {
+                for (bool metal : {false, true}) {
+                    if (metal && !hostMetal) continue;
+                    applyDefaults(instance.params);
+                    source->pixels = scene;
+                    for (size_t i = 0; i < source->pixels.size(); i += 4) source->pixels[i + 3] = 0.25f + 0.5f * (i % 3);
+                    set("renderEngine", 1);
+                    set("colorSpace", spaceMenuIndex(fotufilm::Encoding::DaVinciIntermediate));
+                    set("stock", std::max(optionIndexContaining("stock", split.stock), 0));
+                    set("paper", std::max(optionIndexContaining("paper", split.paper), 0));
+                    set("lensFilter1", 1);
+                    set("diffusion", 1);
+                    set("lensSoftness", 1);
+                    set("digitalReference", split.reference);
+                    set("bleachBypass", split.bleach);
+                    set("exposure", 0.5);
+                    set("printCorrection", 0.5);
+                    const bool whole = render(metal);
+                    const std::vector<float> full = output->pixels;
+                    set("stage", FOTUFILM_BRIDGE_STAGE_NEGATIVE);
+                    const bool developed = render(metal);
+                    const std::vector<float> negative = output->pixels;
+                    float low = 1e9f, high = -1e9f;
+                    for (size_t i = 0; i < negative.size(); ++i) {
+                        if (i % 4 == 3) continue;
+                        low = std::min(low, negative[i]);
+                        high = std::max(high, negative[i]);
+                    }
+                    source->pixels = negative;
+                    set("stage", FOTUFILM_BRIDGE_STAGE_PRINT);
+                    const bool printed = render(metal);
+                    const Gap g = gap(output->pixels, full);
+                    std::printf("       %s on %s, %s: density %.3f..%.3f, split vs full %.3g worst %.3g mean\n",
+                                split.stock, split.paper, metal ? "Metal" : "CPU", low, high, g.worst, g.mean);
+                    check(whole && developed && printed && low > -0.5f && high > 0.5f && high < 8.0f,
+                          "Vogel Negative Only writes the developed negative's density");
+                    check(g.worst < split.worst, "and Print Only makes of it what Full makes of the scene");
+                }
+            }
+
+            // Texture Only: nothing selected returns the frame, a flat patch without grain stays as it was, and
+            // each stage the film offers shows.
+            for (const char *stock : {"500T", "Gold 200", "HP5", "Provia"}) {
+                for (bool metal : {false, true}) {
+                    if (metal && !hostMetal) continue;
+                    applyDefaults(instance.params);
+                    set("renderEngine", 1);
+                    set("colorSpace", spaceMenuIndex(fotufilm::Encoding::DaVinciIntermediate));
+                    set("stock", std::max(optionIndexContaining("stock", stock), 0));
+                    set("paper", 0);
+                    set("format", std::max(optionIndexContaining("format", "Super 8"), 1));
+                    set("stage", FOTUFILM_BRIDGE_STAGE_TEXTURE);
+                    std::vector<std::string> offered;
+                    for (int32_t i = 0; i < fotufilm_bridge_texture_stage_count(); ++i) {
+                        char id[128] = "";
+                        fotufilm_bridge_texture_stage_id(i, id, sizeof(id));
+                        std::string name = std::string("texture_") + id;
+                        std::replace(name.begin(), name.end(), '-', '_');
+                        if (enabled(name)) offered.push_back(name);
+                    }
+                    auto select = [&](const std::string &only) {
+                        for (const std::string &name : offered) set(name.c_str(), name == only ? 1 : 0);
+                    };
+                    source->pixels = scene;
+                    select("");
+                    bool ok = render(metal);
+                    const Gap none = gap(output->pixels, source->pixels);
+                    std::string silent, shown;
+                    for (const std::string &name : offered) {
+                        select(name);
+                        ok = render(metal) && ok;
+                        const Gap g = gap(output->pixels, source->pixels);
+                        char line[96];
+                        std::snprintf(line, sizeof(line), " %s %.2g", name.c_str() + 8, g.mean);
+                        shown += line;
+                        if (g.worst < 1e-3) silent += " " + name;
+                    }
+                    for (const std::string &name : offered) set(name.c_str(), name == "texture_grain" ? 0 : 1);
+                    for (size_t i = 0; i < source->pixels.size(); ++i) source->pixels[i] = i % 4 == 3 ? 1.0f : 0.35f + 0.05f * (i % 4);
+                    ok = render(metal) && ok;
+                    const Gap flat = gap(output->pixels, source->pixels);
+                    std::printf("       %s, %s: nothing selected %.2g, flat patch %.2g, mean change%s\n", stock,
+                                metal ? "Metal" : "CPU", none.worst, flat.worst, shown.c_str());
+                    check(ok && none.worst < 2e-5, "Vogel Texture Only returns the frame where nothing is selected");
+                    check(flat.worst < 2e-3, "and leaves a flat patch's colour alone");
+                    check(silent.empty(), ("and shows every stage the film offers" + silent).c_str());
+                }
             }
             applyDefaults(instance.params);
             set("renderEngine", 1);
@@ -5467,12 +5628,6 @@ int runVogelOfxTests(bool benchmarkOnly) {
         }
         provisionFrame(w, h);
 
-        // Strict no-fallback check: split stage MUST fail explicitly.
-        setChoice(plugin, instanceHandle, instance.params, "stage", 1); // Negative Only
-        OfxStatus stSplit = renderOnce(w, h, 0.0);
-        check(stSplit != kOfxStatOK,
-              "Vogel OFX strictly rejects split pipeline stages (no fallback to Halide)");
-        setChoice(plugin, instanceHandle, instance.params, "stage", FOTUFILM_BRIDGE_STAGE_FULL);
     } else {
         const char *reqEnv = std::getenv("FOTUFILM_BENCHMARK_4K");
         const int frames = reqEnv ? std::max(1, std::min(120, std::atoi(reqEnv))) : 20;
@@ -5489,7 +5644,9 @@ int runVogelOfxTests(bool benchmarkOnly) {
             if (std::strcmp(eng, "vogel") == 0) engineChoice = 1;
         }
         setChoice(plugin, instanceHandle, instance.params, "renderEngine", engineChoice);
-        setChoice(plugin, instanceHandle, instance.params, "stage", FOTUFILM_BRIDGE_STAGE_FULL);
+        const char *stage = std::getenv("FOTUFILM_BENCHMARK_STAGE");
+        setChoice(plugin, instanceHandle, instance.params, "stage",
+                  stage ? std::atoi(stage) : FOTUFILM_BRIDGE_STAGE_FULL);
         setChoice(plugin, instanceHandle, instance.params, "stock", stockIdx);
         const char *paperNeedle = std::getenv("FOTUFILM_BENCHMARK_PAPER");
         setChoice(plugin, instanceHandle, instance.params, "paper",
