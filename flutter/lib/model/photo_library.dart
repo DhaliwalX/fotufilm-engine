@@ -1,5 +1,5 @@
 // The photo library: the folders the person chose, read in place, their photos and per-photo
-// ratings, and the file actions (rename, show in the Finder, move to the Trash). The grid's own
+// ratings and flags, and the file actions (rename, show in the Finder, move to the Trash). The grid's own
 // state (filters, selection) is the view's. Opening a photo hands it to the editor
 // with its roll.
 import 'dart:ui' as ui;
@@ -261,6 +261,23 @@ class PhotoLibrary extends ChangeNotifier {
     return (records[key]?['rating'] as num?)?.toInt() ?? 0;
   }
 
+  /// A photo's flag.
+  PhotoFlag flagAt(String key) {
+    _loadRecords();
+    return flagOf(records, key);
+  }
+
+  /// The photo at `file` was exported: its record says so from now on.
+  void noteExported(String file) {
+    final key = keyOf(file);
+    if (key == null) return;
+    _loadRecords();
+    if (records[key]?['exported'] == true) return;
+    records = {...records, key: {...?records[key], 'exported': true}};
+    _saveRecords();
+    notifyListeners();
+  }
+
   void _saveFolders() =>
       editor.settings.set(_foldersKey, [for (final f in folders) f.toJson()]);
   void _saveRecords() => editor.settings.set(_recordsKey, records);
@@ -355,7 +372,7 @@ class PhotoLibrary extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Forgets a folder with its ratings; its files are not changed.
+  /// Forgets a folder with its ratings and flags; its files are not changed.
   void removeFolder(String id) {
     final folder = folderById(id);
     if (folder != null) forgetFolder(folder.path);
@@ -369,7 +386,7 @@ class PhotoLibrary extends ChangeNotifier {
   }
 
   /// Resets every saved and open edit inside `folderId` (or its subfolder `path` when non-empty):
-  /// clears kept edits, negative roll leadership, library edited markers (keeping ratings), cached
+  /// clears kept edits, negative roll leadership, library edited markers (keeping ratings and flags), cached
   /// waiting frames, and resets any open photographs from that directory back to fresh defaults.
   Future<void> resetDirectoryEdits(String folderId, {String path = ''}) async {
     if (editor.exporting) return;
@@ -504,6 +521,19 @@ class PhotoLibrary extends ChangeNotifier {
     records = {...records};
     for (final key in keys) {
       records[key] = {...?records[key], 'rating': rating};
+    }
+    _saveRecords();
+    notifyListeners();
+  }
+
+  /// Flags or rejects photos, or takes that back.
+  void flag(Iterable<String> keys, PhotoFlag flag) {
+    _loadRecords();
+    records = {...records};
+    for (final key in keys) {
+      final record = {...?records[key]}..remove('flag');
+      if (flag != PhotoFlag.unflagged) record['flag'] = flag.name;
+      record.isEmpty ? records.remove(key) : records[key] = record;
     }
     _saveRecords();
     notifyListeners();

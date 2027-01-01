@@ -2,6 +2,7 @@
 // photo's information at its sides, and settings pasted onto its photos.
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -292,6 +293,9 @@ void main() {
       catalogue = await Catalogue.load();
       await IconLibrary.load();
       ColourConversion.enabled = false;
+      // In the app's own type: the tests' is twice as wide.
+      await (FontLoader('Satoshi')..addFont(rootBundle.load('assets/generated/fonts/Satoshi-Regular.otf')))
+          .load();
     });
 
     EditorModel makeEditor() {
@@ -595,6 +599,79 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
       expect(find.text('3 selected').hitTestable(), findsNothing);
+    });
+
+    testWidgets('P, X and U flag the chosen photos, and the keys go on where one leaves the view',
+        (tester) async {
+      final editor = await show(tester);
+      final photos = [...layout(tester).photos];
+      PhotoFlag flag(int i) => flagOf(editor.library.records, photos[i].key);
+      await tester.tapAt(at(tester, photos[0].key));
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyP);
+      expect(flag(0), PhotoFlag.flagged);
+      // All photos on show, it stays chosen.
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyX);
+      expect(flag(0), PhotoFlag.rejected);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyU);
+      expect(editor.library.records[photos[0].key], isNull);
+
+      await tester.tap(find.bySemanticsLabel('Sort and filter'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Unflagged'));
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      // One after another, each leaving the view as it is flagged.
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyP);
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: find.byType(PickedBar), matching: find.text(photos[1].name)),
+          findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyX);
+      await tester.pumpAndSettle();
+      expect([for (var i = 0; i < 3; i++) flag(i)],
+          [PhotoFlag.flagged, PhotoFlag.rejected, PhotoFlag.unflagged]);
+      expect(layout(tester).photos, hasLength(photos.length - 2));
+
+      // The bar flags too, and takes a flag off again.
+      await tester.tap(find.bySemanticsLabel('Remove Unflagged'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.bySemanticsLabel('Reject (X)'));
+      await tester.pumpAndSettle();
+      expect(flag(2), PhotoFlag.rejected);
+      await tester.tap(find.bySemanticsLabel('Reject (X)'));
+      await tester.pumpAndSettle();
+      expect(flag(2), PhotoFlag.unflagged);
+    });
+
+    testWidgets('a chosen photo the filters hide is left as it is', (tester) async {
+      final editor = await show(tester);
+      final photo = layout(tester).photos.first;
+      await tester.tapAt(at(tester, photo.key));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(EditableText).first, 'osaka');
+      await tester.pumpAndSettle();
+      tester.widget<DeskView>(desk()).focusNode!.requestFocus();
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyX);
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit3);
+      expect(editor.library.records, isEmpty);
+    });
+
+    testWidgets('the bar for the chosen photos fits beside the folders at any width', (tester) async {
+      // With every action a Mac has.
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      await show(tester, size: const Size(1400, 700));
+      await tester.tapAt(at(tester, layout(tester).photos.first.key));
+      await tester.pumpAndSettle(const Duration(milliseconds: 100));
+      expect(find.text('Show in Finder'), findsOneWidget);
+      for (var width = 1400.0; width >= 720; width -= 40) {
+        tester.view.physicalSize = Size(width, 700);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: '$width wide');
+      }
+      debugDefaultTargetPlatformOverride = null;
     });
 
     testWidgets('a pinch goes from size to size about the print under it, and the size is kept',

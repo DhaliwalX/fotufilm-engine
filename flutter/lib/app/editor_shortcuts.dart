@@ -135,6 +135,7 @@ List<(String, String)> shortcutRows(EditorModel editor, {bool? mac}) {
     ('Paste settings', label('⌥⌘V')),
     ('Choose more photos in the strip', 'Shift-click / ${apple ? '⌘' : 'Ctrl'}-click'),
     ('Choose every open photo', label('⌘A')),
+    ('Flag / reject / unflag in the library', 'P / X / U'),
     ('Video play / pause', 'Space / K in viewer'),
     ('Video seek', '← / → or J / L in viewer'),
     ('Mute video preview', 'M in viewer'),

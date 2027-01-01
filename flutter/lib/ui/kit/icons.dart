@@ -54,6 +54,30 @@ class IconLibrary {
         '<path d="M12 7.5L13.15 10.85L16.5 12L13.15 13.15L12 16.5L10.85 13.15L7.5 12L10.85 10.85Z" '
         'fill="currentColor"/>'
         '</svg>',
+    // A photo kept: a flag on its pole, outlined until it is set.
+    'flag':
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'
+        '<path d="M6.5 20.5V4.5H18L15.25 8.75L18 13H6.5" fill="none" stroke="currentColor" '
+        'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>'
+        '</svg>',
+    'flagFilled':
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'
+        '<path d="M6.5 20.5V4.5H18L15.25 8.75L18 13H6.5" fill="currentColor" stroke="currentColor" '
+        'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>'
+        '</svg>',
+    // A photo rejected: a cross in a ring, filled once it is.
+    'reject':
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'
+        '<circle cx="12" cy="12" r="8" stroke="currentColor" stroke-width="1.7"/>'
+        '<path d="M9.25 9.25L14.75 14.75M14.75 9.25L9.25 14.75" stroke="currentColor" '
+        'stroke-width="1.7" stroke-linecap="round"/>'
+        '</svg>',
+    'rejectFilled':
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'
+        '<path fill-rule="evenodd" fill="currentColor" d="M12 3.15A8.85 8.85 0 1 1 12 20.85A8.85 8.85 0 1 1 12 3.15Z'
+        'M8.65 9.85L10.8 12L8.65 14.15L9.85 15.35L12 13.2L14.15 15.35L15.35 14.15L13.2 12L15.35 9.85'
+        'L14.15 8.65L12 10.8L9.85 8.65Z"/>'
+        '</svg>',
     // Sort and filter: three lines, each shorter than the one above.
     'filter':
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'

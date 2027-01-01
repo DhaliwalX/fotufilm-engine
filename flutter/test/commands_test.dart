@@ -255,7 +255,7 @@ void main() {
     expect(rows[2], ('Export', 'Ctrl+E'));
     expect(rows[3], ('Undo', 'Ctrl+Z'));
     expect(rows[5].$2, 'Ctrl+Shift+A');
-    expect(rows.length, 21);
+    expect(rows.length, 22);
     expect(rows.last, ('Reset adjustment', 'Double-click slider'));
   });
 

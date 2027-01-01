@@ -98,11 +98,28 @@ const libraryRatings = [
   (5, '★★★★★'),
 ];
 
-/// Per-photo records, by key: `rating`, and `edit` where an edit is kept.
+/// What was decided of a photo: kept, rejected, or nothing yet.
+enum PhotoFlag {
+  flagged('Flagged'),
+  unflagged('Unflagged'),
+  rejected('Rejected');
+
+  const PhotoFlag(this.label);
+  final String label;
+}
+
+/// Per-photo records, by key: `rating`, `flag` where one is set, `edit` where an edit is kept, and
+/// `exported` once the photo was exported.
 typedef LibraryRecords = Map<String, Json>;
 
 int ratingOf(LibraryRecords records, String key) =>
     (records[key]?['rating'] as num?)?.toInt() ?? 0;
+
+PhotoFlag flagOf(LibraryRecords records, String key) => switch (records[key]?['flag']) {
+      'flagged' => PhotoFlag.flagged,
+      'rejected' => PhotoFlag.rejected,
+      _ => PhotoFlag.unflagged,
+    };
 
 int _compare(String a, String b) => a.compareTo(b);
 int _byName(LibraryPhoto a, LibraryPhoto b) =>
@@ -131,40 +148,78 @@ class LibraryFilters {
       this.minRating = 0,
       this.editedOnly = false,
       this.rawOnly = false,
+      this.flags = const {},
+      this.exported,
       this.captures = const {}});
 
   final String search;
   final int minRating;
   final bool editedOnly, rawOnly;
 
+  /// The flags chosen; none leaves every photo.
+  final Set<PhotoFlag> flags;
+
+  /// Only the photos exported, or only those not; null leaves both.
+  final bool? exported;
+
   /// What was chosen of how the photos were taken; no facet is without a value.
   final CaptureChoice captures;
 
   /// Whether the menu's filters leave any out, and whether these or the search do.
-  bool get chosen => minRating > 0 || editedOnly || rawOnly || captures.isNotEmpty;
+  bool get chosen => byRecord || rawOnly || captures.isNotEmpty;
   bool get any => chosen || search.isNotEmpty;
+
+  /// Whether what they leave depends on the photos' records.
+  bool get byRecord => minRating > 0 || editedOnly || flags.isNotEmpty || exported != null;
 
   LibraryFilters but(
           {String? search,
           int? minRating,
           bool? editedOnly,
           bool? rawOnly,
+          Set<PhotoFlag>? flags,
           CaptureChoice? captures}) =>
       LibraryFilters(
           search: search ?? this.search,
           minRating: minRating ?? this.minRating,
           editedOnly: editedOnly ?? this.editedOnly,
           rawOnly: rawOnly ?? this.rawOnly,
+          flags: flags ?? this.flags,
+          exported: exported,
           captures: captures ?? this.captures);
+
+  /// With only the photos exported, or not; null for both.
+  LibraryFilters exportedIs(bool? exported) => LibraryFilters(
+      search: search,
+      minRating: minRating,
+      editedOnly: editedOnly,
+      rawOnly: rawOnly,
+      flags: flags,
+      exported: exported,
+      captures: captures);
+
+  /// With a flag chosen, or no longer.
+  LibraryFilters flagToggled(PhotoFlag flag) =>
+      but(flags: flags.contains(flag) ? flags.difference({flag}) : {...flags, flag});
 
   /// Each of the menu's filters: its name, short, or null while it is off, and these without it.
   Map<String, (String?, LibraryFilters)> get each => {
+        'flag': (
+          flags.isEmpty
+              ? null
+              : [for (final f in PhotoFlag.values) if (flags.contains(f)) f.label].join(', '),
+          but(flags: const {}),
+        ),
         'rating': (
           minRating == 0 ? null : '${'★' * minRating}${minRating < 5 ? '+' : ''}',
           but(minRating: 0),
         ),
         'edited': (editedOnly ? 'Edited' : null, but(editedOnly: false)),
         'raw': (rawOnly ? 'RAW' : null, but(rawOnly: false)),
+        'exported': (
+          switch (exported) { null => null, true => 'Exported', false => 'Not exported' },
+          exportedIs(null),
+        ),
         for (final facet in CaptureFacet.values)
           facet.name: (
             switch (captures[facet]?.toList()) {
@@ -201,7 +256,7 @@ List<LibraryPhoto> filteredPhotos(
   LibraryFilters filters = const LibraryFilters(),
   bool Function(LibraryPhoto photo, CaptureChoice choice)? taken,
 }) {
-  final LibraryFilters(:minRating, :editedOnly, :rawOnly, :captures) = filters;
+  final LibraryFilters(:minRating, :editedOnly, :rawOnly, :flags, :exported, :captures) = filters;
   final query = filters.search.trim().toLowerCase();
   final prefix = path.isEmpty ? '' : '$path/';
   if (prefix.isEmpty && query.isEmpty && !filters.chosen) return photos;
@@ -212,6 +267,8 @@ List<LibraryPhoto> filteredPhotos(
           ratingOf(records, photo.key) >= minRating &&
           (!editedOnly || records[photo.key]?['edit'] != null) &&
           (!rawOnly || photo.kind == 'raw') &&
+          (flags.isEmpty || flags.contains(flagOf(records, photo.key))) &&
+          (exported == null || (records[photo.key]?['exported'] == true) == exported) &&
           (captures.isEmpty || taken == null || taken(photo, captures)))
         photo,
   ];
@@ -307,6 +364,17 @@ LibrarySelection nextSelection(List<LibraryPhoto> photos, LibrarySelection curre
     return LibrarySelection(next, key);
   }
   return LibrarySelection({key}, key);
+}
+
+/// Where the keyboard goes on from `key` once only `left` of `photos` are still shown: to the next
+/// one left after it, or the last before it.
+String? nextLeft(List<LibraryPhoto> photos, Set<String> left, String? key) {
+  final at = photos.indexWhere((p) => p.key == key);
+  if (at < 0 || left.contains(key)) return key;
+  return [...photos.skip(at), ...photos.take(at).toList().reversed]
+      .where((p) => left.contains(p.key))
+      .firstOrNull
+      ?.key;
 }
 
 /// What a context menu acts on: the selection when the photo is in it, else the photo alone.
