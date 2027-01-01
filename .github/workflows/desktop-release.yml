@@ -209,6 +209,18 @@ jobs:
           name: package-windows
           path: package/
           compression-level: 0
+      # For Partner Center, not the GitHub release: nobody can install it before the Store signs it.
+      - name: Microsoft Store package
+        env:
+          STORE_NAME: ${{ vars.STORE_IDENTITY_NAME }}
+          STORE_PUBLISHER: ${{ vars.STORE_IDENTITY_PUBLISHER }}
+          STORE_PUBLISHER_NAME: ${{ vars.STORE_PUBLISHER_DISPLAY_NAME }}
+        run: flutter\tool\package-windows-store.ps1 -Name $env:STORE_NAME -Publisher $env:STORE_PUBLISHER -PublisherName $env:STORE_PUBLISHER_NAME
+      - uses: actions/upload-artifact@v7
+        with:
+          name: store-package
+          path: build/windows-store/*.msix
+          compression-level: 0
 
   linux:
     needs: version
@@ -376,6 +388,31 @@ jobs:
           $app = (Get-ChildItem $env:RUNNER_TEMP -Recurse -Filter fotufilm.exe | Select-Object -First 1).FullName
           python flutter\tool\try-package.py $app tried
           if ($LASTEXITCODE -ne 0) { throw 'The package does not work' }
+      - uses: actions/download-artifact@v8
+        with:
+          name: store-package
+          path: store
+      - name: Install the Store package and develop a photograph
+        shell: powershell
+        run: |
+          # Signed here as the Store will, with a certificate only this machine trusts.
+          $package = (Get-ChildItem store\*.msix).FullName
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead($package)
+          $manifest = [xml] (New-Object IO.StreamReader $zip.GetEntry('AppxManifest.xml').Open()).ReadToEnd()
+          $zip.Dispose()
+          $certificate = New-SelfSignedCertificate -Type Custom -KeyUsage DigitalSignature `
+            -Subject $manifest.Package.Identity.Publisher -CertStoreLocation Cert:\CurrentUser\My `
+            -TextExtension '2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}'
+          Export-Certificate -Cert $certificate -FilePath test.cer | Out-Null
+          Import-Certificate test.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+          $signtool = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" | Select-Object -Last 1).FullName
+          & $signtool sign /fd SHA256 /sha1 $certificate.Thumbprint $package
+          if ($LASTEXITCODE -ne 0) { throw 'Could not sign the package' }
+          Add-AppxPackage $package
+          Get-AppxPackage $manifest.Package.Identity.Name | Format-List Name, Version, InstallLocation
+          python flutter\tool\try-package.py "$env:LOCALAPPDATA\Microsoft\WindowsApps\fotufilm.exe" tried\store
+          if ($LASTEXITCODE -ne 0) { throw 'The Store package does not work' }
       - uses: actions/upload-artifact@v7
         if: always()
         with:
