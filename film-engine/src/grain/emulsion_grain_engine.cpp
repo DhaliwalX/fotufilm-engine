@@ -16,9 +16,9 @@ constexpr float kSqrt2f      = 1.41421356237f;
 constexpr float kSqrt2OverPi = 0.79788456080f; // sqrt(2 / pi)
 constexpr float kMaxApMM     = 0.128f;         // 128 um max direct convolution aperture (finer than tile/3)
 constexpr float kThumbnailFootUm = 64.0f;      // A 35 mm frame under about 560 px across
-// Combined periodic DC removal correction 1/sqrt(1 - A_48/A_tile) = 1.00619 and dual-strata curved
-// Voronoi hex-seam decorrelation (~0.9929 across a 48 um aperture with axis-aligned strata) -> 0.9990.
-constexpr float kPeriodicAndHex48Factor = 0.9990f;
+// Combined periodic DC removal correction 1/sqrt(1 - A_48/A_tile) and dual-strata curved
+// Voronoi hex-seam decorrelation across correlated multi-micron dye/silver clouds & Cox clumping.
+constexpr float kPeriodicAndHex48Factor = 0.9935f;
 
 struct alignas(16) Float4 {
     float x = 0.0f, y = 0.0f, z = 0.0f, w = 0.0f;
@@ -39,9 +39,9 @@ struct alignas(16) EmulsionDepositParamsGPU {
     float    mean_per_texel = 0.0f;
     float    mottle_amp     = 0.0f;
     float    mottle_cycles  = 8.0f;
-    float    pad0           = 0.0f;
-    float    pad1           = 0.0f;
-    float    pad2           = 0.0f;
+    float    nucleation_spread_tex = 0.0f;
+    float    mass_scale_a   = 1.0f;
+    float    mass_scale_b   = 1.0f;
     float    thresholds[8][4] = {};
     float    fractions[4][4]  = {};
 };
@@ -55,7 +55,7 @@ struct alignas(16) EmulsionFftParamsGPU {
     float    capacity       = 1.0f;
     float    aperture_d_mm  = 0.048f;
     float    hex_spacing_mm = kEmulsionHexSpacingMM;
-    float    pad0           = 0.0f;
+    float    decay_mm_b     = 0.0012f;
 };
 static_assert(sizeof(EmulsionFftParamsGPU) == 32);
 
@@ -176,39 +176,42 @@ void buildSeparableApertureKernel(float foot_um,
                                   uint32_t stride,
                                   float grain_softness,
                                   bool is_mono,
+                                  bool is_reversal,
                                   int32_t& out_radius,
                                   std::vector<Float4>& out_weights) {
     constexpr double h_um = static_cast<double>(kEmulsionTexelMM) * 1000.0; // 0.75 um
     const double w_um = std::clamp(static_cast<double>(foot_um), 0.75, static_cast<double>(kMaxApMM) * 1000.0);
     const double soft = std::clamp(static_cast<double>(grain_softness), 0.0, 3.0);
 
-    // Physical optical scanner / enlarger lens PSF calibrated against real 35mm scans:
-    //   - Monochrome B&W metallic silver uses a crisp optical MTF (~0.65-1.45 um) so 3-lobe
-    //     filamentary clumps retain their gritty Coolscan/silver-gelatin bite without turning mushy.
-    //   - Color dye clouds use a fine, spatially coherent optical PSF (~0.95-1.50 um luma, 1.06x blue):
-    //     because 48 um granularity is anchored independently, overly wide optical PSFs (>2.5 um) suppress
-    //     fine 1-px texture while keeping 4x4-px macro variance intact — creating coarse blotches and
-    //     channel-mismatched blue/purple clumps. Keeping luma & blue matched at ~1.2-1.5 um preserves
-    //     fine, natural 35mm film grain without blotchiness.
-    const double luma_sigma_um = (soft > 1e-5)
-        ? (is_mono
-            ? std::min(soft * std::sqrt(0.65 * 0.65 + (0.14 * w_um) * (0.14 * w_um)), 1.45 * soft)
-            : std::min(soft * std::sqrt(0.95 * 0.95 + (0.11 * w_um) * (0.11 * w_um)), 1.50 * soft))
+    // Physical optical transfer of reading a finite-thickness photographic emulsion onto pixels of pitch w_um:
+    //   sigma_opt(c) = soft * sqrt(sigma_film(c)^2 + (c_aa * w_um)^2)
+    // - sigma_film models lens diffraction, finite emulsion depth-of-focus (~15-22 um multilayer tri-pack
+    //   thickness), and gelatin surface-relief/diffuse scatter (Green focus plane < Red bottom layer < Blue top).
+    // - c_aa * w_um models the resolution-matched optical scanner/enlarger reconstruction spot so 4K and 1080p
+    //   renders maintain organic multi-pixel grain continuity instead of collapsing into Nyquist pixel static.
+    // - When grain_softness == 0.0, sigma_opt == 0.0 identically (exact geometric Box(w_um)).
+    const double mono_sigma_um = (soft > 1e-5)
+        ? std::min(soft * std::hypot(1.36, 0.28 * w_um), 11.0 * soft)
         : 0.0;
-    const double blue_sigma_um = is_mono
-        ? luma_sigma_um
-        : ((soft > 1e-5) ? std::min(luma_sigma_um * 1.06, 1.60 * soft) : 0.0);
+    const double color_g_um = (soft > 1e-5)
+        ? (is_reversal
+            ? std::min(soft * std::hypot(1.42, 0.29 * w_um), 12.0 * soft)
+            : std::min(soft * std::hypot(1.36, 0.30 * w_um), 13.0 * soft))
+        : 0.0;
+    const double red_sigma_um  = is_mono ? mono_sigma_um : (color_g_um * (is_reversal ? 1.06 : 1.08));
+    const double grn_sigma_um  = is_mono ? mono_sigma_um : color_g_um;
+    const double blu_sigma_um  = is_mono ? mono_sigma_um : (color_g_um * (is_reversal ? 1.12 : 1.14));
 
     const std::array<double, 4> sig_um = {
-        luma_sigma_um,
-        luma_sigma_um,
-        blue_sigma_um,
-        luma_sigma_um,
+        red_sigma_um,
+        grn_sigma_um,
+        blu_sigma_um,
+        mono_sigma_um,
     };
 
-    const double maxSig = std::max(luma_sigma_um, blue_sigma_um);
+    const double maxSig = std::max({red_sigma_um, grn_sigma_um, blu_sigma_um, mono_sigma_um});
     const double halfSupportTex = (0.5 * w_um + 3.2 * maxSig) / h_um + 0.5 * static_cast<double>(stride) + 1.0;
-    const int32_t rad = std::clamp(static_cast<int32_t>(std::ceil(halfSupportTex)), 1, 140);
+    const int32_t rad = std::clamp(static_cast<int32_t>(std::ceil(halfSupportTex)), 1, 200);
     out_radius = rad;
     out_weights.assign(static_cast<size_t>(2 * rad + 1), Float4{});
 
@@ -295,8 +298,14 @@ void fillDyeDepositParams(const EmulsionSublayer& sub,
     out.edge             = sub.edge;
     const float texArea  = kEmulsionTexelMM * kEmulsionTexelMM;
     out.mean_per_texel   = sub.coated_per_mm2 * texArea;
-    out.mottle_amp       = mottle_amp;
-    out.mottle_cycles    = mottle_cycles;
+    out.mottle_amp            = mottle_amp;
+    out.mottle_cycles         = mottle_cycles;
+    out.nucleation_spread_tex = sub.lobe_offset_mm / kEmulsionTexelMM;
+    const float k0 = std::max(sub.smallest_sigma_mm, 0.0004f);
+    const float kA = std::max(sub.level_decay_mm[level_a], 0.0004f);
+    const float kB = std::max(sub.level_decay_mm[level_b], 0.0004f);
+    out.mass_scale_a          = (k0 * k0) / (kA * kA);
+    out.mass_scale_b          = (k0 * k0) / (kB * kB);
     for (uint32_t k = 0; k < kEmulsionMaxCount; ++k) {
         out.thresholds[k >> 2u][k & 3u] = sub.count_thresholds[k];
     }
@@ -609,17 +618,16 @@ bool EmulsionGrainEngine::buildFineEmulsion(const EmulsionGrainRequest& req, Fin
     const uint32_t numSynthSlots = isMono ? 4u : (hasSilverW ? 4u : 3u);
     const uint32_t numRecords = isMono ? 1u : numSynthSlots;
 
-    // Pure first-principles crystal populations already generate authentic multi-scale organic clumping.
-    // Optional coating/developer-agitation mottle (when explicitly requested > 0) must be scaled to
-    // the stock's actual 48 um granularity RMS (never raw 0.45*D!), otherwise a macro density wave
-    // swamps the 48 um Parseval readout and suppresses real crystal structure!
+    // Physical 2-octave log-normal Cox modulation (coating thickness & developer-activity micro-fluctuation
+    // over ~16-40 um): calibrated directly to the stock's 48 um granularity so mesoscale organic clumping
+    // accounts for `mottleShare` of 48 um variance without ever swamping individual dye clouds / silver filaments.
     const float mottleShare = std::clamp(req.mottle_share, 0.0f, 0.9f);
     const float mottleAmp = (mottleShare > 1e-4f)
-        ? std::clamp(1.6f * req.stock->grain_rms_48um * std::sqrt(mottleShare / std::max(1.0f - mottleShare, 0.1f)), 0.0f, 0.10f)
+        ? std::clamp(6.5f * req.stock->grain_rms_48um * std::sqrt(mottleShare / std::max(1.0f - mottleShare, 0.15f)), 0.0f, 0.30f)
         : 0.0f;
-    const float clumpMM = std::max(req.stock->grain_clump_radius_mm, 0.0015f);
-    const float mottleLenMM = std::max(clumpMM * std::clamp(req.mottle_ratio, 1.5f, 8.0f), 0.016f);
-    const float mottleCycles = std::clamp(std::round(kEmulsionPeriodMM / mottleLenMM), 3.0f, 20.0f);
+    const float clumpMM = std::max(req.stock->grain_clump_radius_mm, 0.0020f);
+    const float mottleLenMM = std::clamp(clumpMM * std::clamp(req.mottle_ratio, 2.0f, 8.0f), 0.028f, 0.056f);
+    const float mottleCycles = std::clamp(std::round(kEmulsionPeriodMM / mottleLenMM), 6.0f, 12.0f);
 
     // 2. Allocate temporary synthesis scratch textures (immediately freed at end of buildFineEmulsion!).
     const compute::TextureDesc tex512Desc{
@@ -750,12 +758,13 @@ bool EmulsionGrainEngine::buildFineEmulsion(const EmulsionGrainRequest& req, Fin
                 enc.dispatchCompute(pso_fft_512_, {bufs, texs, {}}, kEmulsionTileSide * 256u, 1, 1, 256, 1, 1);
             }
 
-            // Step C: Fused V-FWD + exact Jarvis [1 + (2*pi*k_b*f)^2]^(-3/2) + V-INV in SRAM (tex_fft_tmp -> tex_deposit).
+            // Step C: Fused V-FWD + exact level-dependent Jarvis [1 + (2*pi*k_eff(level)*f)^2]^(-3/2) + V-INV in SRAM.
             {
                 EmulsionFftParamsGPU fp{};
                 fp.mode = 1u;
-                fp.decay_mm = std::max(sub.decay_or_sigma_mm, 0.0004f);
-                fp.texel_mm = kEmulsionTexelMM;
+                fp.decay_mm   = std::max(sub.level_decay_mm[levelA], 0.0004f);
+                fp.decay_mm_b = std::max(sub.level_decay_mm[levelB], 0.0004f);
+                fp.texel_mm   = kEmulsionTexelMM;
                 const compute::BufferBinding bufs[1] = {compute::BufferBinding::inlineBytes(&fp, sizeof(fp))};
                 const compute::TextureBinding texs[3] = {{tex_fft_tmp}, {tex_fft_tmp}, {tex_deposit}};
                 enc.dispatchCompute(pso_fft_512_, {bufs, texs, {}}, kEmulsionTileSide * 256u, 1, 1, 256, 1, 1);
@@ -954,8 +963,9 @@ bool EmulsionGrainEngine::buildPitchAtlas(const FineEntry& fine,
     // Build exact per-channel separable Box(W) * Gaussian(sigma_opt, c) kernels for X and Y.
     int32_t radX = 1, radY = 1;
     std::vector<Float4> kernX, kernY;
-    buildSeparableApertureKernel(eff_foot_x_um, stride, grain_softness, fine.emulsion.is_monochrome, radX, kernX);
-    buildSeparableApertureKernel(eff_foot_y_um, stride, grain_softness, fine.emulsion.is_monochrome, radY, kernY);
+    const bool isReversal = fine.emulsion.records[0].is_reversal;
+    buildSeparableApertureKernel(eff_foot_x_um, stride, grain_softness, fine.emulsion.is_monochrome, isReversal, radX, kernX);
+    buildSeparableApertureKernel(eff_foot_y_um, stride, grain_softness, fine.emulsion.is_monochrome, isReversal, radY, kernY);
 
     // Upload 1D kernels + allocate stats buffer (112 x Float4 = 1.75 KB: mean, var, m3, cov_px, var48, cov48, cross48 per level).
     compute::GpuBufferHandle buf_kx = device_.createBuffer({
