@@ -326,6 +326,7 @@ class PanelSession {
             type: type,
             quality: quality,
             metadata: metadata,
+            colorSpace: editor.exporter.colorSpaceFor(type),
             maxEdge: maxEdge,
             title: 'Export to ${request.sender}',
             to: request.sender,
