@@ -272,8 +272,24 @@ private:
 // ============================================================================
 // StreamSession: Zero-Alloc Steady-State GPU Ring Buffers + Temporal EMA + Monotonic Seed
 // ============================================================================
+// A cut of the pipeline a stream renders. Negative ends at the developed film and Print starts there; they
+// hand each other optical density (shaders/PipelineStage.slang), and in series make Full. Texture lays what
+// the film's spatial stages do over the frame itself, and leaves its colour alone.
+enum class PipelineStage : uint8_t { Full = 0, Negative = 1, Print = 2, Texture = 3 };
+
+// The spatial stages PipelineStage::Texture can carry.
+namespace texture_stage {
+inline constexpr uint32_t kEmulsionMtf = 1u << 0;  // the emulsion's own spread of light
+inline constexpr uint32_t kHalation    = 1u << 1;
+inline constexpr uint32_t kAdjacency   = 1u << 2;  // how far the DIR couplers reach
+inline constexpr uint32_t kGrain       = 1u << 3;
+inline constexpr uint32_t kEnlarger    = 1u << 4;  // the output medium's own softness
+inline constexpr uint32_t kAll         = (1u << 5) - 1u;
+}
+
 struct StreamConfig {
     graph::FilmSimulateParams         simulate{};
+    lens::FilmLensConfig              lens{};      // Optional pre-gate lens, in front of the film as in a still
     SessionMediumKind                 medium = SessionMediumKind::DirectView;
     graph::DirectViewControls         direct_view{};
     graph::DigitalOutputControls      digital_output{};
@@ -300,7 +316,11 @@ struct StreamConfig {
     // second at 60 fps. A 120 fps camera should ask for 4.
     uint32_t meter_interval_frames    = 0u;
     bool     realtime                 = false;   // read at prepare: table-driven shaders for a live camera
+    bool     still_quality            = false;   // read at prepare: the still's develop and grain at any frame size
     uint32_t ofx_io_flags             = 0u;    // OFX Metal buffer flags: bit 0 = premultiplied alpha, bit 1 = fit gamut
+    PipelineStage        stage          = PipelineStage::Full;  // read at prepare; any cut develops at still quality
+    uint32_t             texture_stages = texture_stage::kAll;  // what PipelineStage::Texture carries
+    std::array<float, 3> interchange_base_d{0.0f, 0.0f, 0.0f};  // density of the clear film, which the interchange includes
 };
 
 struct StreamFrameResult {
@@ -372,8 +392,25 @@ public:
                                          bool wait_for_completion,
                                          const StreamConfig& cfg);
 
+    // A host's Metal buffer as linear scene light, halved until its long edge is at most `max_edge`, for a
+    // host that meters the frame before rendering it. Waits for the GPU. Empty on failure.
+    std::vector<float> readMetalScene(void* external_mtl_queue,
+                                      void* src_mtl_buffer,
+                                      uint32_t src_row_stride_bytes,
+                                      bool flip_y,
+                                      uint32_t input_transfer_mode,
+                                      const float* input_mat3x3,
+                                      uint32_t ofx_io_flags,
+                                      uint32_t max_edge,
+                                      uint32_t& out_width,
+                                      uint32_t& out_height);
+
     void resetTemporalState() noexcept;
-    void releaseResources();
+    void releaseResources(bool keep_textures = false);
+    // Frame textures kept across a prepare of the same size, until its first frame has taken what it needs.
+    compute::GpuTextureHandle frameTexture(const compute::TextureDesc& desc);
+    void retireTexture(compute::GpuTextureHandle texture, bool keep);
+    void dropSpareTextures();
 
     bool     isPrepared() const noexcept { return prepared_; }
     uint32_t preparedWidth() const noexcept { return width_; }
@@ -461,6 +498,8 @@ private:
     bool                       prepared_ = false;
     bool                       precise_fp32_ = false;
     bool                       use_fused_stream_ = false;
+    bool                       still_quality_ = false;  // develop and grain through the still's shaders
+    PipelineStage              prepared_stage_ = PipelineStage::Full;
     bool                       prepared_medium_mtf_capable_ = false;
     float                      prepared_paper_mtf_mm_ = 0.0f;
     uint32_t                   width_ = 0;
@@ -549,6 +588,10 @@ private:
     compute::GpuTextureHandle  tex_dev_meter_{};
     compute::GpuTextureHandle  tex_dev_shared_{};
     compute::GpuTextureHandle  tex_dev_mtf_{};
+    compute::GpuTextureHandle  tex_flat_dir_{};          // Texture's second develop, without the spatial stages
+    compute::GpuTextureHandle  tex_flat_dev_{};
+    compute::GpuComputePipelineHandle pso_stage_in_{};   // interchange -> developed density
+    compute::GpuRenderPipelineHandle  pso_stage_out_{};  // what Negative and Texture deliver
     compute::GpuTextureHandle  tex_halo_base_{};
     compute::GpuTextureHandle  tex_scatter_a_src_{};
     compute::GpuTextureHandle  tex_scatter_a_tmp_{};
@@ -581,6 +624,9 @@ private:
     float                      print_lh_min_ = -1.5f, print_lh_max_ = 1.5f;
 
     compute::GpuTextureHandle  tex_ofx_in_{};
+    std::vector<compute::GpuTextureHandle> spare_textures_;
+    compute::GpuTextureHandle  tex_lens_{};              // the scene behind the lens, where the frame has one
+    compute::GpuComputePipelineHandle pso_scene_downsample_{};
     compute::GpuTextureHandle  tex_ofx_out_{};
 
     // Real-time tables (Metal): every function of a pixel's own value is read from a table that is
