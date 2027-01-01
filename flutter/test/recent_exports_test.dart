@@ -178,6 +178,7 @@ void main() {
 
     await open();
     expect(find.text('Moved or deleted'), findsOneWidget);
+    expect(find.text('Just now'), findsOneWidget);
     await tester.tap(find.text('pier.png'));
     await tester.pumpAndSettle();
     expect(calls, isEmpty);

@@ -1,6 +1,6 @@
-// The arrow beside Export: the last exports, newest first, each with its picture, its folder and
-// when it was made. A click on one opens it, and the folder button shows it in the Finder; a batch
-// is only shown. An export whose file has moved or been deleted says so.
+// The arrow beside Export: the last exports, newest first, each with its picture and when it was
+// made. A click on one opens it, and the folder button shows it in the Finder; a batch is only
+// shown. An export whose file has moved or been deleted says so.
 import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
@@ -109,11 +109,8 @@ class _ExportRowState extends State<_ExportRow> with PointerTint {
   Widget build(BuildContext context) {
     final palette = Palette.of(context);
     final gone = _looked && _found == null;
-    final folder = export.folder.split('/').last;
     final title = export.isBatch ? photoCount(export.count!) : export.filename;
-    final detail = gone
-        ? 'Moved or deleted'
-        : [if (folder.isNotEmpty) folder, exportAge(export.at, DateTime.now())].join(' · ');
+    final detail = gone ? 'Moved or deleted' : exportAge(export.at, DateTime.now());
     return Row(children: [
       Expanded(
         child: tinted(
