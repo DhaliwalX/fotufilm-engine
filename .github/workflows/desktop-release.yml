@@ -5,8 +5,8 @@
 # checksums go to the draft release of that tag, made if it isn't there. It never publishes one, and
 # never touches one that is published. The Mac's files join the same draft from tools of their own.
 #
-# Everywhere else (a pull request that touches packaging, a push to main) the packages are only
-# kept with the run, so a build that breaks on Windows or Linux shows before release day.
+# It runs only when asked to. Without a tag, on any branch, the packages are only kept with the run:
+# do that before merging a change to packaging, and before release day.
 name: Windows and Linux packages
 on:
   workflow_dispatch:
@@ -17,25 +17,10 @@ on:
       build:
         description: Build number, higher than every earlier release's. Needed with a tag.
         type: string
-  push:
-    branches: [main]
-    paths: [Sources/**, film-engine/**, flutter/**, resolve/**, tools/**, version.env, .github/workflows/desktop-release.yml]
-  pull_request:
-    paths:
-      - .github/workflows/desktop-release.yml
-      - flutter/linux/**
-      - flutter/windows/**
-      - flutter/tool/**
-      - resolve/build-linux.sh
-      - tools/*linux*
-      - tools/*windows*
-      - tools/fetch-ffmpeg-headers.sh
 permissions:
   contents: read
-# On main a run finishes even when another merge follows: its kernels are the cache the next ones use.
 concurrency:
   group: desktop-release-${{ inputs.tag || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   FOTUFILM_SOURCE_BUILD: '0'
   FLUTTER_VERSION: '3.50.4'
@@ -468,7 +453,7 @@ jobs:
 
   draft:
     needs: [version, try-windows, try-linux]
-    if: github.event_name == 'workflow_dispatch' && inputs.tag != ''
+    if: inputs.tag != ''
     runs-on: ubuntu-24.04
     permissions:
       contents: write

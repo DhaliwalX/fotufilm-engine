@@ -220,7 +220,7 @@ GitHub's runners, then starts each on a machine that built nothing and develops 
 earlier release's. Or:
 
 ```sh
-gh workflow run desktop-release.yml -f tag=v2.0-beta.7 -f build=1061
+gh workflow run desktop-release.yml -f tag=v2.0-beta.7 -f build=1062
 ```
 
 The packages and their checksums go to the draft release of that tag, made if it isn't there, for
@@ -228,9 +228,10 @@ the Mac's files and the notes to join. Publishing stays a step of its own, and a
 already published is left alone. The runners have no graphics card: try the packages on real ones
 before publishing.
 
-The same build runs on every change to the engine or the editor on `main`, and on pull requests
-that touch packaging, without making a release. The Linux kernels are cached until their sources
-change or go a week unused; a run without them takes much longer.
+It runs only when started by hand. Without a tag, on any branch, it builds and tries the packages
+without making a release, such as before merging a change to packaging. The Linux kernels are cached
+until their sources change or go a week unused, and a branch can use the ones built on `main`. A run
+takes about 15 minutes with them and an hour and a half without.
 
 Each run also keeps a `store-package`, the same Windows app as an MSIX
 (`tool/package-windows-store.ps1`) for the Microsoft Store, which signs it. Its names come from the
