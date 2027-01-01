@@ -124,9 +124,12 @@ public enum StockMatch {
 
         let window = AutoAdjustment.latitude(stock: stock,
                                              printCorrection: printCorrection)
-        let solution = AutoAdjustment.solve(scene: tones, window: window)
-
+        // What the film's latitude alone would cost: the exposure that holds the highlights inside
+        // it. Auto Adjust itself leaves most of that to highlight recovery.
         let wanted = AutoAdjustment.kMedianTarget - tones.median
+        let held = min(max(min(wanted, window.highlights - tones.bright), -3), 3)
+        let solution = AutoAdjustment.recovery(scene: tones, window: window, exposureEV: held)
+
         features[.meterMiss] = abs(wanted - solution.exposureEV)
 
         let sorted = scene.sortedStops

@@ -121,12 +121,28 @@ public enum AutoAdjustment {
     ) -> Solution {
         let median = scene.median
         let bright = scene.bright
-        let dark = scene.dark
 
-        var exposure = kMedianTarget - median
-        exposure = min(exposure, window.highlights - bright)
+        // Highlight recovery answers a bright sky or a window first. Exposure, which darkens the
+        // whole picture, gives way only to what full recovery still leaves past the film's edge,
+        // and by no more than `kHighlightPull`.
+        let target = medianTarget(scene)
+        // A bright frame is darkened only to where print auto-exposure places it, which keeps
+        // snow, fog and a pale sky light.
+        let metered = median < target ? target - median
+            : min(0, max(target, kDiffuseWhiteStops - max(bright - median, kLeastHighlightSpan))
+                - median)
+        var exposure = min(metered, max(metered - kHighlightPull,
+                                        recoverableStop(window.highlights) - bright))
         exposure = min(max(exposure, -3), 3)
+        return recovery(scene: scene, window: window, exposureEV: exposure)
+    }
 
+    /// The highlight and shadow recovery that lands the scene inside the window at `exposure`.
+    public static func recovery(
+        scene: SceneStops, window: (shadows: Float, highlights: Float), exposureEV exposure: Float
+    ) -> Solution {
+        let bright = scene.bright
+        let dark = scene.dark
         var highlights: Float = 0
         let excessHigh = (bright + exposure) - (window.highlights - kHighlightHeadroom)
         if excessHigh > 0 {
@@ -139,6 +155,31 @@ public enum AutoAdjustment {
         }
         return Solution(exposureEV: exposure, highlights: highlights,
                         shadows: shadows)
+    }
+
+    /// The brightest stop full highlight recovery still brings down to `edge`.
+    static func recoverableStop(_ edge: Float) -> Float {
+        // What is left of a stop after full recovery rises with it, by a quarter at the least.
+        var low = edge, high = max(edge, 0) + 3
+        for _ in 0..<24 {
+            let middle = (low + high) / 2
+            if middle - 3 * toneMask(middle) < edge { low = middle } else { high = middle }
+        }
+        return low
+    }
+
+    /// Where a scene's median is metered to, in stops from mid-grey: `kMedianTarget`, and up to
+    /// `kNightPull` under it for a night or a stage, a dark frame whose lights stand far over it
+    /// and are still short of white. Lights already past white are a sky or a window behind a
+    /// shaded subject, which is metered as any other.
+    static func medianTarget(_ scene: SceneStops) -> Float {
+        func ramp(_ value: Float, _ from: Float, _ to: Float) -> Float {
+            let t = min(max((value - from) / (to - from), 0), 1)
+            return t * t * (3 - 2 * t)
+        }
+        let night = ramp(scene.median, -1, -2.2) * ramp(scene.bright - scene.median, 3, 5)
+            * ramp(scene.bright, 3, 2)
+        return kMedianTarget - kNightPull * night
     }
 
     /// How completely the recovery shift applies at `stops` from mid-grey — the engine's own
@@ -174,6 +215,16 @@ public enum AutoAdjustment {
 
     /// Where the scene's median region is metered to, in stops from mid-grey.
     public static let kMedianTarget: Float = -2.0 / 3.0
+
+    /// The least a scene's highlight is taken to stand over its median, in stops: a flat, bright
+    /// scene stays luminous without being stretched to white.
+    static let kLeastHighlightSpan: Float = 2
+
+    /// The most highlights darken the frame, in stops, past what recovery takes of them.
+    static let kHighlightPull: Float = 0.5
+
+    /// The furthest under `kMedianTarget` a night's median is metered, in stops.
+    static let kNightPull: Float = 1.7
 
     /// How far inside the latitude edge recovery lands the brightest regions.
     static let kHighlightHeadroom: Float = 1.0

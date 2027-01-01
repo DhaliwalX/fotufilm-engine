@@ -124,9 +124,6 @@ public enum PrintTiming {
 
     /// Print-stage highlight anchor relative to mid-grey: 100% SDR diffuse white (`-log2(0.18)`).
     public static let referenceWhiteStops: Float = AutoAdjustment.kDiffuseWhiteStops
-    /// Standard scene highlight span over the median: keeps high-key scenes luminous without
-    /// crushing them to grey, and prevents isolated specular glints from darkening daylight midtones.
-    public static let highlightSpan: ClosedRange<Float> = 2.0...3.4
 
     /// Returns which print-stage controls govern exposure and colour balance for `(stock, paper)`,
     /// or `nil` when the medium has no print timing controls (reflection instant prints, viewed
@@ -1196,23 +1193,16 @@ public enum PrintTiming {
         meteredOptions: FotufilmEngine.Options,
         referenceSourceOptions: FotufilmEngine.Options
     ) -> ExposureSolution {
-        // Choose the scene anchor stop whose print luminance should land at the medium's calibrated
-        // reference white (`referenceWhiteStops` on a neutral 0 EV print):
-        // - Normal, underexposed, overexposed, and high-key scenes: anchor at
-        //   `max(exposedBright, exposedMedian + 2.0)` so high-key snow/fog stays luminous.
-        // - High-contrast frames (`bright - median > 3.4`):
-        //   - Night/stage frames where highlights are still below reference white: protect
-        //     `exposedBright` so lamps/neon land cleanly at white without turning night grey.
-        //   - Daylight frames with bright specular glints above reference white: clamp to
-        //     `exposedMedian + 3.4` so an isolated highlight never crushes daylight midtones.
-        let anchorStop: Float
-        if exposedScene.bright - exposedScene.median > highlightSpan.upperBound {
-            anchorStop = exposedScene.bright < referenceWhiteStops
-                ? exposedScene.bright
-                : min(exposedScene.bright, exposedScene.median + highlightSpan.upperBound)
-        } else {
-            anchorStop = max(exposedScene.bright, exposedScene.median + highlightSpan.lowerBound)
-        }
+        // The scene stop whose print luminance should land at the medium's calibrated reference
+        // white (`referenceWhiteStops` on a neutral 0 EV print): the scene's highlight, unless
+        // that would print its median under where a meter places it
+        // (`AutoAdjustment.medianTarget`). A bright sky, a window or a glint past it is left to
+        // the print's shoulder instead of darkening everything else.
+        let highlightSpan = min(
+            max(exposedScene.bright - exposedScene.median,
+                AutoAdjustment.kLeastHighlightSpan),
+            referenceWhiteStops - AutoAdjustment.medianTarget(exposedScene))
+        let anchorStop = exposedScene.median + highlightSpan
 
         // Reference print luminance: where a standard calibrated 0 EV frame's highlight sits on this
         // stock + medium + grade + surface/light setup.
@@ -1258,6 +1248,13 @@ public enum PrintTiming {
                 targetReferenceStop = DigitalReferenceReceiver.printWhiteOverGrey
             }
         } else {
+            if paper == .labScan && !stock.isReversal && referenceOptions.stage.readsScene {
+                // The scanner sets up every frame, so a standard one is read with its own setup.
+                let standardScene = AutoAdjustment.SceneStops(
+                    median: 0, bright: referenceWhiteStops, dark: -2.5)
+                referenceOptions.sceneHighlightStops = LabScanTiming.highlight(standardScene)
+                referenceOptions.sceneToneStops = SIMD3(0, -2.5, referenceWhiteStops)
+            }
             targetReferenceStop = referenceWhiteStops
         }
 
@@ -1292,6 +1289,19 @@ public enum PrintTiming {
         var compareRefStop = targetReferenceStop
         var compareAnchorStop = anchorStop
         var targetLuminance = evaluateReference(compareRefStop)
+        if paper == .labScan, let highlight = meteredOptions.sceneHighlightStops {
+            // The scanner has already brought this frame's highlight toward its own white. What it
+            // sets lighter than the standard frame's, before the edit's exposure, is not taken back.
+            let ev = meteredOptions.exposureEV.isFinite ? meteredOptions.exposureEV : 0
+            var unedited = meteredOptions
+            unedited.exposureEV = 0
+            unedited.sceneHighlightStops = highlight - ev
+            unedited.sceneToneStops = meteredOptions.sceneToneStops.map { $0 - ev }
+            targetLuminance = max(
+                targetLuminance,
+                NeutralPrintModel(stock: stock, paper: paper, options: unedited)
+                    .luminance(filmStop: anchorStop - ev, screenExposureEV: 0))
+        }
         while targetLuminance >= ceiling - 0.025 && compareRefStop > 0 {
             let step = min(Float(0.5), compareRefStop)
             compareRefStop -= step
