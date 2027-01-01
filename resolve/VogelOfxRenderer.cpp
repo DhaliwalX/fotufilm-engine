@@ -255,10 +255,12 @@ bool isMonochromeStockID(const std::string &id) {
 
 const char *nativePrintMediumForStock(const std::string &id) {
     if (id == "vision500t" || id == "vision250d" || id == "vision200t" || id == "vision50d"
-        || id == "vision500t5279" || id == "verita200d") return "vision2383";
+        || id == "vision500t5279" || id == "vision2500t5218" || id == "vision2expression500t"
+        || id == "verita200d") return "vision2383";
     if (id == "exr100t") return "exr-5386";
     if (id == "doublex5222") return "kodak-2302";
-    if (id == "eterna500" || id == "eternavivid500" || id == "eternavivid160" || id == "reala500d" || id == "f64d") return "eterna-cp";
+    if (id == "eterna500" || id == "eternavivid500" || id == "eternavivid160" || id == "reala500d"
+        || id == "f64d" || id == "f250") return "eterna-cp";
     if (id == "phoenix200") return "screen";
     return nullptr;
 }
@@ -295,8 +297,8 @@ void resolveGateMM(const std::string &formatID, float coverage, int width, int h
 
 bool isTungstenStockID(const std::string &id) {
     static const char *kTung[] = {
-        "vision500t", "vision200t", "vision500t5279", "exr100t", "cinestill800t",
-        "eterna500", "eternavivid500", "eternavivid160",
+        "vision500t", "vision200t", "vision500t5279", "vision2500t5218", "vision2expression500t",
+        "exr100t", "cinestill800t", "eterna500", "eternavivid500", "eternavivid160", "f250",
     };
     for (const char *s : kTung) {
         if (id == s) return true;

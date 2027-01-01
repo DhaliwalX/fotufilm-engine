@@ -74,7 +74,7 @@ updated together; packs that need a newer version are skipped.
 5. Adjust light and colour, lens filters, development, grain, halation, and output medium.
 
 The **Status** line explains input color handling, unavailable controls, and render
-errors. The plugin includes all 65 film profiles and needs no activation.
+errors. The plugin includes all 68 film profiles and needs no activation.
 A saved project retains its menu choices and texture-stage controls when reopened.
 A smaller film gauge makes grain and other spatial effects larger in the image.
 Final Cut may request output tiles extending beyond the image bounds; the plugin

@@ -485,7 +485,7 @@
   },
   "Sources/FotufilmCore/Stocks/exr100t.json": {
     "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves preserve digitized Kodak H-1-7248 density records with C1 interpolation. The first and last 12 points of each record provide monotonic extrapolation outside the published range. Runtime rendering data only. See licenses/FILM-PROFILES.txt. Edge inscriptions and approximate physical placement follow the manufacturer references in edgePrinting.sources; see docs/print-frame-model.md.",
-    "sha256": "e7ae4fabcd7bbd2b722767bbe1a8537c1e3b9df92558babd004074f71059c131"
+    "sha256": "6e4288176219bda58c85bfd2986691f75c12a25cf9d46fa7a50684b0539bf192"
   },
   "Sources/FotufilmCore/Stocks/f64d.json": {
     "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves preserve digitized Fujifilm KB-912ER density records with C1 interpolation. The first and last 12 points of each record provide monotonic extrapolation outside the published range. Runtime rendering data only. See licenses/FILM-PROFILES.txt. Edge inscriptions and approximate physical placement follow the manufacturer documents and developed-film photographs in edgePrinting.sources; see docs/print-frame-model.md.",
@@ -633,7 +633,19 @@
   },
   "Sources/FotufilmCore/Stocks/vision500t5279.json": {
     "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves preserve digitized Kodak H-1-5279 density records with C1 interpolation. The first and last 12 points of each record provide monotonic extrapolation outside the published range. Runtime rendering data only. See licenses/FILM-PROFILES.txt. Edge inscriptions and approximate physical placement follow the manufacturer references in edgePrinting.sources; see docs/print-frame-model.md.",
-    "sha256": "17a7ba31541566e7d33987dd2dbe4c1a8efd26071d9e546d4eb6d5937378495b"
+    "sha256": "b1d869ab02c35bebe3d37820e1cf0bb1a577df83c3aa2dd64e64e0277c112bf6"
+  },
+  "Sources/FotufilmCore/Stocks/vision2500t5218.json": {
+    "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves preserve digitized Kodak H-1-5218 density records with C1 interpolation. The first and last 12 points of each record provide monotonic extrapolation outside the published range. Runtime rendering data only. See licenses/FILM-PROFILES.txt. Edge inscriptions and approximate physical placement follow the manufacturer references in edgePrinting.sources; see docs/print-frame-model.md.",
+    "sha256": "d1285171296ea5b003ddf0389c207623dabc275f03c10fce6b6641696969bcad"
+  },
+  "Sources/FotufilmCore/Stocks/vision2expression500t.json": {
+    "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves preserve digitized Kodak H-1-5229 density records with C1 interpolation. The first and last 12 points of each record provide monotonic extrapolation outside the published range. Runtime rendering data only. See licenses/FILM-PROFILES.txt. Edge inscriptions and approximate physical placement follow the manufacturer references in edgePrinting.sources; see docs/print-frame-model.md.",
+    "sha256": "f3739e770ee9196dd9535e49957561eeaa51c8d4f49d925e678158a33fe4511e"
+  },
+  "Sources/FotufilmCore/Stocks/f250.json": {
+    "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves preserve digitized Fujifilm KB-914E density records with C1 interpolation. The first and last 12 points of each record provide monotonic extrapolation outside the published range. Runtime rendering data only. See licenses/FILM-PROFILES.txt. Edge inscriptions and approximate physical placement follow the manufacturer references in edgePrinting.sources; see docs/print-frame-model.md.",
+    "sha256": "856b155576c582dd1ceadebf2fbc54cc8ad742d12040cdc349062564f06678ad"
   },
   "Sources/FotufilmCore/Stocks/vision250d.json": {
     "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves are dye-formation records solved to reproduce the digitized Kodak H-1-5207 Status M density records; push and pull conditions apply the ECN-2 push response to them. Contains rendering parameters and spectral samples only. See licenses/FILM-PROFILES.txt. Edge inscriptions and approximate physical placement follow the manufacturer references in edgePrinting.sources; see docs/print-frame-model.md.",

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copies runtime resources, including all 65 film profiles and their license
+# Copies runtime resources, including all 68 film profiles and their license
 # notices.
 set -euo pipefail
 cd "$(dirname "$0")/.."
