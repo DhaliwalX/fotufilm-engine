@@ -99,8 +99,10 @@ try:
     trix = picture(export("trix400.png", "image/png"))
     if colour(portra) < 4 or colour(trix) > 6:
         raise SystemExit(f"FAILED: colour {colour(portra):.1f} on Portra 400, {colour(trix):.1f} on Tri-X 400")
-    drive({"openNegative": [NEGATIVE.as_posix()]}, idle, {"snapshot": "negative"})
-    picture(export("negative.png", "image/png"))
+    drive({"openNegative": [NEGATIVE.as_posix()]}, {"stock": "portra400"}, idle, {"snapshot": "negative"})
+    negative = picture(export("negative.png", "image/png"))
+    if colour(negative) < 4:
+        raise SystemExit(f"FAILED: the negative printed without colour ({colour(negative):.1f})")
     print("The package works.")
 finally:
     process.kill()
