@@ -599,6 +599,8 @@ private:
     compute::GpuTextureHandle  tex_scatter_b_tmp_{};
     compute::GpuTextureHandle  tex_scatter_b_tw_{};
     compute::GpuTextureHandle  tex_scatter_b_hn_{};
+    compute::GpuTextureHandle  tex_halo_spec_b_{};
+    compute::GpuTextureHandle  tex_halo_ring_b_{};
     compute::GpuBufferHandle   ubo_scatter_ab_ds_{};
     std::vector<compute::GpuTextureHandle> tex_halo_pyr_;
     std::vector<compute::GpuBufferHandle>  halo_ds_ubos_;
@@ -683,6 +685,7 @@ private:
     compute::GpuComputePipelineHandle pso_blur_h16_{};
     compute::GpuComputePipelineHandle pso_blur_v16_{};
     compute::GpuComputePipelineHandle pso_blur_v16_mix_{};
+    compute::GpuComputePipelineHandle pso_halation_ring_{};
     compute::GpuComputePipelineHandle pso_scatter_combine_{};
     compute::GpuComputePipelineHandle pso_stream_scatter_combine_{};
     compute::GpuComputePipelineHandle pso_pre_dir_{};
@@ -700,17 +703,21 @@ private:
     compute::GpuRenderPipelineHandle  pso_fused_deliver_grain_{};
 
     compute::GpuTextureHandle  lut_exposure_{};
+    compute::GpuTextureHandle  lut_halo_exposure_{};
     compute::GpuTextureHandle  lut_donor_exposure_{};
     compute::GpuTextureHandle  lut_film_to_recv_{};
     compute::GpuTextureHandle  lut_print_to_xyz_{};
     compute::GpuTextureHandle  lut_exposure_f16_{};
+    compute::GpuTextureHandle  lut_halo_exposure_f16_{};
     compute::GpuTextureHandle  lut_donor_exposure_f16_{};
     compute::GpuTextureHandle  lut_film_to_recv_f16_{};
     compute::GpuTextureHandle  lut_print_to_xyz_f16_{};
     graph::SpectralLUTCache::ScopedPin pin_exposure_{};
+    graph::SpectralLUTCache::ScopedPin pin_halo_exposure_{};
     graph::SpectralLUTCache::ScopedPin pin_donor_exposure_{};
     graph::SpectralLUTCache::ScopedPin pin_film_to_recv_{};
     graph::SpectralLUTCache::ScopedPin pin_print_to_xyz_{};
+    uint64_t                   prepared_halo_sens_hash_ = 0;
 
     assets::ResolvedFilmStock  stock_{};
     std::optional<assets::ResolvedFilmStock> unpushed_stock_{};

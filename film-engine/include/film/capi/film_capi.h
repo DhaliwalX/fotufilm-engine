@@ -141,6 +141,12 @@ typedef enum ff_delivery_limit_gamut {
     FF_LIMIT_GAMUT_REC2020         = 3
 } ff_delivery_limit_gamut_t;
 
+typedef enum ff_base_support_mode {
+    FF_BASE_SUPPORT_STOCK_NATIVE  = 0, /* Use the stock's calibrated native support architecture */
+    FF_BASE_SUPPORT_CLEAR_REAR_AH = 1, /* Clear support (120 roll / 4x5 sheet) with rear washable anti-halation dye */
+    FF_BASE_SUPPORT_GREY_BULK     = 2  /* Grey-dyed bulk support (35mm monochrome) */
+} ff_base_support_mode_t;
+
 /* Serializable print tone + viewing BPC state (preview <-> export, tiled, roll & video parity) */
 typedef struct ff_print_tone_state {
     uint32_t valid;                 /* Non-zero => populated state */
@@ -498,6 +504,11 @@ typedef struct ff_graph_desc {
      * texture, borders and the print vignette are then laid down where the whole frame has them. A width or
      * height of 0 (the default) means the input is the whole frame. The light leak has its own window. */
     uint32_t              frame_window_px[4];
+
+    /* ---- Format support overrides (0 = stock native; struct_size compatible) ---- */
+    float                 base_thickness_um_override;     /* > 0 overrides support thickness in um (e.g. 100 for 120, 190 for 4x5) */
+    float                 base_refractive_index_override; /* > 1 overrides support refractive index at 589 nm (e.g. 1.48 acetate, 1.64 ESTAR) */
+    uint32_t              base_support_mode;              /* ff_base_support_mode_t (0 = stock native, 1 = clear + rear AH, 2 = grey bulk) */
 } ff_graph_desc_t;
 
 typedef struct ff_still_render_result {
@@ -731,6 +742,11 @@ typedef struct ff_stream_desc {
     uint32_t              texture_stages;               /* ff_texture_stage_t bits FF_STAGE_TEXTURE carries. Default all. */
     float                 interchange_base_d[3];        /* The clear film's density by record, which the density one stage hands the next
                                                            includes. Give both stages the same. Default 0 = density over the base. */
+
+    /* ---- Format support overrides (0 = stock native; struct_size compatible) ---- */
+    float                 base_thickness_um_override;     /* > 0 overrides support thickness in um (e.g. 100 for 120, 190 for 4x5) */
+    float                 base_refractive_index_override; /* > 1 overrides support refractive index at 589 nm (e.g. 1.48 acetate, 1.64 ESTAR) */
+    uint32_t              base_support_mode;              /* ff_base_support_mode_t (0 = stock native, 1 = clear + rear AH, 2 = grey bulk) */
 } ff_stream_desc_t;
 
 typedef struct ff_stream_frame_result {

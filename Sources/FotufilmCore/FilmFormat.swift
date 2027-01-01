@@ -177,4 +177,40 @@ public struct FilmFormat: Sendable, Equatable {
         guard let sensor else { return stockGauge }
         return sensor.gauge.format
     }
+
+    /// Physical base support overrides for the Vogel halation solver when the chosen gauge uses
+    /// a different support than the stock's native format (for example 120 roll film on 100 um
+    /// clear triacetate or 4x5 sheet film on 190 um clear ESTAR, versus 35 mm monochrome on
+    /// 130 um grey bulk base). Returns all zeros (`StockNative`) when the format shares the
+    /// stock's native support or for integral reflection prints.
+    public func vogelSupportOverrides(
+        for stock: FilmStock,
+        stockID: String? = nil
+    ) -> (thicknessUM: Float, refractiveIndex: Float, supportMode: UInt32) {
+        guard !stock.isReflectionPrint else { return (0, 0, 0) }
+        let resolvedID = stockID
+            ?? FilmStock.presetDefinitions.first(where: { $0.value.name == stock.name })?.key
+        let nativeFormat = resolvedID.map { FilmFormat.native(forStockID: $0) } ?? .still35
+        if base == nativeFormat.base {
+            return (0, 0, 0)
+        }
+        let thicknessUM = max(base.thicknessMM * 1000.0, 0.0)
+        let refractiveIndex = base.refractiveIndex > 1.0 ? base.refractiveIndex : 0.0
+        let supportMode: UInt32
+        if stock.isMonochrome {
+            if frameHeightMM >= 50.0 {
+                // 120 roll and 4x5 sheet B&W switch from 35 mm grey base to clear base + rear AH dye.
+                supportMode = 1
+            } else if frameHeightMM <= 25.0 {
+                // 35 mm / cine monochrome uses grey-dyed bulk safety base.
+                supportMode = 2
+            } else {
+                supportMode = 0
+            }
+        } else {
+            // Color stocks preserve their backing architecture while adopting the gauge's slab thickness/index.
+            supportMode = 0
+        }
+        return (thicknessUM, refractiveIndex, supportMode)
+    }
 }

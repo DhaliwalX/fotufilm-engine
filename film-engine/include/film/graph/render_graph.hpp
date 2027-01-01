@@ -90,6 +90,9 @@ struct FilmSimulateParams {
     float                anti_halation_scale         =  1.0f; // [0..4] anti-halation layer absorption multiplier
     float                base_thickness_scale        =  1.0f; // [0.25..4] support thickness multiplier
     float                pressure_plate_reflectance  =  0.0f; // [0..1] back pressure-plate reflection
+    float                base_thickness_um_override     = 0.0f; // <= 0 => stock native base thickness (um)
+    float                base_refractive_index_override = 0.0f; // <= 0 => stock native base refractive index
+    uint32_t             base_support_mode              = 0u;   // 0=StockNative, 1=ClearRearAH (120/4x5 B&W), 2=GreyBulkBase (35mm B&W)
     float                coupler_self_scale          =  1.0f; // scales diagonal DIR entries
     float                coupler_reach_scale         =  1.0f; // scales off-diagonal DIR entries
     float                coupler_rg_scale            =  1.0f; // scales R<->G DIR entries
@@ -502,6 +505,7 @@ private:
     compute::GpuComputePipelineHandle pso_blur_h16_{};
     compute::GpuComputePipelineHandle pso_blur_v16_{};
     compute::GpuComputePipelineHandle pso_blur_v16_mix_{};
+    compute::GpuComputePipelineHandle pso_halation_ring_{};
     compute::GpuComputePipelineHandle pso_scatter_combine_{};
     compute::GpuComputePipelineHandle pso_medium_mtf_u16_{};
     compute::GpuComputePipelineHandle pso_medium_mtf_mono_{};
@@ -516,6 +520,7 @@ private:
     compute::GpuComputePipelineHandle pso_hdr_histogram_{};
     compute::GpuComputePipelineHandle pso_hdr_composite_{};
 
+    compute::GpuSamplerHandle                                      linear_clamp_sampler_{};
     std::unordered_map<uint64_t, compute::GpuRenderPipelineHandle> render_psos_;
     CachedDeveloped cached_dev_{};
 };

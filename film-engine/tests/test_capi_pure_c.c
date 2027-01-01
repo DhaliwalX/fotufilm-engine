@@ -115,6 +115,15 @@ int run_pure_c99_capi_test(const char* ffpack_path, const char* shader_dir) {
 
     ff_graph_desc_t g;
     ff_graph_desc_init_default(&g);
+    if (g.base_thickness_um_override != 0.0f || g.base_refractive_index_override != 0.0f ||
+        g.base_support_mode != FF_BASE_SUPPORT_STOCK_NATIVE) {
+        fprintf(stderr, "[C99 FAIL] graph format support override defaults not zero\n");
+        ff_session_still_destroy(still);
+        ff_surface_destroy(ctx, out_surf);
+        ff_surface_destroy(ctx, in_surf);
+        ff_context_destroy(ctx);
+        return 11;
+    }
     g.stock_id                  = "vision500t";
     g.medium                    = FF_MEDIUM_TRANSMISSION_PRINT;
     g.print_or_paper_id         = "vision2383";
@@ -195,6 +204,24 @@ int run_pure_c99_capi_test(const char* ffpack_path, const char* shader_dir) {
         free(out_rgba); ff_session_still_destroy(still); ff_surface_destroy(ctx, out_surf); ff_surface_destroy(ctx, in_surf); ff_context_destroy(ctx);
         return 24;
     }
+    bad_g = g;
+    bad_g.base_support_mode = 99u;
+    if (ff_still_render(still, in_surf, 0xC990001ull, &bad_g, NULL, out_surf, NULL) != FF_ERR_INVALID_ARG) {
+        fprintf(stderr, "[C99 FAIL] out-of-range base_support_mode not rejected\n");
+        free(out_rgba); ff_session_still_destroy(still); ff_surface_destroy(ctx, out_surf); ff_surface_destroy(ctx, in_surf); ff_context_destroy(ctx);
+        return 24;
+    }
+    {
+        ff_graph_desc_t fmt_g = g;
+        fmt_g.base_thickness_um_override     = 100.0f;
+        fmt_g.base_refractive_index_override = 1.48f;
+        fmt_g.base_support_mode              = FF_BASE_SUPPORT_CLEAR_REAR_AH;
+        if (ff_still_render(still, in_surf, 0xC990002ull, &fmt_g, NULL, out_surf, &sr2) != FF_OK) {
+            fprintf(stderr, "[C99 FAIL] format support override render failed: %s\n", ff_last_error_message());
+            free(out_rgba); ff_session_still_destroy(still); ff_surface_destroy(ctx, out_surf); ff_surface_destroy(ctx, in_surf); ff_context_destroy(ctx);
+            return 24;
+        }
+    }
     /* B8: Corrupt mmap mount AND valid file remount while `still` session is STILL ALIVE must NOT corrupt or UAF! */
     if (ff_pack_mount_mmap(ctx, bad_bytes, sizeof(bad_bytes)) == FF_OK) {
         fprintf(stderr, "[C99 FAIL] corrupt remount not rejected\n");
@@ -231,6 +258,15 @@ int run_pure_c99_capi_test(const char* ffpack_path, const char* shader_dir) {
     ff_session_stream_t stream = NULL;
     ff_stream_desc_t sd;
     ff_stream_desc_init_default(&sd);
+    if (sd.base_thickness_um_override != 0.0f || sd.base_refractive_index_override != 0.0f ||
+        sd.base_support_mode != FF_BASE_SUPPORT_STOCK_NATIVE) {
+        fprintf(stderr, "[C99 FAIL] stream format support override defaults not zero\n");
+        ff_session_still_destroy(still);
+        ff_surface_destroy(ctx, out_surf);
+        ff_surface_destroy(ctx, in_surf);
+        ff_context_destroy(ctx);
+        return 16;
+    }
     sd.ring_depth = 2;
     if (ff_session_stream_create(ctx, &stream) != FF_OK ||
         ff_stream_prepare(stream, W, H, FF_FMT_RGBA8_UNORM, &sd) != FF_OK) {

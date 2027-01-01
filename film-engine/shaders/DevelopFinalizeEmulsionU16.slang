@@ -32,6 +32,7 @@ struct DevelopFinalizeEmulsionU16Params {
     float  bleach_bypass;
     uint   frame_seed;
     float4 halo_weights;
+    float4 direct_weights;
     uint   dst_offset_x;
     uint   dst_offset_y;
     uint   grain_origin_x; // Added to a pixel's place for the grain, for an input that is part of the frame
@@ -123,8 +124,7 @@ void developFinalizeEmulsionU16(uint3 tid : SV_DispatchThreadID, uint gIdx : SV_
                   / float2(float(gParams.full_width), float(gParams.full_height));
     float3 haloE = sampleBilinearTex2DEm(gHaloPyramid, fullUv, gParams.halo_width, gParams.halo_height);
 
-    float3 hw = clamp(gParams.halo_weights.xyz, float3(0.0f), float3(0.85f));
-    float3 totalE = lerp(fineE, haloE, hw);
+    float3 totalE = max(fineE * gParams.direct_weights.xyz + haloE * gParams.halo_weights.xyz, float3(0.0f));
     float3 logH = log(max(totalE, float3(1e-6f))) * kInvLn10;
 
     float3 inhib = (gParams.has_dir != 0u)

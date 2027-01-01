@@ -21,7 +21,8 @@ struct DevelopPreDirParams {
     uint   polarity;      // 0 = Negative, 1 = Positive
     float  logh_min;
     float  logh_max;
-    float4 halo_weights;  // Per-channel halation scatter blend fraction [R, G, B, 0]
+    float4 halo_weights;   // Per-channel scatter exposure weight [R, G, B, 0]
+    float4 direct_weights; // Per-channel direct sharp-core exposure weight [R, G, B, 0]
     float4 dmax_inv;      // xyz = 1 / max(dMax[0..2], 1e-6)
     float4 dir_kappa;     // xyz = QDI-Hill release kappa (1.0 = linear)
     float4 dir_gamma;     // xyz = QDI-Hill release exponent gamma (1.0 = linear, 2.0 = midtone-peaked)
@@ -125,9 +126,8 @@ void developPreDir(uint3 tid : SV_DispatchThreadID, uint gIdx : SV_GroupIndex)
     float2 fullUv = (float2(gx, gy) + float2(0.5f)) / float2(float(gParams.full_width), float(gParams.full_height));
     float3 haloE = sampleBilinearTex2D(gHaloPyramid, fullUv, gParams.halo_width, gParams.halo_height);
 
-    // Energy-conserving halation blend: (1 - w)*fine + w*halo (preserves total integrated energy)
-    float3 hw = clamp(gParams.halo_weights.xyz, float3(0.0f), float3(0.85f));
-    float3 totalE = lerp(fineE, haloE, hw);
+    // Baseline-normalized additive return: direct_weights * fine + halo_weights * scatter
+    float3 totalE = max(fineE * gParams.direct_weights.xyz + haloE * gParams.halo_weights.xyz, float3(0.0f));
     float3 logH = log(max(totalE, float3(1e-6f))) * kInvLn10;
     float3 dRaw = evalHdCurve(logH);
     float3 aRaw = (gParams.polarity != 0u)

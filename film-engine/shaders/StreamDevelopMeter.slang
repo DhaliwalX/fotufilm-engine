@@ -29,7 +29,7 @@ void streamDevelopMeterMono(uint3 tid : SV_DispatchThreadID)
               / float2(float(gParams.out_width), float(gParams.out_height));
     float fineE = gMtfExposure.SampleLevel(gLinearClampSampler, uv + gParams.carrier_rect.xy, 0.0f).x;
     float haloE = gHaloPyramid.SampleLevel(gLinearClampSampler, uv, 0.0f).x;
-    float totalE = lerp(fineE, haloE, clamp(gParams.halo_weights.x, 0.0f, 0.85f));
+    float totalE = max(fineE * gParams.direct_weights.x + haloE * gParams.halo_weights.x, 0.0f);
     float dNet = evalStreamMonoCurveTable(gFilmHd, log(max(totalE, 1e-6f)) * kInvLn10,
                                           gParams.logh_min, gParams.logh_max, gParams.curve_n);
     gMeterOut.Store(tid.xy, dNet);
@@ -48,7 +48,7 @@ void streamDevelopMeterColor(uint3 tid : SV_DispatchThreadID)
               / float2(float(gParams.out_width), float(gParams.out_height));
     float3 fineE = gMtfExposure.SampleLevel(gLinearClampSampler, uv + gParams.carrier_rect.xy, 0.0f).xyz;
     float3 haloE = gHaloPyramid.SampleLevel(gLinearClampSampler, uv, 0.0f).xyz;
-    float3 totalE = lerp(fineE, haloE, clamp(gParams.halo_weights.xyz, float3(0.0f), float3(0.85f)));
+    float3 totalE = max(fineE * gParams.direct_weights.xyz + haloE * gParams.halo_weights.xyz, float3(0.0f));
     float3 logH = log(max(totalE, float3(1e-6f))) * kInvLn10;
     if (gParams.has_dir != 0u) {
         float3 totalBlurred = gDirBlurred.SampleLevel(gLinearClampSampler, uv, 0.0f).xyz;

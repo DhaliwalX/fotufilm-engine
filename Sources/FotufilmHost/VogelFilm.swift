@@ -566,6 +566,10 @@ enum VogelFilm {
         film.halation_rgb_gain = halationRgbGain
         film.anti_halation_scale = antiHalationScale
         film.base_thickness_scale = baseThicknessScale
+        let support = options.format.vogelSupportOverrides(for: stock)
+        film.base_thickness_um_override = support.thicknessUM
+        film.base_refractive_index_override = support.refractiveIndex
+        film.base_support_mode = support.supportMode
         film.pressure_plate_reflectance = pressurePlateRefl
         film.coupler_self_scale = couplerSelfScale
         film.coupler_reach_scale = couplerReachScale

@@ -1428,8 +1428,8 @@ void testAuditDefectRegressions(RenderContext& ctx, const std::string& packPath,
         sim.halation_return_ratio = 0.8f;
         sim.halation_scale = 2.0f;
         auto hHi = resolveEffectiveHalation(*v500, sim);
-        EXPECT_TRUE(hHi.weights_rgb[0] > 0.55f && hHi.weights_rgb[0] <= 0.85f,
-                    "Reg-Halo: halation_return_ratio override reaches > 0.55 without 0.50 cap");
+        EXPECT_TRUE(hHi.weights_rgb[0] > 0.85f && hHi.r_live[0] > 1.2f,
+                    "Reg-Halo: halation_return_ratio override + scale reaches additive return > 0.85 without artificial lerp cap");
     }
 
     // 2. E1: Print Correction on positive reversal slide (Provia 100F) must NOT pin R/B to Dmax!

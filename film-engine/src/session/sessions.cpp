@@ -132,6 +132,9 @@ uint64_t hashUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
         h = hashPod(g.simulate.halation_rgb_gain, h);
         h = hashPod(g.simulate.anti_halation_scale, h);
         h = hashPod(g.simulate.base_thickness_scale, h);
+        h = hashPod(g.simulate.base_thickness_um_override, h);
+        h = hashPod(g.simulate.base_refractive_index_override, h);
+        h = hashPod(g.simulate.base_support_mode, h);
         h = hashPod(g.simulate.pressure_plate_reflectance, h);
         h = hashPod(g.simulate.coupler_self_scale, h);
         h = hashPod(g.simulate.coupler_reach_scale, h);
@@ -272,6 +275,9 @@ uint64_t hashMeterUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
         h = hashPod(g.simulate.halation_rgb_gain, h);
         h = hashPod(g.simulate.anti_halation_scale, h);
         h = hashPod(g.simulate.base_thickness_scale, h);
+        h = hashPod(g.simulate.base_thickness_um_override, h);
+        h = hashPod(g.simulate.base_refractive_index_override, h);
+        h = hashPod(g.simulate.base_support_mode, h);
         h = hashPod(g.simulate.pressure_plate_reflectance, h);
         h = hashPod(g.simulate.coupler_self_scale, h);
         h = hashPod(g.simulate.coupler_reach_scale, h);
@@ -2086,14 +2092,18 @@ void StreamSession::releaseResources(bool keep_textures) {
     grain_axes_hash_     = 0;
     // Release LUT cache pins cleanly
     pin_exposure_       = {};
+    pin_halo_exposure_  = {};
     pin_donor_exposure_ = {};
     pin_film_to_recv_   = {};
     pin_print_to_xyz_   = {};
     lut_exposure_       = {};
+    lut_halo_exposure_  = {};
     lut_donor_exposure_ = {};
     lut_film_to_recv_   = {};
     lut_print_to_xyz_   = {};
+    prepared_halo_sens_hash_ = 0;
     if (lut_exposure_f16_.valid())       { retireTexture(lut_exposure_f16_, keep_textures);       lut_exposure_f16_ = {}; }
+    if (lut_halo_exposure_f16_.valid())  { retireTexture(lut_halo_exposure_f16_, keep_textures);  lut_halo_exposure_f16_ = {}; }
     if (lut_donor_exposure_f16_.valid()) { retireTexture(lut_donor_exposure_f16_, keep_textures); lut_donor_exposure_f16_ = {}; }
     if (lut_film_to_recv_f16_.valid())   { retireTexture(lut_film_to_recv_f16_, keep_textures);   lut_film_to_recv_f16_ = {}; }
     if (lut_print_to_xyz_f16_.valid())   { retireTexture(lut_print_to_xyz_f16_, keep_textures);   lut_print_to_xyz_f16_ = {}; }
@@ -2123,6 +2133,8 @@ void StreamSession::releaseResources(bool keep_textures) {
     if (tex_scatter_b_tmp_.valid())  { retireTexture(tex_scatter_b_tmp_, keep_textures);  tex_scatter_b_tmp_ = {}; }
     if (tex_scatter_b_tw_.valid())   { retireTexture(tex_scatter_b_tw_, keep_textures);   tex_scatter_b_tw_ = {}; }
     if (tex_scatter_b_hn_.valid())   { retireTexture(tex_scatter_b_hn_, keep_textures);   tex_scatter_b_hn_ = {}; }
+    if (tex_halo_spec_b_.valid())    { retireTexture(tex_halo_spec_b_, keep_textures);    tex_halo_spec_b_ = {}; }
+    if (tex_halo_ring_b_.valid())    { retireTexture(tex_halo_ring_b_, keep_textures);    tex_halo_ring_b_ = {}; }
     if (ubo_scatter_ab_ds_.valid())  { dev.destroyBuffer(ubo_scatter_ab_ds_);   ubo_scatter_ab_ds_ = {}; }
     for (auto t : tex_halo_pyr_)  if (t.valid()) retireTexture(t, keep_textures);
     tex_halo_pyr_.clear();
@@ -2508,6 +2520,7 @@ bool StreamSession::prepare(uint32_t width,
     pso_blur_h16_   = dev.createComputePipeline("separable_blur_h16",        "separableBlurH16",        false);
     pso_blur_v16_   = dev.createComputePipeline("separable_blur_v16",        "separableBlurV16",        false);
     pso_blur_v16_mix_      = dev.createComputePipeline("separable_blur_v16_mix",  "separableBlurV16Mix",     false);
+    pso_halation_ring_     = dev.createComputePipeline("halation_ring",           "halationRing",            false);
     pso_scatter_combine_        = dev.createComputePipeline("scatter_combine",         "scatterCombine",          false);
     pso_stream_scatter_combine_ = dev.createComputePipeline("stream_scatter_combine",  "streamScatterCombine",    false);
     pso_pre_dir_           = dev.createComputePipeline("develop_pre_dir",                    "developPreDir",                   false);
@@ -2525,6 +2538,7 @@ bool StreamSession::prepare(uint32_t width,
         !pso_meter_dev_color_.valid() || !pso_meter_dev_mono_.valid() ||
         !pso_downsample_.valid() || !pso_blur_.valid() ||
         !pso_blur_h16_.valid() || !pso_blur_v16_.valid() || !pso_blur_v16_mix_.valid() ||
+        !pso_halation_ring_.valid() ||
         !pso_scatter_combine_.valid() || !pso_stream_scatter_combine_.valid() || !pso_pre_dir_.valid() ||
         !pso_dev_emulsion_u16_.valid() || !pso_dev_emulsion_mono_.valid() ||
         !pso_medium_mtf_u16_.valid() || !pso_medium_mtf_mono_.valid() ||
@@ -2575,6 +2589,24 @@ bool StreamSession::prepare(uint32_t width,
         return fail("failed to build exposure LUT for '" + cfg.simulate.stock_id + "'");
     }
     pin_exposure_ = SpectralLUTCache::ScopedPin(lutCache, lut_exposure_);
+
+    {
+        FilmSimulateParams prepHaloSim = cfg.simulate;
+        prepHaloSim.enable_halation = true;
+        if (prepHaloSim.halation_scale <= 0.0f) prepHaloSim.halation_scale = 1.0f;
+        const auto prepScatter = resolveOpticalScatter(stock_, prepHaloSim);
+        if (prepScatter.halo.use_spectral_halo_lut) {
+            lut_halo_exposure_ = lutCache.getOrBuildHalationExposureLUT(
+                stock_, prepScatter.halo.halo_spectral_sensitivities,
+                cfg.simulate.match_working_white_balance, nullptr,
+                cfg.simulate.camera_sensor.active ? &cfg.simulate.camera_sensor : nullptr);
+            if (!lut_halo_exposure_.valid()) {
+                return fail("failed to build halation exposure LUT for '" + cfg.simulate.stock_id + "'");
+            }
+            pin_halo_exposure_ = SpectralLUTCache::ScopedPin(lutCache, lut_halo_exposure_);
+            prepared_halo_sens_hash_ = prepScatter.halo.halo_sens_hash;
+        }
+    }
 
     if (!is_mono_ && !stock_.donor_layers.empty()) {
         lut_donor_exposure_ = lutCache.getOrBuildDonorExposureLUT(
@@ -3179,10 +3211,12 @@ bool StreamSession::prepare(uint32_t width,
                                   TextureDim::Tex3D, TextureUsage::Sampled | TextureUsage::Storage, label});
     };
     lut_exposure_f16_       = allocLutF16(lut_exposure_,       "StreamExpLutF16");
+    lut_halo_exposure_f16_  = allocLutF16(lut_halo_exposure_,  "StreamHaloExpLutF16");
     lut_donor_exposure_f16_ = allocLutF16(lut_donor_exposure_, "StreamDonorExpLutF16");
     lut_film_to_recv_f16_   = allocLutF16(lut_film_to_recv_,   "StreamRecvLutF16");
     lut_print_to_xyz_f16_   = allocLutF16(lut_print_to_xyz_,   "StreamXyzLutF16");
     if (!lut_exposure_f16_.valid() ||
+        (lut_halo_exposure_.valid() && !lut_halo_exposure_f16_.valid()) ||
         (lut_donor_exposure_.valid() && !lut_donor_exposure_f16_.valid()) ||
         (lut_film_to_recv_.valid() && !lut_film_to_recv_f16_.valid()) ||
         (lut_print_to_xyz_.valid() && !lut_print_to_xyz_f16_.valid())) {
@@ -3198,6 +3232,7 @@ bool StreamSession::prepare(uint32_t width,
             enc.dispatchCompute(pso_copy_lut3d_f16_, {b, t, {}}, d.width, d.height, d.depth, 8, 8, 4);
         };
         copyOne(lut_exposure_,       lut_exposure_f16_);
+        copyOne(lut_halo_exposure_,  lut_halo_exposure_f16_);
         copyOne(lut_donor_exposure_, lut_donor_exposure_f16_);
         copyOne(lut_film_to_recv_,   lut_film_to_recv_f16_);
         copyOne(lut_print_to_xyz_,   lut_print_to_xyz_f16_);
@@ -3293,8 +3328,13 @@ bool StreamSession::prepare(uint32_t width,
                                             TextureUsage::Sampled | TextureUsage::Storage, "StreamScatterTurbWide"});
     tex_scatter_b_hn_  = frameTexture({halo_base_w_, halo_base_h_, 1, tierFmt, TextureDim::Tex2D,
                                             TextureUsage::Sampled | TextureUsage::Storage, "StreamScatterHaloNear"});
+    tex_halo_spec_b_   = frameTexture({halo_base_w_, halo_base_h_, 1, tierFmt, TextureDim::Tex2D,
+                                            TextureUsage::Sampled | TextureUsage::Storage, "StreamHaloSpecSrc"});
+    tex_halo_ring_b_   = frameTexture({halo_base_w_, halo_base_h_, 1, tierFmt, TextureDim::Tex2D,
+                                            TextureUsage::Sampled | TextureUsage::Storage, "StreamHaloRing"});
     if (!tex_scatter_a_tmp_.valid() || !tex_scatter_a_tn_.valid() ||
-        !tex_scatter_b_tw_.valid() || !tex_scatter_b_hn_.valid()) {
+        !tex_scatter_b_tw_.valid() || !tex_scatter_b_hn_.valid() ||
+        !tex_halo_spec_b_.valid() || !tex_halo_ring_b_.valid()) {
         return fail("failed to allocate stream optical scatter scratch textures");
     }
     if (scatter_has_b_ds_) {
@@ -4002,6 +4042,34 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     const auto dirEff   = resolveEffectiveDir(stock_, cfg.simulate);
     const auto grainEff = resolveEffectiveGrain(stock_, cfg.simulate);
 
+    // Refresh spectral halation exposure LUT lazily only if physical return spectrum changed.
+    // Steady-state playback executes 0 allocations and 0 LUT rebuilds!
+    bool needCopyHaloLutF16 = false;
+    if (scatter.halo.use_spectral_halo_lut &&
+        (!lut_halo_exposure_.valid() || scatter.halo.halo_sens_hash != prepared_halo_sens_hash_)) {
+        auto& lutCache = ctx_.runtime().lutCache();
+        auto newHaloLut = lutCache.getOrBuildHalationExposureLUT(
+            stock_, scatter.halo.halo_spectral_sensitivities,
+            cfg.simulate.match_working_white_balance, nullptr,
+            cfg.simulate.camera_sensor.active ? &cfg.simulate.camera_sensor : nullptr);
+        if (newHaloLut.valid()) {
+            pin_halo_exposure_ = {};
+            lut_halo_exposure_ = newHaloLut;
+            pin_halo_exposure_ = SpectralLUTCache::ScopedPin(lutCache, lut_halo_exposure_);
+            prepared_halo_sens_hash_ = scatter.halo.halo_sens_hash;
+            const TextureDesc hd = dev.textureDesc(lut_halo_exposure_);
+            const TextureDesc oldF16 = lut_halo_exposure_f16_.valid() ? dev.textureDesc(lut_halo_exposure_f16_) : TextureDesc{};
+            if (!lut_halo_exposure_f16_.valid() ||
+                oldF16.width != hd.width || oldF16.height != hd.height || oldF16.depth != hd.depth) {
+                if (lut_halo_exposure_f16_.valid()) dev.destroyTexture(lut_halo_exposure_f16_);
+                lut_halo_exposure_f16_ = dev.createTexture(
+                    {hd.width, hd.height, hd.depth, PixelFormat::RGBA16Float,
+                     TextureDim::Tex3D, TextureUsage::Sampled | TextureUsage::Storage, "StreamHaloExpLutF16"});
+            }
+            needCopyHaloLutF16 = lut_halo_exposure_f16_.valid();
+        }
+    }
+
     const bool dirEnabled = !is_mono_ && cfg.simulate.enable_dir && dirEff.active;
     const float dirSig = (dirEnabled && dirEff.radius_mm > 0.0f && carriesTexture(texture_stage::kAdjacency)) ? (dirEff.radius_mm * pxPerMM) : 0.0f;
     const int dirRad = (dirSig > 0.05f) ? clampCeilToInt(3.0f * dirSig, 1, 48) : 0;
@@ -4039,16 +4107,16 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     curTopo.stride_c = scatter_stride_c_; curTopo.tier_c_w = halo_w_; curTopo.tier_c_h = halo_h_;
     ScatterBlurSet sBlurs = computeScatterBlurParams(scatter, curTopo, std::max(gateW, 1.0f));
     // A near halo this wide holds nothing the smallest tier cannot: blur it there, at a fraction of the taps.
-    const bool nearHaloOnTierC = tex_scatter_c_hn_.valid() && pso_blur_taps_.valid() && useStreamScatter && scatter.active_halo_near && sBlurs.bh_hn.radius > 12;
+    // Keep near halo on Tier B whenever the physical TIR caustic ring pass is active.
+    const bool nearHaloOnTierC = !scatter.halo.ring_active && tex_scatter_c_hn_.valid() && pso_blur_taps_.valid() && useStreamScatter && scatter.active_halo_near && sBlurs.bh_hn.radius > 12;
     if (nearHaloOnTierC) {
         const float pxPerMMC = static_cast<float>(halo_w_) / std::max(gateW, 1.0f);
-        const float layer[3] = {1.0f, 0.57f, 0.28f};  // as computeScatterBlurParams
         float widest = 0.0f;
         for (BlurParamsGPU* b : {&sBlurs.bh_hn, &sBlurs.bv_hn}) {
             b->width  = halo_w_;
             b->height = halo_h_;
             for (int c = 0; c < 3; ++c) {
-                b->sigma_px[c] = compensateBoxDownsampleSigma(scatter.halo.near_halo_mm * layer[c] * pxPerMMC, scatter_stride_c_);
+                b->sigma_px[c] = compensateBoxDownsampleSigma(scatter.halo.sigma_ring_mm[c] * pxPerMMC, scatter_stride_c_);
                 widest = std::max(widest, b->sigma_px[c]);
             }
             b->radius = clampCeilToInt(3.0f * widest, 1, 64);
@@ -4430,16 +4498,24 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
 
     // A base halo this wide leaves nothing a 240-pixel frame cannot hold.
     const bool haloOnTierD = useTapBlurs && tex_scatter_d_b_.valid() && scatter.active_halo_base && sBlurs.bh_hb.radius > 20;
+    const bool useSpecHalo = scatter.halo.use_spectral_halo_lut &&
+        (scatter.active_halo_near || scatter.active_halo_base) &&
+        lut_halo_exposure_.valid() && tex_halo_spec_b_.valid() &&
+        (!useYCbCr || lut_halo_exposure_f16_.valid());
+    const bool useHaloRing = scatter.active_halo_near && scatter.halo.ring_active &&
+        !nearHaloOnTierC && pso_halation_ring_.valid() && tex_halo_ring_b_.valid();
     const GpuTextureHandle tierASrcHandle = (scatter_stride_a_ == 1u) ? tex_exp_
         : ((fuseTierAInHalf && writeHalfInExpose) ? tex_mtf_half_ : tex_scatter_a_src_);
-    const GpuTextureHandle tierBSrcHandle = scatter_has_b_ds_ ? tex_halo_base_ : tierASrcHandle;
-    const GpuTextureHandle tierBTmpHandle = scatter_has_b_ds_ ? tex_scatter_b_tmp_ : tex_scatter_a_tmp_;
-    const GpuTextureHandle tierCSrcHandle = halo_ds_levels_.empty() ? tierBSrcHandle : tex_halo_a_;
+    const GpuTextureHandle tierBSrcHandle     = scatter_has_b_ds_ ? tex_halo_base_ : tierASrcHandle;
+    const GpuTextureHandle haloTierBSrcHandle = useSpecHalo ? tex_halo_spec_b_ : tierBSrcHandle;
+    const GpuTextureHandle tierBTmpHandle     = scatter_has_b_ds_ ? tex_scatter_b_tmp_ : tex_scatter_a_tmp_;
+    const GpuTextureHandle tierCSrcHandle     = halo_ds_levels_.empty() ? haloTierBSrcHandle : tex_halo_a_;
     const GpuTextureHandle hbFinalTex = (scatter.active_halo_base && sBlurs.bh_hb.radius > 0)
         ? (haloOnTierD ? tex_scatter_d_a_ : useBlur2DHB ? tex_halo_b_ : tex_halo_a_) : tierCSrcHandle;
     const GpuTextureHandle twFinalTex = (scatter.active_turb_wide && sBlurs.bh_tw.radius > 0) ? tex_scatter_b_tw_ : tierBSrcHandle;
     const GpuTextureHandle hnFinalTex = nearHaloOnTierC ? tex_scatter_c_hn_
-        : ((scatter.active_halo_near && sBlurs.bh_hn.radius > 0) ? tex_scatter_b_hn_ : tierBSrcHandle);
+        : (useHaloRing ? tex_halo_ring_b_
+            : ((scatter.active_halo_near && sBlurs.bh_hn.radius > 0) ? tex_scatter_b_hn_ : haloTierBSrcHandle));
     const GpuTextureHandle tnFinalTex = (scatter.active_turb_near && sBlurs.bh_tn.radius > 0 && !fuseTnInCombine)
         ? tex_scatter_a_tn_ : tierASrcHandle;
 
@@ -4470,14 +4546,15 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     StreamScatterTapsParamsGPU scatterTaps{};
     StreamTapBlurParamsGPU nearBlur{};
 
-    float haloW[4] = {scatter.total_weights_rgb[0], scatter.total_weights_rgb[1], scatter.total_weights_rgb[2], 0.0f};
+    float directW[4] = {scatter.direct_weights_rgb[0], scatter.direct_weights_rgb[1], scatter.direct_weights_rgb[2], 0.0f};
+    float haloW[4]   = {scatter.scatter_weights_rgb[0], scatter.scatter_weights_rgb[1], scatter.scatter_weights_rgb[2], 0.0f};
     if (needScatterCombine) {
         if (useStreamScatter) {
             const StreamScatterCombineParamsGPU scP = buildStreamScatterCombineParams(
                 scatter, scatterOutW, scatterOutH,
                 fuseTnInCombine, sBlurs.bh_tn.sigma_px, sBlurs.bh_tn.radius,
                 wideMtfSplit.active ? &wideMtfSplit : nullptr,
-                haloW);
+                directW, haloW);
             uploadExistingPod(dev, slot.ubo_scatter_combine, scP);
             if (useScatterTaps) {
                 nearBlur = buildStreamTapBlurParams(scatter_a_w_, scatter_a_h_, false, sBlurs.bh_tn.sigma_px, sBlurs.bh_tn.radius, 2);
@@ -4678,8 +4755,9 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         pdp.polarity     = (stock_.material->polarity == FilmPolarity::Positive) ? 1u : 0u;
         pdp.logh_min     = film_lh_min_;
         pdp.logh_max     = film_lh_max_;
-        std::memcpy(pdp.halo_weights, haloW,           sizeof(haloW));
-        std::memcpy(pdp.dmax_inv,     dmaxInv,         sizeof(dmaxInv));
+        std::memcpy(pdp.halo_weights,   haloW,           sizeof(haloW));
+        std::memcpy(pdp.direct_weights, directW,         sizeof(directW));
+        std::memcpy(pdp.dmax_inv,       dmaxInv,         sizeof(dmaxInv));
         std::memcpy(pdp.dir_kappa,    dirKappa,        sizeof(dirKappa));
         std::memcpy(pdp.dir_gamma,    dirGamma,        sizeof(dirGamma));
         std::memcpy(pdp.dir_row0,     dirEff.row0,     sizeof(pdp.dir_row0));
@@ -4694,6 +4772,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         flatPreDir.halo_width  = dirW;
         flatPreDir.halo_height = dirH;
         std::fill(std::begin(flatPreDir.halo_weights), std::end(flatPreDir.halo_weights), 0.0f);
+        std::fill(std::begin(flatPreDir.direct_weights), std::end(flatPreDir.direct_weights), 1.0f);
 
         useBakedPreDir = !hasDonors && pso_bake_release_.valid() && pso_pre_dir_baked_.valid() && tex_baked_release_.valid();
         bakeRelease.width    = kBakedCurveWidth;
@@ -4703,7 +4782,8 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             bakeRelease.dmax_inv[c]  = dmaxInv[c];
             bakeRelease.dir_kappa[c] = dirKappa[c];
             bakeRelease.dir_gamma[c] = dirGamma[c];
-            preDirBaked.halo_weights[c] = std::clamp(haloW[c], 0.0f, 0.85f);
+            preDirBaked.halo_weights[c]   = std::max(haloW[c], 0.0f);
+            preDirBaked.direct_weights[c] = std::max(directW[c], 0.0f);
             preDirBaked.dir_row0[c] = pdp.dir_row0[c];
             preDirBaked.dir_row1[c] = pdp.dir_row1[c];
             preDirBaked.dir_row2[c] = pdp.dir_row2[c];
@@ -4720,10 +4800,11 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         if (fusePreDir) {
             scatterTaps.flags |= 32u;
             for (int c = 0; c < 3; ++c) {
-                scatterTaps.halo_weights[c] = preDirBaked.halo_weights[c];
-                scatterTaps.dir_row0[c]     = preDirBaked.dir_row0[c];
-                scatterTaps.dir_row1[c]     = preDirBaked.dir_row1[c];
-                scatterTaps.dir_row2[c]     = preDirBaked.dir_row2[c];
+                scatterTaps.halo_weights[c]   = preDirBaked.halo_weights[c];
+                scatterTaps.direct_weights[c] = preDirBaked.direct_weights[c];
+                scatterTaps.dir_row0[c]       = preDirBaked.dir_row0[c];
+                scatterTaps.dir_row1[c]       = preDirBaked.dir_row1[c];
+                scatterTaps.dir_row2[c]       = preDirBaked.dir_row2[c];
             }
             scatterTaps.halo_weights[3] = preDirBaked.curve_scale;
             scatterTaps.dir_row0[3]     = preDirBaked.curve_bias;
@@ -4758,9 +4839,11 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             ? std::clamp(cfg.simulate.bleach_bypass, 0.0f, 1.0f) : 0.0f;
         sdp.frame_seed   = effSeed;
         if (is_mono_) {
-            sdp.halo_weights[0] = haloW[0];
+            sdp.halo_weights[0]   = haloW[0];
+            sdp.direct_weights[0] = directW[0];
         } else {
-            std::memcpy(sdp.halo_weights, haloW, sizeof(haloW));
+            std::memcpy(sdp.halo_weights,   haloW,   sizeof(haloW));
+            std::memcpy(sdp.direct_weights, directW, sizeof(directW));
         }
         for (int i = 0; i < 4; ++i) sdp.carrier_rect[i] = cfg.simulate.carrier_rect_px[i];
         sdp.carrier_geom[0] = std::max(cfg.simulate.carrier_corner_px, 0.0f);
@@ -4835,9 +4918,10 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         mp.halo_height  = scatterOutH;
         mp.curve_n      = 256u;
         mp.frame_seed   = effSeed;
-        mp.logh_min     = film_lh_min_;
-        mp.logh_max     = film_lh_max_;
-        mp.halo_weight  = scatter.total_mono_weight;
+        mp.logh_min      = film_lh_min_;
+        mp.logh_max      = film_lh_max_;
+        mp.halo_weight   = haloW[0];
+        mp.direct_weight = directW[0];
         for (int i = 0; i < 4; ++i) mp.carrier_rect[i] = cfg.simulate.carrier_rect_px[i];
         mp.carrier_geom[0] = std::max(cfg.simulate.carrier_corner_px, 0.0f);
         mp.carrier_geom[1] = cfg.simulate.carrier_shadow_radius_px;
@@ -4864,6 +4948,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         flatMono.halo_width     = width_;
         flatMono.halo_height    = height_;
         flatMono.halo_weight    = 0.0f;
+        flatMono.direct_weight  = 1.0f;
         flatMono.grain.flags[0] = 0u;
     } else {
         DevelopFinalizeEmulsionU16ParamsGPU fp{};
@@ -4879,7 +4964,8 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         fp.logh_max      = film_lh_max_;
         fp.bleach_bypass = (stock_.material->layout == DensityLayout::ColorCMY_Silver) ? std::clamp(cfg.simulate.bleach_bypass, 0.0f, 1.0f) : 0.0f;
         fp.frame_seed    = effSeed;
-        std::memcpy(fp.halo_weights, haloW, sizeof(haloW));
+        std::memcpy(fp.halo_weights,   haloW,   sizeof(haloW));
+        std::memcpy(fp.direct_weights, directW, sizeof(directW));
         for (int i = 0; i < 4; ++i) fp.carrier_rect[i] = cfg.simulate.carrier_rect_px[i];
         fp.carrier_geom[0]  = std::max(cfg.simulate.carrier_corner_px, 0.0f);
         fp.carrier_geom[1]  = cfg.simulate.carrier_shadow_radius_px;
@@ -4906,6 +4992,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         flatColor.halo_width     = width_;
         flatColor.halo_height    = height_;
         std::fill(std::begin(flatColor.halo_weights), std::end(flatColor.halo_weights), 0.0f);
+        std::fill(std::begin(flatColor.direct_weights), std::end(flatColor.direct_weights), 1.0f);
         flatColor.grain.flags[0] = 0u;
     }
 
@@ -5390,6 +5477,13 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     };
 
     auto encodeGlobalScatterPyramid = [&](IGpuCommandEncoder& enc) {
+        if (needCopyHaloLutF16 && lut_halo_exposure_.valid() && lut_halo_exposure_f16_.valid()) {
+            const TextureDesc hd = dev.textureDesc(lut_halo_exposure_);
+            CopyLut3DParamsGPU cp{hd.width, hd.height, hd.depth, 0u};
+            BufferBinding bC[1] = {BufferBinding::inlineBytes(&cp, sizeof(cp))};
+            TextureBinding tC[2] = {{lut_halo_exposure_}, {lut_halo_exposure_f16_}};
+            enc.dispatchCompute(pso_copy_lut3d_f16_, {bC, tC, {}}, hd.width, hd.height, hd.depth, 8, 8, 4);
+        }
         if (needSeparateTierAExp) {
             if (leakPass.active()) {
                 leakPass.dispatch(enc, hup, scene_tex, lut_exposure_, tex_scatter_a_src_);
@@ -5404,9 +5498,76 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             TextureBinding tAB[2] = {{tierASrcHandle}, {tex_halo_base_}};
             enc.dispatchCompute(pso_downsample_, {bAB, tAB, {}}, halo_base_w_, halo_base_h_, 1, 16, 16, 1);
         }
+        if (useSpecHalo) {
+            const TextureDesc hLutDesc = dev.textureDesc(lut_halo_exposure_);
+            const uint32_t hLutGridN = std::max(hLutDesc.width, 2u);
+            if (useYCbCr) {
+                UpstreamExposeStreamYCbCrParamsGPU heup{};
+                heup.width           = halo_base_w_;
+                heup.height          = halo_base_h_;
+                heup.lut_grid_n      = hLutGridN;
+                heup.scene_width     = halo_base_w_;
+                heup.scene_height    = halo_base_h_;
+                heup.exposure_gain   = expGain;
+                heup.halo_stride     = 1u;
+                heup.wb_r            = up.wb_r;
+                heup.wb_g            = up.wb_g;
+                heup.wb_b            = up.wb_b;
+                heup.camera_preflash = up.camera_preflash;
+                heup.hdr_headroom    = up.hdr_headroom;
+                heup.hdr_range       = up.hdr_range;
+                heup.hdr_rolloff     = up.hdr_rolloff;
+                const float sx = static_cast<float>(halo_base_w_) / static_cast<float>(std::max(width_, 1u));
+                const float sy = static_cast<float>(halo_base_h_) / static_cast<float>(std::max(height_, 1u));
+                heup.gate_rect[0]    = up.gate_rect[0] * sx;
+                heup.gate_rect[1]    = up.gate_rect[1] * sy;
+                heup.gate_rect[2]    = up.gate_rect[2] * sx;
+                heup.gate_rect[3]    = up.gate_rect[3] * sy;
+                heup.gate_geom[0]    = (up.gate_geom[0] >= 0.0f) ? (up.gate_geom[0] * sx) : up.gate_geom[0];
+                heup.gate_geom[1]    = up.gate_geom[1] * sx;
+                heup.gate_geom[2]    = up.gate_geom[2];
+                heup.gate_geom[3]    = up.gate_geom[3] * sx;
+                for (int i = 0; i < 4; ++i) heup.scene_creative[i] = up.scene_creative[i];
+                heup.halo_base_w     = halo_base_w_;
+                heup.halo_base_h     = halo_base_h_;
+                heup.half_w          = 0u;
+                heup.half_h          = 0u;
+                heup.ycbcr_mode      = ycbcr->mode;
+                heup.ycbcr_source_a  = ycbcr->source_a;
+                heup.ycbcr_luma_w    = lumaDesc.width;
+                heup.ycbcr_luma_h    = lumaDesc.height;
+                heup.ycbcr_scale_chroma_gain[0] = ycbcr->scene_scale;
+                heup.ycbcr_scale_chroma_gain[1] = ycbcr->chroma_offset_x;
+                heup.ycbcr_scale_chroma_gain[2] = ycbcr->chroma_offset_y;
+                heup.ycbcr_scale_chroma_gain[3] = ycbcr->input_gain;
+                heup.ycbcr_mat_row0[0] = ycbcr->mat_to_rec2020[0]; heup.ycbcr_mat_row0[1] = ycbcr->mat_to_rec2020[1]; heup.ycbcr_mat_row0[2] = ycbcr->mat_to_rec2020[2];
+                heup.ycbcr_mat_row1[0] = ycbcr->mat_to_rec2020[3]; heup.ycbcr_mat_row1[1] = ycbcr->mat_to_rec2020[4]; heup.ycbcr_mat_row1[2] = ycbcr->mat_to_rec2020[5];
+                heup.ycbcr_mat_row2[0] = ycbcr->mat_to_rec2020[6]; heup.ycbcr_mat_row2[1] = ycbcr->mat_to_rec2020[7]; heup.ycbcr_mat_row2[2] = ycbcr->mat_to_rec2020[8];
+                fillExposeDomain(heup);
+                BufferBinding bH[1]  = {BufferBinding::inlineBytes(&heup, sizeof(heup))};
+                TextureBinding tH[6] = {{ycbcr->luma_tex}, {ycbcr->chroma_tex}, {lut_halo_exposure_f16_},
+                                        {tex_halo_spec_b_}, {tex_halo_a_}, {tex_halo_b_}};
+                SamplerBinding sH[1] = {{linear_sampler_}};
+                enc.dispatchCompute(pso_expose_stream_ycbcr_, {bH, tH, sH}, halo_base_w_, halo_base_h_, 1, 16, 16, 1);
+            } else {
+                UpstreamExposeParamsGPU shup = up;
+                shup.width         = halo_base_w_;
+                shup.height        = halo_base_h_;
+                shup.lut_grid_n    = hLutGridN;
+                shup.sample_stride = halo_stride_;
+                fillExposeDomain(shup);
+                if (leakPass.active()) {
+                    leakPass.dispatch(enc, shup, scene_tex, lut_halo_exposure_, tex_halo_spec_b_);
+                } else {
+                    BufferBinding bH[1]  = {BufferBinding::inlineBytes(&shup, sizeof(shup))};
+                    TextureBinding tH[3] = {{scene_tex}, {lut_halo_exposure_}, {tex_halo_spec_b_}};
+                    enc.dispatchCompute(pso_expose_, {bH, tH, {}}, halo_base_w_, halo_base_h_, 1, 16, 16, 1);
+                }
+            }
+        }
         const bool needTierC = scatter.active_halo_base || nearHaloOnTierC || !needScatterCombine;
         if (needTierC && !halo_ds_levels_.empty()) {
-            GpuTextureHandle cur = tierBSrcHandle;
+            GpuTextureHandle cur = haloTierBSrcHandle;
             for (size_t i = 0; i < halo_ds_levels_.size(); ++i) {
                 GpuTextureHandle dst = (i + 1 == halo_ds_levels_.size()) ? tex_halo_a_ : tex_halo_pyr_[i];
                 BufferBinding bDs[1] = {{halo_ds_ubos_[i], 0}};
@@ -5430,7 +5591,8 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
                 enc.dispatchCompute(pso_downsample_, {b, t, {}}, w, h, 1, 16, 16, 1);
                 float sigma[3];
                 for (int c = 0; c < 3; ++c) sigma[c] = compensateBoxDownsampleSigma(0.5f * sBlurs.bh_hb.sigma_px[c], 2u);
-                encodeTapBlur(enc, w, h, sigma, clampCeilToInt(1.5f * sBlurs.bh_hb.sigma_px[0], 1, 63),
+                const float maxSigD = std::max({sigma[0], sigma[1], sigma[2]});
+                encodeTapBlur(enc, w, h, sigma, clampCeilToInt(3.0f * maxSigD, 1, 63),
                               tex_scatter_d_a_, tex_scatter_d_b_, tex_scatter_d_a_);
             } else if (tapBaseHalo) {
                 encodeTapBlur(enc, halo_w_, halo_h_, sBlurs.bh_hb.sigma_px, sBlurs.bh_hb.radius,
@@ -5468,19 +5630,28 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         if (scatter.active_halo_near && sBlurs.bh_hn.radius > 0 && !nearHaloOnTierC) {
             if (tapNearHalo) {
                 encodeTapBlur(enc, halo_base_w_, halo_base_h_, sBlurs.bh_hn.sigma_px, sBlurs.bh_hn.radius,
-                              tierBSrcHandle, tierBTmpHandle, tex_scatter_b_hn_);
+                              haloTierBSrcHandle, tierBTmpHandle, tex_scatter_b_hn_);
             } else if (useBlur2DHN) {
                 BufferBinding bHn2[1] = {{slot.ubo_scatter_hn_h, 0}};
-                TextureBinding tHn2[3] = {{tierBSrcHandle}, {tex_scatter_b_hn_}, {tierBTmpHandle}};
+                TextureBinding tHn2[3] = {{haloTierBSrcHandle}, {tex_scatter_b_hn_}, {tierBTmpHandle}};
                 enc.dispatchCompute(pso_mtf_2d_fast_, {bHn2, tHn2, {}}, halo_base_w_, halo_base_h_, 1, 16, 16, 1);
             } else {
                 BufferBinding bH[1] = {{slot.ubo_scatter_hn_h, 0}};
-                TextureBinding tH[2] = {{tierBSrcHandle}, {tierBTmpHandle}};
+                TextureBinding tH[2] = {{haloTierBSrcHandle}, {tierBTmpHandle}};
                 enc.dispatchCompute(pso_blur_h16_, {bH, tH, {}}, halo_base_w_, halo_base_h_, 1, 128, 1, 1);
                 BufferBinding bV[1] = {{slot.ubo_scatter_hn_v, 0}};
                 TextureBinding tV[2] = {{tierBTmpHandle}, {tex_scatter_b_hn_}};
                 enc.dispatchCompute(pso_blur_v16_, {bV, tV, {}}, halo_base_w_, halo_base_h_, 1, 4, 64, 1);
             }
+        }
+        if (useHaloRing) {
+            const GpuTextureHandle ringSrc = (sBlurs.bh_hn.radius > 0) ? tex_scatter_b_hn_ : haloTierBSrcHandle;
+            const HalationRingParamsGPU ringP = buildHalationRingParams(
+                scatter.halo, halo_base_w_, halo_base_h_, std::max(gateW, 1.0f));
+            BufferBinding bR[1]  = {BufferBinding::inlineBytes(&ringP, sizeof(ringP))};
+            TextureBinding tR[2] = {{ringSrc}, {tex_halo_ring_b_}};
+            SamplerBinding sR[1] = {{linear_sampler_}};
+            enc.dispatchCompute(pso_halation_ring_, {bR, tR, sR}, halo_base_w_, halo_base_h_, 1, 16, 16, 1);
         }
         if (scatter.active_turb_near && sBlurs.bh_tn.radius > 0 && !fuseTnInCombine) {
             BufferBinding bH[1] = {{slot.ubo_scatter_tn_h, 0}};
@@ -5934,8 +6105,9 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         p.inv_size[2] = sdp.inline_mtf[3] * p.inv_size[0];
         p.inv_size[3] = sdp.inline_mtf[3] * p.inv_size[1];
         for (int c = 0; c < 3; ++c) {
-            p.inline_mtf[c]   = sdp.inline_mtf[c];
-            p.halo_weights[c] = std::clamp(sdp.halo_weights[c], 0.0f, 1.0f);
+            p.inline_mtf[c]     = sdp.inline_mtf[c];
+            p.halo_weights[c]   = std::max(sdp.halo_weights[c], 0.0f);
+            p.direct_weights[c] = std::max(sdp.direct_weights[c], 0.0f);
             const float n = static_cast<float>(bd.size[c]);
             p.table_scale[c] = (n - 1.0f) / n;
             p.table_bias[c]  = 0.5f / n;
