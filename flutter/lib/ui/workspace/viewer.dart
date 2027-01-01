@@ -22,6 +22,7 @@ import 'photo_strip.dart';
 import 'picture.dart';
 import 'startup_progress.dart';
 import 'video_controls.dart';
+import 'viewer_progress.dart';
 import 'viewer_status.dart';
 import 'viewer_tools.dart';
 
@@ -43,7 +44,6 @@ class EditorViewer extends StatelessWidget {
     // and the picture's layers are then for: this one rests.
     final looking = editor.scan.looking;
     final doc = looking ? null : editor.active;
-    final renderer = editor.renderer;
     return ColoredBox(
       color: Palette.of(context).canvas,
       // A movie's keys while the viewer has the keyboard (video_controls.dart).
@@ -75,40 +75,16 @@ class EditorViewer extends StatelessWidget {
                             error: editor.startupError),
               ),
               OriginalBadge(visible: doc != null && editor.comparing),
-              if (editor.status != null)
-                StatusPill(
-                    text: editor.status!,
-                    part: editor.importPart,
-                    // A picture on its way here says as much.
-                    waits: editor.library.handoff != null,
-                    onCancel: editor.importing ? editor.cancelImport : null),
-              // What Auto Adjust or print timing is doing.
-              if (editor.status == null && editor.auto.status != null)
-                StatusPill(text: editor.auto.status!),
-              if (editor.status == null &&
-                  editor.auto.status == null &&
-                  editor.printTiming.status != null)
-                StatusPill(
-                  text: editor.printTiming.status!,
-                  working: editor.printTiming.busy,
-                  onCancel:
-                      editor.printTiming.activeTool ? editor.printTiming.cancel : null,
+              // The library's picture of a photograph on its way here covers the canvas, and has this
+              // drawn over it instead (library_handoff.dart).
+              Positioned.fill(
+                child: ListenableBuilder(
+                  listenable: editor.library,
+                  builder: (context, _) => editor.library.handoff != null
+                      ? const SizedBox.shrink()
+                      : ViewerProgress(editor: editor),
                 ),
-              // A photograph's first develop: until it is done there is little or nothing to see.
-              if (renderer != null &&
-                  doc != null &&
-                  editor.status == null &&
-                  editor.auto.status == null &&
-                  editor.printTiming.status == null &&
-                  editor.error == null &&
-                  !renderer.hasPicture(doc))
-                ValueListenableBuilder(
-                  valueListenable: renderer.working,
-                  builder: (_, working, _) => working
-                      ? StatusPill(
-                          key: ValueKey(doc), text: 'Developing ${doc.name}…', waits: true)
-                      : const Positioned(top: 0, left: 0, child: SizedBox.shrink()),
-                ),
+              ),
               if (editor.error != null)
                 ErrorBanner(
                   text: editor.error!,

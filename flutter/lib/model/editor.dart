@@ -462,6 +462,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   void cancelImport() {
     _cancelledImports = _imports;
     _set(() => status = null);
+    library.endHandoff();
   }
 
   /// Runs `work`, what opening `name` waits for before its file is read, and says so meanwhile:

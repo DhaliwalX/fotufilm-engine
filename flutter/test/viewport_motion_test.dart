@@ -345,6 +345,37 @@ void main() {
     await rest(tester);
   });
 
+  testWidgets('what a slow opening says is over the picture from the library', (tester) async {
+    final (editor, _) = await open(photo('/roll/before.nef', 1));
+    await tester.pumpWidget(window(editor));
+    editor.renderer!.schedule();
+    await tester.pumpAndSettle(const Duration(milliseconds: 150));
+    editor.status = 'Opening opened.nef…';
+    editor.library.beginHandoff(LibraryHandoff(
+        image: tile, rect: const Rect.fromLTWH(20, 20, 60, 40), path: '/roll/opened.nef'));
+    await tester.pump();
+    expect(find.text('Opening opened.nef…'), findsNothing, reason: 'most open at once');
+    for (var i = 0; i < 60; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    final said = find.text('Opening opened.nef…');
+    expect(said.hitTestable(), findsOneWidget);
+    expect(find.ancestor(of: said, matching: find.byType(LibraryHandoffLayer)), findsOneWidget);
+    // It goes on in the viewer once the picture is gone.
+    editor.library.endHandoff();
+    await tester.pump();
+    expect(said.hitTestable(), findsOneWidget);
+    expect(find.ancestor(of: said, matching: find.byType(LibraryHandoffLayer)), findsNothing);
+
+    editor.library.beginHandoff(LibraryHandoff(
+        image: tile, rect: const Rect.fromLTWH(20, 20, 60, 40), path: '/roll/opened.nef'));
+    await tester.pump();
+    editor.cancelImport();
+    await rest(tester);
+    expect(said, findsNothing);
+    expect(editor.library.handoff, isNull, reason: 'no photograph is on its way to land under');
+  });
+
   testWidgets('the closed library is not built again as the editor is', (tester) async {
     tester.view
       ..physicalSize = const Size(1400, 900)
