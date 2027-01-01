@@ -263,14 +263,18 @@ jobs:
         with:
           path: build/halide-linux-install
           key: linux-halide-${{ env.HALIDE_PIN }}-llvm${{ env.LLVM_MAJOR }}-${{ hashFiles('tools/build-halide-linux.sh', 'tools/halide-*.patch') }}
-      - name: Halide
-        if: steps.kernels.outputs.cache-hit != 'true' && steps.halide.outputs.cache-hit != 'true'
+      # Halide links LLVM's own library, so a cached Halide needs it as well.
+      - name: LLVM
+        if: steps.kernels.outputs.cache-hit != 'true'
         run: |
           curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/apt.llvm.org.asc
           echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-$LLVM_MAJOR main" > /etc/apt/sources.list.d/llvm.list
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends "llvm-$LLVM_MAJOR-dev" "libclang-$LLVM_MAJOR-dev" \
             "liblld-$LLVM_MAJOR-dev" "libpolly-$LLVM_MAJOR-dev" "clang-$LLVM_MAJOR" "lld-$LLVM_MAJOR" >/dev/null
+      - name: Halide
+        if: steps.kernels.outputs.cache-hit != 'true' && steps.halide.outputs.cache-hit != 'true'
+        run: |
           git submodule update --init third_party/Halide
           LLVM_ROOT="/usr/lib/llvm-$LLVM_MAJOR" tools/build-halide-linux.sh
           rm -rf build/halide-linux-build
