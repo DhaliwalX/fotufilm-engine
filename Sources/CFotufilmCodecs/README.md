@@ -29,6 +29,10 @@ apply an explicit DNG baseline exposure. DNG matrices and default crops are read
 Apple's demosaicing, per-camera profiles, non-DNG exposure offsets, lens correction and highlight
 recovery can produce different results. This is not a pixel-identical Core Image decoder.
 
+With `FFC_RAW_DECODER` defined as a library's name (on Android it is `libfotufilm_raw.so`), that
+library develops the files it can (`../CFotufilmHost/include/fotufilm_raw.h`). LibRaw still reads the
+file's colours, levels and frame, and develops what the library leaves or when there is none.
+
 Run `tools/test-raw-codec.sh` on macOS or Linux with LibRaw 0.22.2, lcms2, clang++ and Node installed.
 It generates project-authored DNGs, then tests the C boundary under AddressSanitizer and UBSan:
 orientation/default crops, linear preview sampling, Bayer and linear-DNG radiance, baseline

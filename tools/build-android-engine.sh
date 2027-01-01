@@ -9,6 +9,10 @@
 #
 #   SLANG_ROOT=… tools/build-android-engine.sh
 #
+# FOTUFILM_RAW_DECODER names a library with a RAW decoder of your own for the app to carry
+# (Sources/CFotufilmHost/include/fotufilm_raw.h), and a NOTICES.txt beside it goes along. Without it
+# LibRaw develops every camera RAW.
+#
 # Needs the Android NDK (ANDROID_NDK_HOME, or the newest under ANDROID_HOME/ndk), a swift.org
 # toolchain and its matching Swift SDK for Android (SWIFT_TOOLCHAIN, SWIFT_SDK), the codecs and
 # FFmpeg for Android (tools/build-android-codecs.sh, in FOTUFILM_ANDROID_DEPS), and for Vogel
@@ -172,6 +176,14 @@ CODEC_LIBS=(-L"$DEPS/lib" -lraw_r -lheif -lde265 -ltiff -lpng16 -ljpeg -llcms2
   -Wl,-soname,libfotufilm_presenter.so -Wl,--build-id=sha1 -Wl,-z,max-page-size=16384
 
 # --- 6. What rides beside it ----------------------------------------------------------------------
+LIBRARIES=("$LIBRARY" "$OUT/jniLibs/$ABI/libfotufilm_presenter.so")
+rm -f "$OUT/jniLibs/$ABI/libfotufilm_raw.so"
+if [[ -n "${FOTUFILM_RAW_DECODER:-}" ]]; then
+  "$NDK_BIN/llvm-readelf" --dyn-syms -W "$FOTUFILM_RAW_DECODER" | grep -q ' fotufilm_raw_decoder_v1$' || {
+    echo "error: $FOTUFILM_RAW_DECODER is no RAW decoder for this version" >&2; exit 1; }
+  cp "$FOTUFILM_RAW_DECODER" "$OUT/jniLibs/$ABI/libfotufilm_raw.so"
+  LIBRARIES+=("$OUT/jniLibs/$ABI/libfotufilm_raw.so")
+fi
 # The Swift runtime and the C++ runtime it needs, walked from the library's DT_NEEDED entries, and
 # FFmpeg's libraries, which the engine opens by name when a movie is first asked for.
 echo "Copying the runtimes…"
@@ -183,7 +195,7 @@ sources = [pathlib.Path(p) for p in sys.argv[3:]]
 def needed(path):
     listing = subprocess.run([readelf, "-d", str(path)], capture_output=True, text=True).stdout
     return [l.split("[")[1].split("]")[0] for l in listing.splitlines() if "NEEDED" in l and "[" in l]
-roots = ["libfotufilm.so", "libfotufilm_presenter.so"] + [p.name for p in pathlib.Path(sys.argv[5]).glob("lib*.so")]
+roots = ["libfotufilm.so", "libfotufilm_presenter.so", "libfotufilm_raw.so"] + [p.name for p in pathlib.Path(sys.argv[5]).glob("lib*.so")]
 seen, queue = set(), list(roots)
 while queue:
     name = queue.pop()
@@ -204,10 +216,13 @@ for stale in out.glob("*.so"):
 total = sum(p.stat().st_size for p in out.glob("*.so"))
 print(f"  {len(list(out.glob('*.so')))} libraries, {total / 1048576:.1f} MB")
 PYTHON
-"$NDK_BIN/llvm-strip" --strip-unneeded "$LIBRARY" "$OUT/jniLibs/$ABI/libfotufilm_presenter.so"
+"$NDK_BIN/llvm-strip" --strip-unneeded "${LIBRARIES[@]}"
 
 # The films, the reflectance prior and the camera profiles, as the app's assets.
 rm -rf "$OUT/assets/fotufilm"
 tools/copy-shipping-resources.sh "$OUT/assets/fotufilm" --camera-profiles >/dev/null
 fotufilm_copy_and_verify_vogel_resources "$VOGEL_BUILD" "$OUT/assets/fotufilm/vogel" spirv spv
+if [[ -n "${FOTUFILM_RAW_DECODER:-}" && -f "$(dirname "$FOTUFILM_RAW_DECODER")/NOTICES.txt" ]]; then
+  cp "$(dirname "$FOTUFILM_RAW_DECODER")/NOTICES.txt" "$OUT/assets/fotufilm/RAW-DECODER-NOTICES.txt"
+fi
 echo "Built $LIBRARY"

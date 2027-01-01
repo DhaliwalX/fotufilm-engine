@@ -54,6 +54,12 @@ void main() {
     expect(settings.get<String>(WhatsNew.seenKey), isNull);
   });
 
+  test('every feature has an icon', () {
+    for (final item in [for (final release in whatsNewReleases) ...release.items]) {
+      expect(IconLibrary.shared.glyph(item.icon, Palette.darkPalette), isNotNull, reason: item.icon);
+    }
+  });
+
   test('each platform lists only what it has', () {
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     List<String> titles(TargetPlatform platform) {
@@ -64,7 +70,7 @@ void main() {
     expect(titles(TargetPlatform.macOS), containsAll(['A New Photo Library', 'HDR']));
     expect(titles(TargetPlatform.windows), isNot(contains('HDR')));
     expect(titles(TargetPlatform.android),
-        ['New Films', 'Better Scanned Negatives', 'Tone Curve', 'Film Borders']);
+        ['New Films', 'Cleaner RAW Photos', 'Better Scanned Negatives', 'Tone Curve', 'Film Borders']);
   });
 
   for (final (name, size, page, button) in [

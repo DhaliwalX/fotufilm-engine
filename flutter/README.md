@@ -170,6 +170,11 @@ lcms2, libjpeg-turbo, libpng, libtiff, libheif with libde265 and OpenEXR as stat
 into the engine, and FFmpeg (LGPL, with Android's MediaCodec) as shared libraries the app carries,
 into `FOTUFILM_ANDROID_DEPS` (default `build/android-deps`). `build-android.sh` runs it once.
 
+LibRaw develops camera RAW files. A build can carry a decoder of its own: a library that exports the
+interface in [`fotufilm_raw.h`](../Sources/CFotufilmHost/include/fotufilm_raw.h), named by
+`FOTUFILM_RAW_DECODER`. It is given LibRaw's white balance, colour matrix, brightness and frame, so the
+pictures match, and LibRaw develops the files it leaves.
+
 The Swift runtime and FFmpeg go into the APK beside `libfotufilm.so`, and the films and camera
 profiles as assets, which the app unpacks before the engine opens its library
 (`android/app/src/main/kotlin/.../EngineResources.kt`). A bare `flutter build apk` is a source

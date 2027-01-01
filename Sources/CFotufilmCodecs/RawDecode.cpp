@@ -6,6 +6,9 @@
 // DNG develops through its own two calibrations, but other files through LibRaw's single (Adobe,
 // D65) matrix rather than Apple's profiles; Apple's per-camera exposure offsets, crops and lens
 // corrections for non-DNG files are not applied; temperatures are McCamy's.
+//
+// A build can carry a RAW decoder of its own (fotufilm_raw.h). It then makes the pixels, with the
+// white balance, matrix, brightness and frame read here, and LibRaw those of the files it leaves.
 // Apple platforms decode and encode through ImageIO; this target builds empty there.
 #if !defined(__APPLE__) || defined(FFC_PORTABLE_CODECS)
 #include "Codecs.hpp"
@@ -23,6 +26,15 @@
 #include <cstdio>
 #include <limits>
 #include <memory>
+
+// The library with the app's own decoder, by the name the system finds it under.
+#if defined(__ANDROID__) && !defined(FFC_RAW_DECODER)
+#define FFC_RAW_DECODER "libfotufilm_raw.so"
+#endif
+#ifdef FFC_RAW_DECODER
+#include "../CFotufilmHost/include/fotufilm_raw.h"
+#include <dlfcn.h>
+#endif
 
 namespace ffc {
 namespace {
@@ -181,6 +193,181 @@ bool dngColour(const libraw_colordata_t &color, Matrix &toWide, ffc_image &out) 
     return true;
 }
 
+/// Reduces a size to `longEdge`, unless that is 0 or no smaller.
+void reduce(uint32_t &width, uint32_t &height, uint32_t longEdge) {
+    if (!longEdge || longEdge >= std::max(width, height)) return;
+    const double factor = double(longEdge) / std::max(width, height);
+    width = std::max(1u, uint32_t(std::lround(width * factor)));
+    height = std::max(1u, uint32_t(std::lround(height * factor)));
+}
+
+/// The picture as the app takes it: `fetch` gives three channels of a pixel of the upright crop,
+/// which `matrix` takes to linear Rec. 2020, resampled to `width` by `height`.
+template <typename Fetch>
+void deliver(ffc_image &out, uint32_t cropWidth, uint32_t cropHeight, uint32_t width, uint32_t height,
+             const float (&matrix)[9], Fetch fetch) {
+    out.width = width;
+    out.height = height;
+    out.is_raw = 1;
+    out.content_headroom = 1;
+    if (uint64_t(width) * height > std::numeric_limits<size_t>::max() / (4 * sizeof(float)))
+        throw Failure("The RAW output exceeds the addressable size.");
+    out.rgba = static_cast<float *>(std::malloc(size_t(width) * height * 4 * sizeof(float)));
+    if (!out.rgba) throw Failure("Out of memory.");
+    float *rgba = out.rgba;
+    const bool resize = width != cropWidth || height != cropHeight;
+    // Halved or more, each delivered pixel is the mean of the developed pixels it covers: a
+    // bilinear tap there would skip most of them and alias fine detail.
+    const bool area = resize && (cropWidth >= 2 * width || cropHeight >= 2 * height);
+    parallelRows(height, [&](uint32_t begin, uint32_t end) {
+        for (uint32_t y = begin; y < end; ++y) {
+            float *o = rgba + size_t(y) * width * 4;
+            const double sy = std::max(0.0, (y + 0.5) * cropHeight / height - 0.5);
+            const uint32_t y0 = uint32_t(sy), y1 = std::min(y0 + 1, cropHeight - 1);
+            const float fy = float(sy - y0);
+            const uint32_t rowFirst = uint32_t(uint64_t(y) * cropHeight / height);
+            const uint32_t rowEnd = std::max(rowFirst + 1, uint32_t(uint64_t(y + 1) * cropHeight / height));
+            for (uint32_t x = 0; x < width; ++x, o += 4) {
+                float rgb[3];
+                if (!resize) {
+                    fetch(y, x, rgb);
+                } else if (area) {
+                    const uint32_t first = uint32_t(uint64_t(x) * cropWidth / width);
+                    const uint32_t last = std::max(first + 1, uint32_t(uint64_t(x + 1) * cropWidth / width));
+                    double sum[3] = {0, 0, 0};
+                    for (uint32_t row = rowFirst; row < rowEnd; ++row) {
+                        for (uint32_t column = first; column < last; ++column) {
+                            fetch(row, column, rgb);
+                            for (int c = 0; c < 3; ++c) sum[c] += rgb[c];
+                        }
+                    }
+                    const double count = double(rowEnd - rowFirst) * (last - first);
+                    for (int c = 0; c < 3; ++c) rgb[c] = float(sum[c] / count);
+                } else {
+                    const double sx = std::max(0.0, (x + 0.5) * cropWidth / width - 0.5);
+                    const uint32_t x0 = uint32_t(sx), x1 = std::min(x0 + 1, cropWidth - 1);
+                    const float fx = float(sx - x0);
+                    float around[4][3];
+                    fetch(y0, x0, around[0]);
+                    fetch(y0, x1, around[1]);
+                    fetch(y1, x0, around[2]);
+                    fetch(y1, x1, around[3]);
+                    for (int c = 0; c < 3; ++c) {
+                        const float upper = around[0][c] * (1 - fx) + around[1][c] * fx;
+                        const float lower = around[2][c] * (1 - fx) + around[3][c] * fx;
+                        rgb[c] = upper * (1 - fy) + lower * fy;
+                    }
+                }
+                const float r = rgb[0], g = rgb[1], b = rgb[2];
+                o[0] = matrix[0] * r + matrix[1] * g + matrix[2] * b;
+                o[1] = matrix[3] * r + matrix[4] * g + matrix[5] * b;
+                o[2] = matrix[6] * r + matrix[7] * g + matrix[8] * b;
+                o[3] = 1;
+            }
+        }
+    });
+}
+
+#ifdef FFC_RAW_DECODER
+/// The app's own decoder, which stays loaded; null in a build without one.
+const fotufilm_raw_decoder *ownDecoder() {
+    static const fotufilm_raw_decoder *const decoder = []() -> const fotufilm_raw_decoder * {
+        void *library = dlopen(FFC_RAW_DECODER, RTLD_NOW | RTLD_LOCAL);
+        if (!library) return nullptr;
+        const auto entry = reinterpret_cast<fotufilm_raw_decoder_entry>(
+            dlsym(library, FOTUFILM_RAW_DECODER_ENTRY));
+        const fotufilm_raw_decoder *found = entry ? entry() : nullptr;
+        return found && found->develop ? found : nullptr;
+    }();
+    return decoder;
+}
+
+float fromHalf(uint16_t half) {
+    const uint32_t sign = uint32_t(half & 0x8000) << 16, magnitude = half & 0x7fff;
+    // The exponent's bias goes from 15 to 127; below the smallest normal half it is 2^-24 a step.
+    const uint32_t bits = sign | ((magnitude << 13) + (112u << 23));
+    float value;
+    std::memcpy(&value, &bits, sizeof value);
+    return magnitude >= 0x0400 ? value : (sign ? -1.0f : 1.0f) * float(magnitude) * 0x1p-24f;
+}
+
+/// Has the app's own decoder make the pixels of `crop`, a part of the visible area. `matrix` takes
+/// balanced camera colours to linear Rec. 2020. False leaves the file to LibRaw.
+bool developOwn(const std::vector<uint8_t> &file, const libraw_data_t &data, uint32_t options,
+                uint32_t longEdge, const std::array<double, 4> &crop, const float (&matrix)[9],
+                float exposure, bool resizes, ffc_image &out) {
+    const fotufilm_raw_decoder *decoder = ownDecoder();
+    if (!decoder) return false;
+    const auto &color = data.color;
+    const auto &sizes = data.sizes;
+    // The balance LibRaw uses: the shot's, or daylight's where the file states none.
+    const float *balance = color.cam_mul[0] > 0.00001f ? color.cam_mul : color.pre_mul;
+    fotufilm_raw_request request{};
+    for (int c = 0; c < 3; ++c) {
+        request.balance[c] = balance[c] / balance[1];
+        if (!(request.balance[c] > 0) || !std::isfinite(request.balance[c])) return false;
+    }
+    std::copy(matrix, matrix + 9, request.matrix);
+    // Black is one level, one for each channel and a pattern, added together.
+    double black = color.black, pattern = 0;
+    for (int c = 0; c < 4; ++c) black += color.cblack[c] / 4.0;
+    const uint64_t cells = uint64_t(color.cblack[4]) * color.cblack[5];
+    for (uint64_t cell = 0; cell < cells && cell + 6 < LIBRAW_CBLACK_SIZE; ++cell)
+        pattern += color.cblack[6 + cell];
+    request.black = float(black + (cells ? pattern / double(cells) : 0));
+    request.white = float(color.maximum);
+    request.gain = exposure;
+    request.width = uint32_t(std::lround(crop[2]));
+    request.height = uint32_t(std::lround(crop[3]));
+    request.x = uint32_t(sizes.left_margin + std::lround(crop[0]));
+    request.y = uint32_t(sizes.top_margin + std::lround(crop[1]));
+    request.sensor_width = sizes.raw_width;
+    request.sensor_height = sizes.raw_height;
+    // LibRaw's turn is made of mirrored columns (1), mirrored rows (2) and a transpose (4).
+    static const uint32_t orientations[8] = {1, 2, 4, 3, 5, 8, 6, 7};
+    request.orientation = orientations[sizes.flip & 7];
+    request.long_edge = longEdge;
+    // A scan is read as it is. A scene gets what the iPhone app does unasked, but for the lens, whose
+    // corrections would move the picture under an edit made without them.
+    if (!(options & FFC_DECODE_SCAN)) {
+        request.noise_removal = 0.7f;
+        request.recovers_highlights = request.rebuilds_highlights = 1;
+    }
+    // A file with every colour in each place is a phone's picture of several readings, or another
+    // program's or a scanner's, which LibRaw reads as it is.
+    const std::string make = data.idata.make;
+    request.is_processed = data.idata.filters == 0 && (make == "Apple" || make == "Samsung");
+    request.is_final = longEdge == 0;
+
+    fotufilm_raw_picture made{};
+    if (decoder->develop(file.data(), file.size(), &request, &made) != 1) return false;
+    struct Owner {
+        fotufilm_raw_picture &made;
+        ~Owner() { if (made.release) made.release(made.owner); }
+    } owner{made};
+    if (!made.pixels || !made.width || !made.height || made.width > UINT32_MAX || made.height > UINT32_MAX)
+        return false;
+    const uint32_t width = uint32_t(made.width), height = uint32_t(made.height), flip = uint32_t(sizes.flip);
+    const float same[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    // Reduced from the whole size: the decoder's smaller picture may leave out a row at the end.
+    uint32_t to[2] = {flip & 4 ? height : width, flip & 4 ? width : height};
+    if (resizes && longEdge) {
+        to[0] = flip & 4 ? request.height : request.width;
+        to[1] = flip & 4 ? request.width : request.height;
+        reduce(to[0], to[1], longEdge);
+    }
+    deliver(out, flip & 4 ? height : width, flip & 4 ? width : height, to[0], to[1], same,
+            [&](uint32_t row, uint32_t column, float *rgb) {
+        uint32_t x = flip & 4 ? row : column, y = flip & 4 ? column : row;
+        if (flip & 1) x = width - 1 - x;
+        if (flip & 2) y = height - 1 - y;
+        const uint16_t *pixel = made.pixels + (size_t(y) * width + x) * 4;
+        for (int c = 0; c < 3; ++c) rgb[c] = fromHalf(pixel[c]);
+    });
+    return true;
+}
+#endif
+
 } // namespace
 
 static void developRaw(const std::string &path, uint32_t options, uint32_t longEdge,
@@ -239,6 +426,61 @@ static void developRaw(const std::string &path, uint32_t options, uint32_t longE
     out.capture.stored_height = visibleHeight;
     if (data.idata.colors != 3) throw Failure("This raw file's colour filter is not supported.");
 
+    // The frame Core Image delivers: a DNG's default crop, else the maker's inset crop, within
+    // the sensor's visible area, or that whole area when asked (FFC_DECODE_SENSOR_AREA); in the
+    // pre-turn frame, then carried through LibRaw's turn.
+    const auto &sizes = data.sizes;
+    if ((options & FFC_DECODE_SENSOR_AREA) || diamondLayout || !(crop[0] >= 0 && crop[1] >= 0 && crop[2] > 0 && crop[3] > 0 && crop[0] + crop[2] <= visibleWidth
+          && crop[1] + crop[3] <= visibleHeight)) {
+        crop = {0, 0, double(visibleWidth), double(visibleHeight)};
+        if (!(options & FFC_DECODE_SENSOR_AREA) && !diamondLayout && inset.cwidth > 0 && inset.cheight > 0 && inset.cwidth != 0xFFFF
+            && inset.cleft + inset.cwidth <= visibleWidth && inset.ctop + inset.cheight <= visibleHeight)
+            crop = {double(inset.cleft), double(inset.ctop), double(inset.cwidth), double(inset.cheight)};
+    }
+    sourceWidth = uint32_t(std::lround(nativeWidth * crop[sizes.flip & 4 ? 3 : 2] / (sizes.flip & 4 ? visibleHeight : visibleWidth)));
+    sourceHeight = uint32_t(std::lround(nativeHeight * crop[sizes.flip & 4 ? 2 : 3] / (sizes.flip & 4 ? visibleWidth : visibleHeight)));
+
+    // Camera RGB, white balanced, to linear Rec. 2020, and the shot's white.
+    float matrix[9];
+    auto colour = [&] {
+        Matrix dng{};
+        out.as_shot_x = out.as_shot_y = out.as_shot_kelvin = 0;
+        out.camera_matrix_follows_light = 0;
+        if (isDNG && dngColour(data.color, dng, out)) {
+            for (int k = 0; k < 9; ++k) matrix[k] = float(dng[k]);
+            out.camera_matrix_follows_light = 1;
+        } else {
+            // Camera RGB (white balanced) to linear sRGB by LibRaw's matrix, then to Rec. 2020.
+            asShotWhite(data.color, out);
+            const std::array<float, 9> toWide = toRec2020({0.64f, 0.33f, 0.30f, 0.60f, 0.15f, 0.06f,
+                                                           0.3127f, 0.3290f});
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 3; ++c)
+                    matrix[r * 3 + c] = toWide[r * 3] * data.color.rgb_cam[0][c]
+                        + toWide[r * 3 + 1] * data.color.rgb_cam[1][c]
+                        + toWide[r * 3 + 2] * data.color.rgb_cam[2][c];
+        }
+    };
+    float exposure = 1;
+    if (!(options & FFC_DECODE_SCAN) && isDNG) {
+        float baseline = data.color.dng_levels.baseline_exposure;
+        if (std::isfinite(baseline) && baseline > -10 && baseline < 10) exposure = std::exp2(baseline);
+    }
+
+#ifdef FFC_RAW_DECODER
+    // One exposure of a trichromatic scan wants each colour from its own photosites, as LibRaw's half
+    // size has them, and a diamond layout or oblong pixels want its resampling.
+    const bool isSquare = uint32_t(nativeWidth) == (sizes.flip & 4 ? visibleHeight : visibleWidth)
+        && uint32_t(nativeHeight) == (sizes.flip & 4 ? visibleWidth : visibleHeight);
+    if (!(options & FFC_DECODE_EXPOSURE) && !diamondLayout && isSquare) {
+        colour();
+        if (developOwn(file, data, options, longEdge, crop, matrix, exposure, limits != nullptr, out)) {
+            std::copy(matrix, matrix + 9, out.camera_matrix);
+            return;
+        }
+    }
+#endif
+
     auto &params = data.params;
     params.output_color = 0;   // camera RGB; the matrix below is applied in float, unclipped
     params.output_bps = 16;
@@ -291,27 +533,7 @@ static void developRaw(const std::string &path, uint32_t options, uint32_t longE
         || image->bits != 16)
         throw Failure("Could not develop raw file");
 
-    float matrix[9];
-    Matrix dng{};
-    if (isDNG && dngColour(data.color, dng, out)) {
-        for (int k = 0; k < 9; ++k) matrix[k] = float(dng[k]);
-        out.camera_matrix_follows_light = 1;
-    } else {
-        // Camera RGB (white balanced) to linear sRGB by LibRaw's matrix, then to Rec. 2020.
-        asShotWhite(data.color, out);
-        const std::array<float, 9> toWide = toRec2020({0.64f, 0.33f, 0.30f, 0.60f, 0.15f, 0.06f,
-                                                       0.3127f, 0.3290f});
-        for (int r = 0; r < 3; ++r)
-            for (int c = 0; c < 3; ++c)
-                matrix[r * 3 + c] = toWide[r * 3] * data.color.rgb_cam[0][c]
-                    + toWide[r * 3 + 1] * data.color.rgb_cam[1][c]
-                    + toWide[r * 3 + 2] * data.color.rgb_cam[2][c];
-    }
-    float exposure = 1;
-    if (!(options & FFC_DECODE_SCAN) && isDNG) {
-        float baseline = data.color.dng_levels.baseline_exposure;
-        if (std::isfinite(baseline) && baseline > -10 && baseline < 10) exposure = std::exp2(baseline);
-    }
+    colour();
     const float greenScale = data.color.pre_mul[1];
     if (!(greenScale > 0) || !std::isfinite(greenScale))
         throw Failure("The RAW file has an invalid white balance.");
@@ -321,17 +543,6 @@ static void developRaw(const std::string &path, uint32_t options, uint32_t longE
     if (!(options & FFC_DECODE_EXPOSURE)) std::copy(matrix, matrix + 9, out.camera_matrix);
     for (int k = 0; k < 9; ++k) matrix[k] *= scale;
 
-    // The frame Core Image delivers: a DNG's default crop, else the maker's inset crop, within
-    // the sensor's visible area, or that whole area when asked (FFC_DECODE_SENSOR_AREA); in the
-    // pre-turn frame, then carried through LibRaw's turn.
-    const auto &sizes = data.sizes;
-    if ((options & FFC_DECODE_SENSOR_AREA) || diamondLayout || !(crop[0] >= 0 && crop[1] >= 0 && crop[2] > 0 && crop[3] > 0 && crop[0] + crop[2] <= visibleWidth
-          && crop[1] + crop[3] <= visibleHeight)) {
-        crop = {0, 0, double(visibleWidth), double(visibleHeight)};
-        if (!(options & FFC_DECODE_SENSOR_AREA) && !diamondLayout && inset.cwidth > 0 && inset.cheight > 0 && inset.cwidth != 0xFFFF
-            && inset.cleft + inset.cwidth <= visibleWidth && inset.ctop + inset.cheight <= visibleHeight)
-            crop = {double(inset.cleft), double(inset.ctop), double(inset.cwidth), double(inset.cheight)};
-    }
     const int iw = sizes.width, ih = sizes.height, flip = sizes.flip;
     const double scaleX = double(iw) / visibleWidth, scaleY = double(ih) / visibleHeight;
     const int x0 = int(std::lround(crop[0] * scaleX)), y0 = int(std::lround(crop[1] * scaleY));
@@ -348,73 +559,14 @@ static void developRaw(const std::string &path, uint32_t options, uint32_t longE
     const uint32_t cropWidth = uint32_t(std::abs(b[0] - a[0]) + 1), cropHeight = uint32_t(std::abs(b[1] - a[1]) + 1);
     if (left < 0 || top < 0 || left + cropWidth > image->width || top + cropHeight > image->height)
         throw Failure("Could not develop raw file");
-    sourceWidth = uint32_t(std::lround(nativeWidth * crop[flip & 4 ? 3 : 2] / (flip & 4 ? visibleHeight : visibleWidth)));
-    sourceHeight = uint32_t(std::lround(nativeHeight * crop[flip & 4 ? 2 : 3] / (flip & 4 ? visibleWidth : visibleHeight)));
-    uint32_t width = cropWidth, height = cropHeight;
-    if (limits && longEdge && longEdge < std::max(width, height)) {
-        const double factor = double(longEdge) / std::max(width, height);
-        width = std::max(1u, uint32_t(std::lround(width * factor)));
-        height = std::max(1u, uint32_t(std::lround(height * factor)));
-    }
     const uint32_t stride = image->width;
-    out.width = width;
-    out.height = height;
-    out.is_raw = 1;
-    out.content_headroom = 1;
-    if (uint64_t(width) * height > std::numeric_limits<size_t>::max() / (4 * sizeof(float)))
-        throw Failure("The RAW output exceeds the addressable size.");
-    out.rgba = static_cast<float *>(std::malloc(size_t(width) * height * 4 * sizeof(float)));
-    if (!out.rgba) throw Failure("Out of memory.");
     const auto *pixels = reinterpret_cast<const uint16_t *>(image->data);
-    float *rgba = out.rgba;
-    const bool resize = width != cropWidth || height != cropHeight;
-    // Halved or more, each delivered pixel is the mean of the developed pixels it covers: a
-    // bilinear tap there would skip most of them and alias fine detail.
-    const bool area = resize && (cropWidth >= 2 * width || cropHeight >= 2 * height);
-    parallelRows(height, [&](uint32_t begin, uint32_t end) {
-        for (uint32_t y = begin; y < end; ++y) {
-            float *o = rgba + size_t(y) * width * 4;
-            const double sy = std::max(0.0, (y + 0.5) * cropHeight / height - 0.5);
-            const uint32_t y0 = uint32_t(sy), y1 = std::min(y0 + 1, cropHeight - 1);
-            const float fy = float(sy - y0);
-            const uint32_t rowFirst = uint32_t(uint64_t(y) * cropHeight / height);
-            const uint32_t rowEnd = std::max(rowFirst + 1, uint32_t(uint64_t(y + 1) * cropHeight / height));
-            for (uint32_t x = 0; x < width; ++x, o += 4) {
-                float rgb[3];
-                if (!resize) {
-                    const uint16_t *pixel = pixels + ((size_t(top) + y) * stride + left + x) * 3;
-                    for (int c = 0; c < 3; ++c) rgb[c] = pixel[c];
-                } else if (area) {
-                    const uint32_t first = uint32_t(uint64_t(x) * cropWidth / width);
-                    const uint32_t last = std::max(first + 1, uint32_t(uint64_t(x + 1) * cropWidth / width));
-                    double sum[3] = {0, 0, 0};
-                    for (uint32_t row = rowFirst; row < rowEnd; ++row) {
-                        const uint16_t *pixel = pixels + ((size_t(top) + row) * stride + left + first) * 3;
-                        for (uint32_t column = first; column < last; ++column, pixel += 3)
-                            for (int c = 0; c < 3; ++c) sum[c] += pixel[c];
-                    }
-                    const double count = double(rowEnd - rowFirst) * (last - first);
-                    for (int c = 0; c < 3; ++c) rgb[c] = float(sum[c] / count);
-                } else {
-                    const double sx = std::max(0.0, (x + 0.5) * cropWidth / width - 0.5);
-                    const uint32_t x0 = uint32_t(sx), x1 = std::min(x0 + 1, cropWidth - 1);
-                    const float fx = float(sx - x0);
-                    auto sample = [&](uint32_t row, uint32_t column, int c) {
-                        return float(pixels[((size_t(top) + row) * stride + left + column) * 3 + c]);
-                    };
-                    for (int c = 0; c < 3; ++c) {
-                        const float upper = sample(y0, x0, c) * (1 - fx) + sample(y0, x1, c) * fx;
-                        const float lower = sample(y1, x0, c) * (1 - fx) + sample(y1, x1, c) * fx;
-                        rgb[c] = upper * (1 - fy) + lower * fy;
-                    }
-                }
-                const float r = rgb[0], g = rgb[1], b = rgb[2];
-                o[0] = matrix[0] * r + matrix[1] * g + matrix[2] * b;
-                o[1] = matrix[3] * r + matrix[4] * g + matrix[5] * b;
-                o[2] = matrix[6] * r + matrix[7] * g + matrix[8] * b;
-                o[3] = 1;
-            }
-        }
+    uint32_t width = cropWidth, height = cropHeight;
+    if (limits) reduce(width, height, longEdge);
+    deliver(out, cropWidth, cropHeight, width, height, matrix,
+            [&](uint32_t row, uint32_t column, float *rgb) {
+        const uint16_t *pixel = pixels + ((size_t(top) + row) * stride + left + column) * 3;
+        for (int c = 0; c < 3; ++c) rgb[c] = pixel[c];
     });
 }
 
