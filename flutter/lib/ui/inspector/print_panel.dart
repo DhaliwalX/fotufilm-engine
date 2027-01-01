@@ -28,14 +28,30 @@ import 'receiver_bands.dart';
 
 const _matchFilm = 'match-film';
 
-/// Formats the active Print output color space readout cleanly for SDR vs Print HDR.
-String printColorSpaceLabel(InspectorControls c) {
-  final editor = c.editor;
+/// Color Space: the one a photograph's file is written in, chosen here or in the export dialog. A
+/// readout where there is nothing to choose: a movie, Print HDR, a Cineon Log scan, a browser.
+Widget printColorSpace(InspectorControls c) {
+  final editor = c.editor, exporter = editor.exporter;
   if (editor.printHdrEnabled && editor.supportsPrintHdr) {
     final stops = ((c.profile['printHdrHeadroom'] as num?)?.toDouble() ?? 3.0).clamp(0.5, 4.0);
-    return 'Extended Display P3 · HDR (+${stops.toStringAsFixed(1)} EV)';
+    return InfoRow('Color space',
+        'Extended Display P3 · HDR (+${stops.toStringAsFixed(1)} EV)');
   }
-  return 'Display P3';
+  final spaces = exporter.colorSpaces;
+  if (c.fixedSettings ||
+      spaces.isEmpty ||
+      editor.active?.isMovie == true ||
+      c.edit['medium'] == 'cineon-log') {
+    return const InfoRow('Color space', 'Display P3');
+  }
+  return PickerField<String>(
+    key: const ValueKey('colorSpace'),
+    label: 'Color Space',
+    detail: _colorSpaceDetail,
+    value: exporter.colorSpace,
+    options: [for (final s in spaces) PickerOption(s.id, s.label)],
+    onChanged: (v) => exporter.colorSpace = v,
+  );
 }
 
 List<Widget> printPanel(InspectorControls c) {
@@ -44,7 +60,7 @@ List<Widget> printPanel(InspectorControls c) {
     Section(title: 'Output & Timing', children: [
       ...printOutputControls(c),
       ...printAdjustControls(c),
-      InfoRow('Color space', printColorSpaceLabel(c)),
+      printColorSpace(c),
     ]),
     ?hdrSection(c),
     ?lampSection(c),
@@ -260,6 +276,9 @@ List<Widget> printAdjustControls(InspectorControls c) {
 
 const _meteringDetail = 'What Auto reads, and what the Vogel engine times the print on: the whole '
     'frame, or an area you drag over the subject, as a spot or area meter would.';
+const _colorSpaceDetail = 'The color space the finished file is written in. sRGB is the safe one '
+    'for websites, Adobe RGB for a print lab that asks for it. ProPhoto RGB is for further '
+    'editing and takes a TIFF or PNG; other files are written in Display P3 instead.';
 const _colourDetail = 'The print\'s colour in CC filter units, the same on every medium: ten is '
     'what a CC10 filter does to the printing light. Balance on Grey sets it: click something that '
     'should print neutral, a grey card, a white wall, concrete.';

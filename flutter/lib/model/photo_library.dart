@@ -226,6 +226,21 @@ class PhotoLibrary extends ChangeNotifier {
         edited: doc.edit['negative'] == null || editor.strip.frames.editedAt(doc.path) != false);
   }
 
+  /// Whether the record of the photo at `file` says it was edited.
+  bool recordedEdited(String file) {
+    final key = keyOf(file);
+    if (key == null) return false;
+    _loadRecords();
+    return records[key]?['edit'] == true;
+  }
+
+  /// The photo at `file` was opened, so it is on this computer: what could not be read of it
+  /// before is asked again.
+  void arrived(String file) {
+    thumbnails.arrived(file);
+    _infos.removeWhere((key, _) => key.startsWith('$file|'));
+  }
+
   /// Whether the photo at `file` was edited is known: its record follows.
   void noteEdited(String file, {required bool edited}) {
     final key = keyOf(file);
@@ -628,6 +643,20 @@ class PhotoLibrary extends ChangeNotifier {
     await editor.strip.trashed(gone);
     notifyListeners();
     return gone;
+  }
+
+  /// The photos picked in the library, in its order: what the Edit menu's Copy Settings and Paste
+  /// Settings act on while it is open.
+  final picked = ValueNotifier<List<LibraryPhoto>>(const []);
+
+  /// The edit of a photo, open or not, as it would open; null, and a notice, where it cannot be
+  /// read.
+  Future<Json?> editOf(LibraryPhoto photo) async {
+    final doc = editor.documents.where((d) => d.path == photo.file).firstOrNull;
+    final edit = doc?.edit ??
+        await editor.strip.frames.exportEdit(StripItem(photo.file, negative: photo.negative));
+    if (edit == null) _set(() => error = 'Settings not copied. ${photo.name} could not be read.');
+    return edit;
   }
 
   /// Pastes the copied settings onto photos, open or not: an open one's is a step Undo reverses,

@@ -23,6 +23,7 @@ import 'desk_view.dart';
 import 'library_bar.dart';
 import 'library_dialogs.dart';
 import 'library_folders.dart';
+import 'library_settings.dart';
 import 'photo_info_panel.dart';
 
 class PhotoLibraryView extends StatefulWidget {
@@ -151,6 +152,10 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
     if (id != null && mounted) _go((folderId: id, path: ''));
   }
 
+  List<MenuItem> _imports() => libraryImports(widget.editor, (scope) {
+        if (mounted) _go(scope);
+      });
+
   /// Lays a place's or a folder's photos on the desk.
   void _go(LibraryScope scope) {
     setState(() => _drawer = false);
@@ -218,28 +223,16 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
     if (files.isNotEmpty) showExportDialog(context, widget.editor, files: files);
   }
 
-  /// Paste Settings onto the picked photos. One that is not open has no Undo to take it back
-  /// with, so edits it would replace are asked about.
-  void _paste(List<LibraryPhoto> list) {
-    final open = {for (final doc in widget.editor.documents) doc.path};
-    final stills = [for (final p in list) if (p.kind != 'video') p];
-    final edited = [
-      for (final p in stills)
-        if (!open.contains(p.file) && library.records[p.key]?['edit'] == true) p,
-    ];
-    if (edited.isEmpty) {
-      library.pasteSettings(stills);
-      return;
-    }
-    final one = edited.length == 1;
-    showConfirmDialog(
-      context,
-      title: 'Paste settings onto ${stills.length == 1 ? '“${stills.single.name}”' : '${stills.length} photos'}?',
-      body: '${one ? '“${edited.single.name}” has' : '${edited.length} of them have'} edits already. '
-          'The settings pasted replace theirs, and this can’t be undone.',
-      action: 'Paste',
-      onConfirm: () => library.pasteSettings(stills),
-    );
+  void _copy(LibraryPhoto photo) => copyLibrarySettings(context, widget.editor, photo);
+
+  void _paste(List<LibraryPhoto> list) => pasteLibrarySettings(context, widget.editor, list);
+
+  /// Keeps what the menu bar's commands act on to what is picked, once the desk is built.
+  void _tellPicked(List<LibraryPhoto> selected) {
+    if (listEquals(library.picked.value, selected)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) library.picked.value = selected;
+    });
   }
 
   /// Rates or flags `targets`. Where the filters leave none of the picked photos then, the next of
@@ -304,6 +297,10 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
         MenuItem(
             label: single ? 'Export…' : 'Export ${targets.length} Photos…',
             onSelected: () => _export(targets)),
+      if (single)
+        MenuItem(
+            label: 'Copy Settings…',
+            onSelected: stills == 0 ? null : () => _copy(targets.single)),
       MenuItem(
           label: pasteTitle(stills),
           onSelected: widget.editor.presets.copied == null || stills == 0
@@ -467,6 +464,7 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
         : library.foldersOf(_scope);
     final photos = _photosOf(folders, path);
     final selected = [for (final p in photos) if (_selection.selected.contains(p.key)) p];
+    _tellPicked(selected);
     final scanning = folders.any((f) => f.status == 'scanning');
     final total = folders.fold<int>(0, (sum, f) => sum + f.photos.length);
 
@@ -489,6 +487,7 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
                 widget.editor.settings.set(_sidebarKey, _sidebar = !_sidebar);
               }
             }),
+            imports: _imports,
             filters: _filters,
             onFilters: (f) => setState(() => _filters = f),
             sort: _sort,
@@ -586,7 +585,7 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
                     child: GestureDetector(
                         behavior: HitTestBehavior.opaque, onTap: () => setState(() => _drawer = false)),
                   ),
-                _side(left: true, width: _sidebarWidth, child: sidebar ? LibraryFolders(library: library, scope: _scope, onSelect: _go) : null),
+                _side(left: true, width: _sidebarWidth, child: sidebar ? LibraryFolders(library: library, scope: _scope, onSelect: _go, imports: _imports) : null),
                 _side(
                   left: false,
                   width: PhotoInfoPanel.width,
@@ -641,6 +640,11 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
       flag: flags.length == 1 ? flags.single : PhotoFlag.unflagged,
       onFlag: (flag) => _flag(photos, selected, flag),
       actions: [
+        (
+          icon: 'copySettings',
+          label: 'Copy Settings…',
+          onPressed: !single || selected.single.kind == 'video' ? null : () => _copy(selected.single),
+        ),
         (
           icon: 'pasteSettings',
           label: 'Paste Settings',
@@ -703,12 +707,12 @@ class _Empty extends StatelessWidget {
             const SizedBox(height: 12),
             Text(
                 negatives
-                    ? 'Add a folder of scanned negatives to see them as prints.'
-                    : 'Add a folder to browse, rate and open its photos.',
+                    ? 'Import a folder of scanned negatives to see them as prints.'
+                    : 'Import a folder to browse, rate and open its photos.',
                 style: text),
             const SizedBox(height: 12),
             Row(mainAxisSize: MainAxisSize.min, children: [
-              PillButton(negatives ? 'Add Negatives Folder' : 'Add Folder', variant: ButtonVariant.accent, onPressed: onAdd),
+              PillButton(negatives ? 'Import Negatives Folder' : 'Import Photo Folder', variant: ButtonVariant.accent, onPressed: onAdd),
             ]),
           ],
         ]),

@@ -30,6 +30,7 @@ import '../ui/workspace/editing_dialogs.dart';
 import '../ui/workspace/export_dialog.dart';
 import '../ui/workspace/film_library.dart';
 import '../ui/workspace/library/library_handoff.dart';
+import '../ui/workspace/library/library_settings.dart';
 import '../ui/workspace/library/negative_folders_panel.dart';
 import '../ui/workspace/library/photo_library_view.dart';
 import '../ui/workspace/panel_layout.dart';
@@ -66,7 +67,10 @@ class _WorkspaceState extends State<Workspace> {
     CommandActions(
       open: _open,
       export: _export,
-      copySettings: () => showCopySettingsDialog(context, editor),
+      copySettings: () => editor.library.open
+          ? copyLibrarySettings(context, editor, editor.library.picked.value.single)
+          : showCopySettingsDialog(context, editor),
+      pasteInLibrary: () => pasteLibrarySettings(context, editor, editor.library.picked.value),
       savePreset: () => showSavePresetDialog(context, editor),
       managePresets: () => showPresetsDialog(context, editor),
       importLooks: () => importLooks(context, editor),
@@ -181,10 +185,16 @@ class _WorkspaceState extends State<Workspace> {
     if (editor.active != null) showExportDialog(context, editor);
   }
 
+  /// The movie viewer, while it has the keys.
+  BuildContext? _viewerKeys() {
+    final at = FocusManager.instance.primaryFocus?.context;
+    return at?.findAncestorWidgetOfExactType<VideoKeys>() == null ? null : at;
+  }
+
   /// A click outside the viewer gives the keys back to the editor.
   void _pointerDown(PointerDownEvent event) {
-    final viewer = FocusManager.instance.primaryFocus?.context;
-    if (viewer == null || viewer.findAncestorWidgetOfExactType<VideoKeys>() == null) return;
+    final viewer = _viewerKeys();
+    if (viewer == null) return;
     final box = viewer.findRenderObject();
     if (box is! RenderBox || !box.attached) return;
     if (!(box.localToGlobal(Offset.zero) & box.size).contains(event.position)) {
@@ -242,7 +252,8 @@ class _WorkspaceState extends State<Workspace> {
       child: Focus(
         focusNode: _focus,
         autofocus: true,
-        onKeyEvent: (node, event) => _shortcuts.handle(event),
+        onKeyEvent: (node, event) => _shortcuts.handle(event,
+            onControl: !node.hasPrimaryFocus && _viewerKeys() == null),
         child: Listener(
           onPointerDown: _pointerDown,
           child: DropTarget(
@@ -324,12 +335,13 @@ class _WorkspaceState extends State<Workspace> {
     final layout = editor.layout;
     _layOut(constraints);
     if (total <= compactMaxWidth) return _compactPanels(context, constraints);
+    final shown = editor.inspectorShown;
     final beside = editor.sidebarShown, negative = isNegative(editor.edit);
     final preferred = layout.preferred;
     var folders = preferred.library, inspector = preferred.inspector;
     final room = total - Metrics.pictureMin - (beside ? folders : 0);
     if (inspector > room) inspector = math.max(Metrics.inspectorMin, room);
-    final left = total - Metrics.pictureMin - (editor.inspectorOpen ? inspector : Metrics.railWidth);
+    final left = total - Metrics.pictureMin - (shown ? inspector : Metrics.railWidth);
     if (folders > left) folders = math.max(Metrics.foldersMin, left);
     // The resizers straddle the panels' edges, over the panels.
     const hit = Metrics.resizerHit;
@@ -351,13 +363,21 @@ class _WorkspaceState extends State<Workspace> {
           child: EditorViewer(editor: editor, onOpen: _open, dropping: _dropping),
         ),
         SpringBuilder(
-          value: editor.inspectorOpen ? 1 : 0,
+          // Put away with every panel, its rail goes too: no width is left (_InspectorSide).
+          value: shown
+              ? 1
+              : editor.panelsHidden
+                  ? -Metrics.railWidth / (inspector - Metrics.railWidth)
+                  : 0,
           builder: (context, shown, child) => _InspectorSide(
-              shown: shown, width: inspector, rail: InspectorRail(editor: editor), child: child!),
+              shown: shown, width: inspector,
+              rail: ExcludeFocus(
+                  excluding: editor.panelsHidden, child: InspectorRail(editor: editor)),
+              child: child!),
           child: IgnorePointer(
-            ignoring: !editor.inspectorOpen,
+            ignoring: !shown,
             child: ExcludeFocus(
-                excluding: !editor.inspectorOpen, child: EditorInspector(editor: editor)),
+                excluding: !shown, child: EditorInspector(editor: editor)),
           ),
         ),
       ]),
@@ -375,7 +395,7 @@ class _WorkspaceState extends State<Workspace> {
             onReset: () => layout.setWidth(PanelSide.library, Metrics.foldersWidth, keep: true),
           ),
         ),
-      if (editor.inspectorOpen)
+      if (shown)
         Positioned(
           key: const ValueKey('inspector edge'),
           right: inspector - hit / 2,
@@ -415,7 +435,8 @@ class _WorkspaceState extends State<Workspace> {
         constraints.maxHeight - Metrics.compactRail - bottom - Metrics.compactPictureMin;
     final dock =
         math.min(layout.dockHeight ?? fallback, math.max(tallest, Metrics.compactDockMin * .5));
-    final open = editor.filmOpen || editor.inspectorOpen;
+    final hidden = editor.panelsHidden;
+    final open = !hidden && (editor.filmOpen || editor.inspectorOpen);
     final negative = isNegative(editor.edit);
     // The strip of films keeps its own height; its grabber only closes it.
     final strip = editor.filmOpen && !editor.presetsTab && !negative;
@@ -454,7 +475,7 @@ class _WorkspaceState extends State<Workspace> {
             ),
           ]),
         ),
-        rail,
+        if (!hidden) rail,
       ]);
     }
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -489,7 +510,7 @@ class _WorkspaceState extends State<Workspace> {
             ),
           ),
         ),
-      rail,
+      if (!hidden) rail,
     ]);
   }
 }

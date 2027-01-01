@@ -12,6 +12,7 @@ import 'package:flutter/widgets.dart';
 
 import '../model/app_dialogs.dart';
 import '../model/editor.dart';
+import '../model/library_model.dart' show LibraryPhoto;
 import '../model/negative_document.dart';
 import '../model/presets.dart' show pasteTitle;
 import '../model/saved_edits.dart' show fixedStockSettings;
@@ -239,6 +240,9 @@ List<SubmenuNode> mainMenu(List<Json> plugins, {bool halide = true}) => [
         const CommandNode('filmList', 'Film Stocks', KeyEquivalent('s', control: true)),
         const CommandNode('filmsBeside', 'Films in Sidebar'),
         const CommandNode('inspector', 'Inspector', KeyEquivalent('i', alt: true)),
+        const CommandNode('photoStrip', 'Photo Strip', KeyEquivalent('p', alt: true)),
+        // Tab's (editor_shortcuts.dart), which a menu cannot take from the text fields.
+        const CommandNode('hidePanels', 'Hide Panels'),
         // The inspector's stages, numbered as they are stacked and named for the shown
         // photograph (`CommandState.titles`: a scanned negative's are Negative, Adjust, Print),
         // then the roll's tab and the canvas tools.
@@ -339,8 +343,12 @@ class CommandActions {
     required this.savePreset,
     required this.managePresets,
     required this.importLooks,
+    this.pasteInLibrary,
   });
   final VoidCallback open, export, copySettings, savePreset, managePresets, importLooks;
+
+  /// Paste Settings onto the photos picked in the library, which may ask first.
+  final VoidCallback? pasteInLibrary;
 }
 
 /// Commands that edit a focused text field rather than the photograph.
@@ -396,6 +404,11 @@ class EditorCommands {
     final free = !e.exporting && !e.library.open && !_dialog;
     final photo = free && e.active != null;
     final still = photo && e.active?.isMovie != true;
+    // Over the library, Copy Settings and Paste Settings act on the photos picked there.
+    final picked = e.library.open && !e.scan.open && !e.exporting && !_dialog
+        ? e.library.picked.value
+        : const <LibraryPhoto>[];
+    final pickedStills = picked.where((p) => p.kind != 'video').length;
     final reach = editor.zoomReach;
     final cropMode = e.framing;
     final history = e.active?.history;
@@ -414,8 +427,8 @@ class EditorCommands {
       'autoAdjust': photo && e.auto.available,
       'sampleSelection': still && e.selective.canSample,
       'copyPhoto': still && e.exporter.canCopy,
-      'copySettings': photo,
-      'pasteSettings': photo && e.presets.copied != null,
+      'copySettings': photo || (picked.length == 1 && pickedStills == 1),
+      'pasteSettings': (photo || pickedStills > 0) && e.presets.copied != null,
       'savePreset': photo,
       'managePresets': free && e.presets.list.isNotEmpty,
       'importLooks': free,
@@ -441,6 +454,8 @@ class EditorCommands {
       'filmList': photo,
       'filmsBeside': !e.layout.compact,
       'inspector': !e.library.open,
+      'photoStrip': photo,
+      'hidePanels': free && e.canHidePanels,
       for (var i = 1; i <= e.inspectorTabs.length && i <= Panel.tabs.length; i++)
         'stage:$i': !e.library.open,
       for (final (id, _) in menuPanels)
@@ -458,9 +473,10 @@ class EditorCommands {
       if (e.negatives.showNegative) 'showNegative',
       if (e.filmsShown || e.foldersShown) 'filmList',
       if (e.filmsBeside) 'filmsBeside',
-      if (e.inspectorOpen) 'inspector',
-      if (e.inspectorOpen) 'panel:${e.panel.id}',
-      if (e.inspectorOpen)
+      if (e.inspectorShown) 'inspector',
+      if (e.stripShown) 'photoStrip',
+      if (e.inspectorShown) 'panel:${e.panel.id}',
+      if (e.inspectorShown)
         if (e.inspectorTabs.indexOf(e.panel) case final at when at >= 0) 'stage:${at + 1}',
     };
 
@@ -498,9 +514,11 @@ class EditorCommands {
       'redo': e.history.redo,
       // What it will do next, as the Mac app names it.
       'play': e.video.playing ? 'Pause' : 'Play',
+      'hidePanels': e.panelsHidden ? 'Show Panels' : 'Hide Panels',
       // A scanned negative has its folders beside it, and its film in its reading.
       if (isNegative(e.edit)) 'filmList': 'Folders',
-      'pasteSettings': pasteTitle(e.selection.chosen.length),
+      'pasteSettings':
+          pasteTitle(e.library.open ? pickedStills : e.selection.chosen.length),
       for (final (i, panel) in e.inspectorTabs.take(Panel.tabs.length).indexed)
         'stage:${i + 1}': e.panelTitle(panel),
       if (e.roundTrips.sender case final sender?) ...{
@@ -508,7 +526,7 @@ class EditorCommands {
         'saveBackAll': 'Export All to $sender',
       },
     };
-    final toolTips = <String, String>{};
+    final toolTips = <String, String>{'hidePanels': 'Tab hides and shows them too.'};
     _pluginState(enabled, titles, toolTips);
 
     // Undo, Redo and the clipboard go to a focused text field, plainly named (host_window.mm
@@ -628,7 +646,9 @@ class EditorCommands {
     'sampleSelection': (c) => c.editor.selective.startSampling(),
     'copyPhoto': (c) => c.editor.exporter.copyPhoto(),
     'copySettings': (c) => c.actions.copySettings(),
-    'pasteSettings': (c) => c.editor.presets.paste(),
+    'pasteSettings': (c) => c.editor.library.open
+        ? c.actions.pasteInLibrary?.call()
+        : c.editor.presets.paste(),
     'savePreset': (c) => c.actions.savePreset(),
     'managePresets': (c) => c.actions.managePresets(),
     'importLooks': (c) => c.actions.importLooks(),
@@ -660,6 +680,8 @@ class EditorCommands {
     'filmList': (c) => c.editor.layout.toggleFilms(),
     'filmsBeside': (c) => c.editor.setFilmsBeside(!c.editor.filmsBeside),
     'inspector': (c) => c.editor.layout.toggleInspector(),
+    'photoStrip': (c) => c.editor.toggleStrip(),
+    'hidePanels': (c) => c.editor.setPanelsHidden(!c.editor.panelsHidden),
   };
 
   /// A text field's own edit when one has the keys, else the photograph's.

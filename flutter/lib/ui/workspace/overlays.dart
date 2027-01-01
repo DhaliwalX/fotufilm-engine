@@ -86,8 +86,21 @@ class OriginalBadge extends StatelessWidget {
 }
 
 class StatusPill extends StatefulWidget {
-  const StatusPill({super.key, required this.text, this.onCancel, this.waits = false});
+  const StatusPill(
+      {super.key,
+      required this.text,
+      this.part,
+      this.onCancel,
+      this.waits = false,
+      this.working = true});
   final String text;
+
+  /// How far it has come, 0 to 1, said after the word and by the ring; null while unknown.
+  final double? part;
+
+  /// Whether a ring turns beside the word: something is under way, not waiting for a click.
+  final bool working;
+
   /// Shows Cancel (the import pill's).
   final VoidCallback? onCancel;
 
@@ -138,7 +151,20 @@ class _StatusPillState extends State<StatusPill> {
               ],
             ),
             child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Text(widget.text, style: editorText(context)),
+              if (widget.working) ...[
+                ProgressRing(value: widget.part, size: 12),
+                const SizedBox(width: 8),
+              ],
+              // A long name is cut short, so Cancel stays in reach.
+              Flexible(
+                child: Text(widget.text,
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: editorText(context)),
+              ),
+              if (widget.part case final part?) ...[
+                const SizedBox(width: 6),
+                Text('${(part * 100).floor()}%',
+                    style: editorText(context, color: Palette.of(context).muted)),
+              ],
               if (onCancel != null) ...[
                 const SizedBox(width: 6),
                 QuietButton(label: 'Cancel', size: 24, onPressed: onCancel),

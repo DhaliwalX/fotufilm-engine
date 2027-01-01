@@ -3,22 +3,22 @@ import Foundation
 import FotufilmCore
 #endif
 
-/// Print frames without Core Graphics, over RGBA rows from the top in Display P3.
+/// Print frames without Core Graphics, over RGBA rows from the top in `space`.
 extension PrintFrameRenderer {
     /// The framed picture, at the photograph's own depth: an 8-bit one is never widened, which would
     /// double what a full-size export holds. `edge` says how far a developed piece of film reaches
     /// beyond the photograph (`Composition`).
-    public static func render(_ pixels: [UInt8], width: Int, height: Int,
+    public static func render(_ pixels: [UInt8], width: Int, height: Int, space: StillColorSpace = .displayP3,
                               configuration: PrintFrameConfiguration,
                               edge: UnexposedEdge.Margins? = nil) -> (pixels: [UInt8], width: Int, height: Int)? {
-        renderPixels(pixels, width: width, height: height, configuration: configuration, edge: edge)
+        renderPixels(pixels, width: width, height: height, space: space, configuration: configuration, edge: edge)
             .map { ($0.pixels, $0.composition.width, $0.composition.height) }
     }
 
-    public static func render(_ pixels: [UInt16], width: Int, height: Int,
+    public static func render(_ pixels: [UInt16], width: Int, height: Int, space: StillColorSpace = .displayP3,
                               configuration: PrintFrameConfiguration,
                               edge: UnexposedEdge.Margins? = nil) -> (pixels: [UInt16], width: Int, height: Int)? {
-        renderPixels(pixels, width: width, height: height, configuration: configuration, edge: edge)
+        renderPixels(pixels, width: width, height: height, space: space, configuration: configuration, edge: edge)
             .map { ($0.pixels, $0.composition.width, $0.composition.height) }
     }
 
@@ -33,12 +33,13 @@ extension PrintFrameRenderer {
     }
 
     private static func renderPixels<Sample: PrintFrameSample>(
-        _ pixels: [Sample], width: Int, height: Int, configuration: PrintFrameConfiguration,
+        _ pixels: [Sample], width: Int, height: Int, space: StillColorSpace = .displayP3,
+        configuration: PrintFrameConfiguration,
         edge: UnexposedEdge.Margins?) -> (pixels: [Sample], composition: Composition)? {
         guard configuration.frame != .none, pixels.count == width * height * 4,
               let composition = Composition(width: width, height: height, configuration: configuration, edge: edge)
         else { return nil }
-        let canvas = PixelFrameCanvas<Sample>(width: composition.width, height: composition.height)
+        let canvas = PixelFrameCanvas<Sample>(width: composition.width, height: composition.height, space: space)
         draw(composition, around: PixelPicture(pixels: pixels, width: width, height: height), on: canvas)
         return (canvas.pixels, composition)
     }

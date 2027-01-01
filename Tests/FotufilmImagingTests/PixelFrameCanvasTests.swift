@@ -131,12 +131,20 @@ final class PixelFrameCanvasTests: XCTestCase {
     /// Everything but the lettering, whose typefaces differ, is Core Graphics' within two levels of
     /// 8 bits, about what its own 8-bit coverage leaves along a hole's edge.
     func testShapesMatchCoreGraphics() throws {
-        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
+        for still in StillColorSpace.allCases { try matchCoreGraphics(in: still) }
+    }
+
+    private func matchCoreGraphics(in still: StillColorSpace) throws {
+        let space = try XCTUnwrap(still.cgColorSpace)
+        // A colour negative's base is just outside sRGB: Core Graphics clips it, and a file's
+        // conversion eases it toward grey.
+        let levels = still == .sRGB ? 4 : 2
         let layout = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder16Little.rawValue)
         for item in cases(edgePrinting: false) {
             let source = picture(item.width, item.height)
             let framed = try XCTUnwrap(PrintFrameRenderer.render(
-                source, width: item.width, height: item.height, configuration: item.configuration, edge: item.edge), item.name)
+                source, width: item.width, height: item.height, space: still,
+                configuration: item.configuration, edge: item.edge), item.name)
             let provider = try XCTUnwrap(CGDataProvider(data: source.withUnsafeBytes { Data($0) } as CFData))
             let image = try XCTUnwrap(CGImage(
                 width: item.width, height: item.height, bitsPerComponent: 16, bitsPerPixel: 64, bytesPerRow: item.width * 8,
@@ -151,14 +159,14 @@ final class PixelFrameCanvasTests: XCTestCase {
                         let sample = Int(bytes.loadUnaligned(fromByteOffset: y * drawn.bytesPerRow + i * 2, as: UInt16.self))
                         let difference = abs(sample - Int(framed.pixels[y * framed.width * 4 + i]))
                         most = max(most, difference)
-                        if difference > 2 * 257 { apart += 1 }
+                        if difference > levels * 257 { apart += 1 }
                     }
                 }
             }
             // A filed carrier's edge crosses itself at the corners, which the two fill a little apart.
             XCTAssertLessThan(Double(apart) / Double(framed.pixels.count),
                               item.configuration.frame == .carrier ? 0.002 : 0.000_01,
-                              "\(item.name): \(most) of 65535")
+                              "\(item.name) in \(still.name): \(most) of 65535")
         }
     }
     #endif

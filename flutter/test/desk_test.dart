@@ -7,6 +7,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fotufilm_flutter/app/commands.dart';
 import 'package:fotufilm_flutter/engine/engine.dart';
 import 'package:fotufilm_flutter/model/catalogue.dart';
 import 'package:fotufilm_flutter/model/desk.dart';
@@ -25,6 +26,7 @@ import 'package:fotufilm_flutter/ui/workspace/library/desk_pictures.dart';
 import 'package:fotufilm_flutter/ui/workspace/library/desk_view.dart';
 import 'package:fotufilm_flutter/ui/workspace/library/library_bar.dart';
 import 'package:fotufilm_flutter/ui/workspace/library/library_folders.dart';
+import 'package:fotufilm_flutter/ui/workspace/library/library_settings.dart';
 import 'package:fotufilm_flutter/ui/workspace/library/photo_info_panel.dart';
 import 'package:fotufilm_flutter/ui/workspace/library/photo_library_view.dart';
 import 'package:fotufilm_flutter/ui/workspace/picture.dart';
@@ -302,7 +304,8 @@ void main() {
       final editor = EditorModel(catalogue)
         ..engine = _Engine()
         ..stocks = [
-          for (final id in ['gold200', 'portra400']) <String, dynamic>{'id': id, 'readsNegative': true},
+          for (final id in ['gold200', 'portra400'])
+            <String, dynamic>{'id': id, 'name': id, 'readsNegative': true},
         ];
       void add(String id, String name, List<LibraryPhoto> photos, {bool negative = false}) {
         editor.library.folders.add(
@@ -449,7 +452,7 @@ void main() {
                 alignment: Alignment.topCenter,
                 child: StatefulBuilder(
                   builder: (context, setState) => LibraryBar(
-                    sidebar: true, onSidebar: () {}, sort: 'name', onSort: (_) {}, //
+                    sidebar: true, onSidebar: () {}, imports: () => const [], sort: 'name', onSort: (_) {}, //
                     size: DeskSize.medium, photos: (_) => const [], onStep: ({required larger}) {},
                     filters: filters, onFilters: (f) => setState(() => filters = f),
                   ),
@@ -482,6 +485,36 @@ void main() {
         await tester.pumpAndSettle();
       }
       expect(filters.chosen, isFalse);
+    });
+
+    testWidgets('photos and negatives are imported from the bar and the sidebar', (tester) async {
+      final editor = await show(tester);
+      const items = ['Photo Folder…', 'Negatives Folder…', 'Negative Files…'];
+      Future<void> opens(Finder button) async {
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+        for (final item in items) {
+          expect(find.text(item), findsOneWidget);
+        }
+        await tester.tapAt(const Offset(700, 890));
+        await tester.pumpAndSettle();
+        expect(find.text(items.first), findsNothing);
+      }
+
+      await opens(find.text('Import'));
+      await opens(find.descendant(
+          of: find.byType(LibraryFolders),
+          matching: find.byWidgetPredicate((w) => w is QuietButton && w.icon == 'plus')));
+      // A narrow bar keeps the button without its name.
+      tester.view.physicalSize = const Size(480, 900);
+      await tester.pumpAndSettle();
+      expect(find.text('Import'), findsNothing);
+      expect(find.byWidgetPredicate((w) => w is QuietButton && w.icon == 'import'), findsOneWidget);
+      tester.view.physicalSize = const Size(1400, 900);
+      editor.library.folders.clear();
+      editor.library.show(allNegatives);
+      await tester.pumpAndSettle();
+      expect(find.text('Import Negatives Folder'), findsOneWidget);
     });
 
     testWidgets('a folder open in the sidebar can be folded, and stays so', (tester) async {
@@ -742,6 +775,118 @@ void main() {
       await tester.enterText(find.byType(EditableText).first, 'nothing like it');
       await tester.pumpAndSettle();
       expect(layout(tester).photos, isEmpty);
+    });
+
+    Json editWith(double ev) => defaultEdit(catalogue)
+      ..['stock'] = 'gold200'
+      ..['params'] = {...(defaultEdit(catalogue)['params'] as Map), 'ev': ev};
+
+    double evOf(EditorModel editor, LibraryPhoto photo) => ((editor.keptEdits
+            .startingEdit('id:${photo.file}', null, quiet: true)
+            .edit['params'] as Map)['ev'] as num)
+        .toDouble();
+
+    /// The dialogs' rows fit in the app's typeface, which is narrower than the tests' own.
+    void narrowText(WidgetTester tester) {
+      tester.platformDispatcher.textScaleFactorTestValue = .8;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    }
+
+    testWidgets('a photo’s settings are copied from its menu without opening it', (tester) async {
+      narrowText(tester);
+      final editor = await show(tester);
+      final photos = layout(tester).photos;
+      editor.keptEdits.keepEdit('id:${photos[0].file}', editWith(1.25));
+      await tester.tapAt(at(tester, photos[0].key), buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Copy Settings…').last);
+      await tester.pumpAndSettle();
+      expect(editor.presets.copied, isNull);
+      await tester.tap(find.text('Copy'));
+      await tester.pumpAndSettle();
+      expect((editor.presets.copied!.edit['params'] as Map)['ev'], 1.25);
+      expect(editor.presets.copied!.edit['stock'], 'gold200');
+      expect(editor.documents, isEmpty);
+      expect(editor.library.open, isTrue);
+    });
+
+    testWidgets('the Edit menu and its keys copy and paste settings on the picked photos',
+        variant: const TargetPlatformVariant({TargetPlatform.macOS}), (tester) async {
+      narrowText(tester);
+      tester.view
+        ..physicalSize = const Size(1400, 900)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final editor = makeEditor();
+      editor.settings.set('library.folders', [for (final f in editor.library.folders) f.toJson()]);
+      late BuildContext window;
+      void none() {}
+      final commands = EditorCommands(
+        editor,
+        CommandActions(
+          open: none, export: none, savePreset: none, managePresets: none, importLooks: none, //
+          copySettings: () =>
+              copyLibrarySettings(window, editor, editor.library.picked.value.single),
+          pasteInLibrary: () => pasteLibrarySettings(window, editor, editor.library.picked.value),
+        ),
+      );
+      await tester.pumpWidget(MaterialApp(
+        home: PaletteScope(
+          palette: Palette.light,
+          child: Builder(builder: (context) {
+            window = context;
+            return Focus(
+              onKeyEvent: (_, event) => commands.handleKey(event),
+              child: Material(child: PhotoLibraryView(editor: editor)),
+            );
+          }),
+        ),
+      ));
+      editor.library.setOpen(true);
+      for (final folder in editor.library.folders) {
+        folder.status = 'ready';
+      }
+      await tester.pumpAndSettle();
+      Future<void> press(LogicalKeyboardKey key) async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+        await tester.sendKeyEvent(key);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+        await tester.pumpAndSettle();
+      }
+
+      // With nothing picked there is nothing to copy from or paste onto.
+      expect(commands.state().isEnabled('copySettings'), isFalse);
+      final photos = layout(tester).photos;
+      editor.keptEdits.keepEdit('id:${photos[0].file}', editWith(1.25));
+      await tester.tapAt(at(tester, photos[0].key));
+      await tester.pumpAndSettle();
+      expect(commands.state().isEnabled('copySettings'), isTrue);
+      expect(commands.state().isEnabled('pasteSettings'), isFalse);
+      await press(LogicalKeyboardKey.keyC);
+      await tester.tap(find.text('Copy'));
+      await tester.pumpAndSettle();
+
+      await tester.tapAt(at(tester, photos[1].key));
+      await tester.pumpAndSettle();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.tapAt(at(tester, photos[2].key));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pumpAndSettle();
+      expect(commands.state().isEnabled('copySettings'), isFalse);
+      expect(commands.state().title('pasteSettings', ''), 'Paste Settings to 2 Photos');
+      await press(LogicalKeyboardKey.keyV);
+      expect([for (final p in photos.take(4)) evOf(editor, p)], [1.25, 1.25, 1.25, 0]);
+
+      // Edits a photo has already are asked about before they are replaced.
+      editor.keptEdits.keepEdit('id:${photos[1].file}', editWith(-1));
+      await press(LogicalKeyboardKey.keyV);
+      expect(find.text('Paste settings onto 2 photos?'), findsOneWidget);
+      expect(evOf(editor, photos[1]), -1);
+      await tester.tap(find.text('Paste'));
+      await tester.pumpAndSettle();
+      expect(evOf(editor, photos[1]), 1.25);
     });
 
     test('settings are pasted onto photos that are open and ones that are not', () async {

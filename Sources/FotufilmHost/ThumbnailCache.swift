@@ -22,9 +22,7 @@ struct ThumbnailCache {
         let packer = maxEdge > Self.maxEdge ? packing : nil
         guard maxEdge <= Self.maxEdge || packer != nil, let entry = entry(url, maxEdge: maxEdge)
         else { return try draw() }
-        if let kept = read(entry), let picture = packer.map({ $0.unpacked(Data(kept.pixels)) }) ?? kept {
-            return picture
-        }
+        if let picture = kept(entry, packer: packer) { return picture }
         let start = Date()
         let picture = try draw()
         guard Date().timeIntervalSince(start) >= Self.worthwhile else { return picture }
@@ -36,6 +34,18 @@ struct ThumbnailCache {
             write(picture, to: entry)
         }
         return picture
+    }
+
+    /// The picture of `url` at `maxEdge`, if it is kept; the file is not read.
+    func kept(of url: URL, maxEdge: Int, packing: HostThumbnailer? = nil) -> Picture? {
+        entry(url, maxEdge: maxEdge).flatMap {
+            kept($0, packer: maxEdge > Self.maxEdge ? packing : nil)
+        }
+    }
+
+    private func kept(_ entry: Entry, packer: HostThumbnailer?) -> Picture? {
+        guard !entry.packed || packer != nil, let kept = read(entry) else { return nil }
+        return packer.map { $0.unpacked(Data(kept.pixels)) } ?? kept
     }
 
     private struct Entry {

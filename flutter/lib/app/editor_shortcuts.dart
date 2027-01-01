@@ -9,7 +9,8 @@
 //      them reaching the editor). There Space plays rather than compares and L skips forward
 //      rather than showing the library; with the keyboard anywhere else they are the editor's.
 //   4. The canvas tools: Return applies the crop, and Esc leaves it.
-//   5. The editor's keys: L, H, C, 0, + and − alone; Space held compares; Esc chooses the shown
+//   5. The editor's keys: L, H, C, 0, + and − alone; Tab hides and shows the panels, unless the
+//      keyboard is moving among the controls, which Shift-Tab takes it to from the picture; Space held compares; Esc chooses the shown
 //      photo alone, ends the comparison and fits the photograph; ⌘A chooses every open photo and
 //      ⌘S exports.
 //   6. The menus' key equivalents (commands.dart), with Ctrl for ⌘ on Linux and Windows; one
@@ -30,7 +31,9 @@ class EditorShortcuts {
 
   EditorModel get editor => commands.editor;
 
-  KeyEventResult handle(KeyEvent event) {
+  /// `onControl`: the keyboard is at a control rather than the picture, and Tab is that
+  /// control's way to the next.
+  KeyEventResult handle(KeyEvent event, {bool onControl = false}) {
     // Space let go ends the comparison, wherever the keys went.
     if (event is KeyUpEvent) {
       if (event.logicalKey == LogicalKeyboardKey.space) editor.setComparing(false);
@@ -44,12 +47,12 @@ class EditorShortcuts {
       return KeyEventResult.handled;
     }
     if (!textFieldFocused() && openModals.value == 0 && !editor.exporting) {
-      if (_editorKey(event) == KeyEventResult.handled) return KeyEventResult.handled;
+      if (_editorKey(event, onControl) == KeyEventResult.handled) return KeyEventResult.handled;
     }
     return commands.handleKey(event);
   }
 
-  KeyEventResult _editorKey(KeyEvent event) {
+  KeyEventResult _editorKey(KeyEvent event, bool onControl) {
     final keys = HardwareKeyboard.instance;
     final mac = HostWindow.commandKeyIsMeta;
     final command = mac ? keys.isMetaPressed : keys.isControlPressed;
@@ -70,6 +73,9 @@ class EditorShortcuts {
     final done = switch (key) {
       LogicalKeyboardKey.keyL when alone => handled(editor.library.toggle),
       _ when editor.library.open => false,
+      LogicalKeyboardKey.tab
+          when alone && !keys.isShiftPressed && !onControl && editor.canHidePanels =>
+        handled(() => editor.setPanelsHidden(!editor.panelsHidden)),
       // Every open photo, for Paste Settings and presets.
       LogicalKeyboardKey.keyA when plainCommand && editor.documents.length > 1 =>
         handled(editor.selection.selectAll),
@@ -139,6 +145,11 @@ List<(String, String)> shortcutRows(EditorModel editor, {bool? mac}) {
     ('Video play / pause', 'Space / K in viewer'),
     ('Video seek', '← / → or J / L in viewer'),
     ('Mute video preview', 'M in viewer'),
+    ('Hide or show every panel', 'Tab'),
+    // ⌃⌘ has no Ctrl form.
+    if (apple) ('Film stocks', label('⌃⌘S')),
+    ('Inspector', label('⌥⌘I')),
+    ('Photo strip', label('⌥⌘P')),
     ('Histogram', 'H'),
     ('Crop', 'C'),
     ('Apply crop', 'Return'),

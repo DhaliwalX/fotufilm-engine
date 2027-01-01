@@ -118,6 +118,11 @@ extension HostService {
         guard let path = parameters["path"] as? String, !path.isEmpty else {
             throw HostEngine.Failure(description: "No file was named.")
         }
-        return try answer(HostPhotoInfo.read(URL(fileURLWithPath: path)).descriptor)
+        let url = URL(fileURLWithPath: path)
+        // A failure, for the caller to ask again once the file is here.
+        guard !HostFileReach.isAway(url) else {
+            throw HostEngine.Failure(description: "\(url.lastPathComponent) is not downloaded.")
+        }
+        return try answer(HostPhotoInfo.read(url).descriptor)
     }
 }
