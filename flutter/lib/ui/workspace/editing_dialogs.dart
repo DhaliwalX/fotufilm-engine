@@ -10,8 +10,10 @@ import '../kit/kit.dart';
 import '../theme/theme.dart';
 import 'dialogs.dart';
 
-AnchoredOverlay showCopySettingsDialog(BuildContext context, EditorModel editor) => showModal(
-    context, (close) => _SectionsDialog(editor: editor, preset: false, onClose: close));
+/// Copies from the edit `from`, or the shown photograph's.
+AnchoredOverlay showCopySettingsDialog(BuildContext context, EditorModel editor, {Json? from}) =>
+    showModal(context,
+        (close) => _SectionsDialog(editor: editor, preset: false, from: from, onClose: close));
 
 AnchoredOverlay showSavePresetDialog(BuildContext context, EditorModel editor) => showModal(
     context, (close) => _SectionsDialog(editor: editor, preset: true, onClose: close));
@@ -28,9 +30,11 @@ Future<void> importLooks(BuildContext context, EditorModel editor) async {
 // ── Copy Settings… and Save Preset… ──────────────────────────────────────────────────────────
 
 class _SectionsDialog extends StatefulWidget {
-  const _SectionsDialog({required this.editor, required this.preset, required this.onClose});
+  const _SectionsDialog(
+      {required this.editor, required this.preset, this.from, required this.onClose});
   final EditorModel editor;
   final bool preset;
+  final Json? from;
   final VoidCallback onClose;
 
   @override
@@ -64,7 +68,7 @@ class _SectionsDialogState extends State<_SectionsDialog> {
     if (widget.preset) {
       presets.save(_name.text.trim(), _sections);
     } else {
-      presets.copy(_sections);
+      presets.copy(_sections, from: widget.from);
     }
     widget.onClose();
   }

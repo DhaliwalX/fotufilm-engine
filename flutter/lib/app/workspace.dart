@@ -30,6 +30,7 @@ import '../ui/workspace/editing_dialogs.dart';
 import '../ui/workspace/export_dialog.dart';
 import '../ui/workspace/film_library.dart';
 import '../ui/workspace/library/library_handoff.dart';
+import '../ui/workspace/library/library_settings.dart';
 import '../ui/workspace/library/negative_folders_panel.dart';
 import '../ui/workspace/library/photo_library_view.dart';
 import '../ui/workspace/panel_layout.dart';
@@ -66,7 +67,10 @@ class _WorkspaceState extends State<Workspace> {
     CommandActions(
       open: _open,
       export: _export,
-      copySettings: () => showCopySettingsDialog(context, editor),
+      copySettings: () => editor.library.open
+          ? copyLibrarySettings(context, editor, editor.library.picked.value.single)
+          : showCopySettingsDialog(context, editor),
+      pasteInLibrary: () => pasteLibrarySettings(context, editor, editor.library.picked.value),
       savePreset: () => showSavePresetDialog(context, editor),
       managePresets: () => showPresetsDialog(context, editor),
       importLooks: () => importLooks(context, editor),

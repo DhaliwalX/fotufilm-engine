@@ -64,11 +64,13 @@ class Presets {
 
   // ── Copying and applying ────────────────────────────────────────────────────────────────
 
-  CopiedSettings _take(List<String> chosen) => CopiedSettings(chosen, copyEdit(editor.edit));
+  CopiedSettings _take(List<String> chosen, [Json? from]) =>
+      CopiedSettings(chosen, copyEdit(from ?? editor.edit));
 
-  void copy(List<String> chosen) {
-    if (editor.active == null) return;
-    copied = _take(chosen);
+  /// Copies the `chosen` sections of `from`, or of the shown photograph's edit.
+  void copy(List<String> chosen, {Json? from}) {
+    if (from == null && editor.active == null) return;
+    copied = _take(chosen, from);
     sections = [...chosen];
     _write();
   }

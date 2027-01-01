@@ -23,6 +23,7 @@ import 'desk_view.dart';
 import 'library_bar.dart';
 import 'library_dialogs.dart';
 import 'library_folders.dart';
+import 'library_settings.dart';
 import 'photo_info_panel.dart';
 
 class PhotoLibraryView extends StatefulWidget {
@@ -218,28 +219,16 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
     if (files.isNotEmpty) showExportDialog(context, widget.editor, files: files);
   }
 
-  /// Paste Settings onto the picked photos. One that is not open has no Undo to take it back
-  /// with, so edits it would replace are asked about.
-  void _paste(List<LibraryPhoto> list) {
-    final open = {for (final doc in widget.editor.documents) doc.path};
-    final stills = [for (final p in list) if (p.kind != 'video') p];
-    final edited = [
-      for (final p in stills)
-        if (!open.contains(p.file) && library.records[p.key]?['edit'] == true) p,
-    ];
-    if (edited.isEmpty) {
-      library.pasteSettings(stills);
-      return;
-    }
-    final one = edited.length == 1;
-    showConfirmDialog(
-      context,
-      title: 'Paste settings onto ${stills.length == 1 ? '“${stills.single.name}”' : '${stills.length} photos'}?',
-      body: '${one ? '“${edited.single.name}” has' : '${edited.length} of them have'} edits already. '
-          'The settings pasted replace theirs, and this can’t be undone.',
-      action: 'Paste',
-      onConfirm: () => library.pasteSettings(stills),
-    );
+  void _copy(LibraryPhoto photo) => copyLibrarySettings(context, widget.editor, photo);
+
+  void _paste(List<LibraryPhoto> list) => pasteLibrarySettings(context, widget.editor, list);
+
+  /// Keeps what the menu bar's commands act on to what is picked, once the desk is built.
+  void _tellPicked(List<LibraryPhoto> selected) {
+    if (listEquals(library.picked.value, selected)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) library.picked.value = selected;
+    });
   }
 
   Future<void> _rename(LibraryPhoto photo, String name) async {
@@ -285,6 +274,10 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
         MenuItem(
             label: single ? 'Export…' : 'Export ${targets.length} Photos…',
             onSelected: () => _export(targets)),
+      if (single)
+        MenuItem(
+            label: 'Copy Settings…',
+            onSelected: stills == 0 ? null : () => _copy(targets.single)),
       MenuItem(
           label: pasteTitle(stills),
           onSelected: widget.editor.presets.copied == null || stills == 0
@@ -435,6 +428,7 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
         : library.foldersOf(_scope);
     final photos = _photosOf(folders, path);
     final selected = [for (final p in photos) if (_selection.selected.contains(p.key)) p];
+    _tellPicked(selected);
     final scanning = folders.any((f) => f.status == 'scanning');
     final total = folders.fold<int>(0, (sum, f) => sum + f.photos.length);
 
@@ -606,6 +600,11 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
       rating: ratings.length == 1 ? ratings.single : 0,
       onRate: (stars) => library.rate(_selection.selected, stars),
       actions: [
+        (
+          icon: 'copySettings',
+          label: 'Copy Settings…',
+          onPressed: !single || selected.single.kind == 'video' ? null : () => _copy(selected.single),
+        ),
         (
           icon: 'pasteSettings',
           label: 'Paste Settings',

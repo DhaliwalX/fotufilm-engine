@@ -12,6 +12,7 @@ import 'package:flutter/widgets.dart';
 
 import '../model/app_dialogs.dart';
 import '../model/editor.dart';
+import '../model/library_model.dart' show LibraryPhoto;
 import '../model/negative_document.dart';
 import '../model/presets.dart' show pasteTitle;
 import '../model/saved_edits.dart' show fixedStockSettings;
@@ -339,8 +340,12 @@ class CommandActions {
     required this.savePreset,
     required this.managePresets,
     required this.importLooks,
+    this.pasteInLibrary,
   });
   final VoidCallback open, export, copySettings, savePreset, managePresets, importLooks;
+
+  /// Paste Settings onto the photos picked in the library, which may ask first.
+  final VoidCallback? pasteInLibrary;
 }
 
 /// Commands that edit a focused text field rather than the photograph.
@@ -396,6 +401,11 @@ class EditorCommands {
     final free = !e.exporting && !e.library.open && !_dialog;
     final photo = free && e.active != null;
     final still = photo && e.active?.isMovie != true;
+    // Over the library, Copy Settings and Paste Settings act on the photos picked there.
+    final picked = e.library.open && !e.scan.open && !e.exporting && !_dialog
+        ? e.library.picked.value
+        : const <LibraryPhoto>[];
+    final pickedStills = picked.where((p) => p.kind != 'video').length;
     final reach = editor.zoomReach;
     final cropMode = e.framing;
     final history = e.active?.history;
@@ -414,8 +424,8 @@ class EditorCommands {
       'autoAdjust': photo && e.auto.available,
       'sampleSelection': still && e.selective.canSample,
       'copyPhoto': still && e.exporter.canCopy,
-      'copySettings': photo,
-      'pasteSettings': photo && e.presets.copied != null,
+      'copySettings': photo || (picked.length == 1 && pickedStills == 1),
+      'pasteSettings': (photo || pickedStills > 0) && e.presets.copied != null,
       'savePreset': photo,
       'managePresets': free && e.presets.list.isNotEmpty,
       'importLooks': free,
@@ -500,7 +510,8 @@ class EditorCommands {
       'play': e.video.playing ? 'Pause' : 'Play',
       // A scanned negative has its folders beside it, and its film in its reading.
       if (isNegative(e.edit)) 'filmList': 'Folders',
-      'pasteSettings': pasteTitle(e.selection.chosen.length),
+      'pasteSettings':
+          pasteTitle(e.library.open ? pickedStills : e.selection.chosen.length),
       for (final (i, panel) in e.inspectorTabs.take(Panel.tabs.length).indexed)
         'stage:${i + 1}': e.panelTitle(panel),
       if (e.roundTrips.sender case final sender?) ...{
@@ -628,7 +639,9 @@ class EditorCommands {
     'sampleSelection': (c) => c.editor.selective.startSampling(),
     'copyPhoto': (c) => c.editor.exporter.copyPhoto(),
     'copySettings': (c) => c.actions.copySettings(),
-    'pasteSettings': (c) => c.editor.presets.paste(),
+    'pasteSettings': (c) => c.editor.library.open
+        ? c.actions.pasteInLibrary?.call()
+        : c.editor.presets.paste(),
     'savePreset': (c) => c.actions.savePreset(),
     'managePresets': (c) => c.actions.managePresets(),
     'importLooks': (c) => c.actions.importLooks(),

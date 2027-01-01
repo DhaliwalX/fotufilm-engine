@@ -394,11 +394,11 @@ class PickedBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = Palette.of(context);
     return LayoutBuilder(builder: (context, constraints) {
-      final narrow = constraints.maxWidth < 720;
+      final narrow = constraints.maxWidth < 900;
       final line = Container(
           width: 1,
           height: 26,
-          margin: const EdgeInsets.symmetric(horizontal: 10),
+          margin: EdgeInsets.symmetric(horizontal: narrow ? 4 : 10),
           color: palette.border);
       return Center(
         child: Container(
