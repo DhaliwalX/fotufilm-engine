@@ -506,6 +506,10 @@ struct EditState: Equatable {
     /// where nobody has measured the camera's (`CameraSpectralProfile.estimated`). The
     /// photograph's own, and no control's; edits saved without it decode false.
     var estimatesCameraColour = true
+    /// Whether an iPhone's ProRAW is developed by the app's own decoder where it has one
+    /// (`RawDecode.developer`), as every other camera RAW is. The photograph's own, and no control's;
+    /// edits saved without it decode false.
+    var developsProRAW = true
     /// Digital Denoise: how much of the sensor's noise a camera RAW's decode takes out, from 0 to 1
     /// (`RawDecode.Recipe.noiseRemoval`). The film's grain comes after it and is not its business.
     var digitalDenoise = 0.7

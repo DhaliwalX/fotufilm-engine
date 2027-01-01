@@ -197,6 +197,7 @@ enum FilmRender {
         var estimatesCameraColour: Bool
         var digitalDenoise: Double
         var cleansBrightened: Bool
+        var developsProRAW: Bool
         var brightensNoise: Bool
 
         init(state: EditState, longEdge: Int?,
@@ -221,6 +222,7 @@ enum FilmRender {
             estimatesCameraColour = state.estimatesCameraColour
             digitalDenoise = state.digitalDenoise
             cleansBrightened = state.cleansBrightened
+            developsProRAW = state.developsProRAW
             brightensNoise = state.brightensNoise
         }
     }
@@ -552,6 +554,7 @@ enum FilmRender {
                                   correctingLens: lens.supersedesDecoder || !state.rawCorrections
                                       ? false : nil,
                                   rebuildingHighlights: state.rebuildHighlights,
+                                  developingProRAW: state.developsProRAW,
                                   removingNoise: Float(state.digitalDenoise),
                                   isBrightened: state.brightensNoise || isRaisedFar,
                                   isFinal: isFinal || longEdge == nil || requestedViewport != nil,
@@ -1904,6 +1907,7 @@ struct PhotoSource: @unchecked Sendable {
         private var pictures: [(development: RawDecode.Development, made: RawDecode.Picture?)] = []
         private var matrix: [Float]?
         private var rebuiltHighlights = true
+        private var developedProRAW = true
         private let noteLock = NSLock()
         private var ownDecoderWasUsed: Bool?
 
@@ -1919,10 +1923,12 @@ struct PhotoSource: @unchecked Sendable {
             }
         }
 
-        /// Nil where there is no such decoder, or it left the file to Core Image. Where
-        /// `rebuildsHighlights` is nil either will do, and it is as in the last picture.
+        /// Nil where there is no such decoder, or it left the file to Core Image, or the file is a
+        /// ProRAW and `developsProRAW` is false. Where that or `rebuildsHighlights` is nil either
+        /// will do, and it is as in the last picture.
         func image(_ data: Data, hint: String?, longEdge: Int?, correctsLens: Bool?,
-                   rebuildsHighlights: Bool?, noiseRemoval: Float, isBrightened: Bool,
+                   rebuildsHighlights: Bool?, developsProRAW: Bool?,
+                   noiseRemoval: Float, isBrightened: Bool,
                    isFinal: Bool) -> RawDecode.Picture? {
             guard let developer = RawDecode.developer else { return nil }
             lock.lock()
@@ -1935,7 +1941,8 @@ struct PhotoSource: @unchecked Sendable {
                                               recipe: .init(correctsLens: correctsLens))
                 developments.append((correctsLens, known))
             }
-            guard var wanted = known else { return nil }
+            developedProRAW = developsProRAW ?? developedProRAW
+            guard var wanted = known, developedProRAW || !wanted.isProcessed else { return nil }
             wanted.isFinal = isFinal
             rebuiltHighlights = rebuildsHighlights ?? rebuiltHighlights
             wanted.rebuildsHighlights = rebuiltHighlights
@@ -2171,6 +2178,7 @@ struct PhotoSource: @unchecked Sendable {
                  decodeMode: DecodeMode = .expandedHDR,
                  correctingLens: Bool? = nil,
                  rebuildingHighlights: Bool? = nil,
+                 developingProRAW: Bool? = nil,
                  removingNoise: Float = RawDecode.usualNoiseRemoval,
                  isBrightened: Bool = false,
                  isFinal: Bool = false,
@@ -2183,6 +2191,7 @@ struct PhotoSource: @unchecked Sendable {
                   let own = developed.image(data, hint: rawHint, longEdge: longEdge,
                                             correctsLens: correctingLens,
                                             rebuildsHighlights: rebuildingHighlights,
+                                            developsProRAW: developingProRAW,
                                             noiseRemoval: removingNoise,
                                             isBrightened: isBrightened, isFinal: isFinal) {
             developed.note(usedOwnDecoder: true, isFinal: isFinal)

@@ -144,13 +144,21 @@ public enum NegativeScanImport {
     private static func developed(_ data: Data, as filter: CIRAWFilter,
                                   targetLongEdge: Int?) -> CIImage? {
         let target = targetLongEdge.flatMap { $0 > 0 ? $0 : nil }
-        guard let developer = RawDecode.developer, !filter.isLocalToneMapSupported,
-              let description = filter.outputImage?.debugDescription,
-              let development = RawDecode.Development(
-                description: description, size: filter.nativeSize, orientation: filter.orientation,
-                baselineExposure: 0, correctsLens: false,
-                recipe: .init(targetLongEdge: target, correctsLens: false,
-                              recoversHighlights: false, noiseRemoval: 0)),
+        let recipe = RawDecode.Recipe(targetLongEdge: target, correctsLens: false,
+                                      recoversHighlights: false, noiseRemoval: 0)
+        func development() -> RawDecode.Development? {
+            if filter.isLocalToneMapSupported {
+                var reading = RawDecode.reader?(data)
+                reading?.baselineExposure = 0
+                return reading.flatMap { .init(reading: $0, recipe: recipe) }
+            }
+            return filter.outputImage.flatMap {
+                .init(description: $0.debugDescription, size: filter.nativeSize,
+                      orientation: filter.orientation, baselineExposure: 0, correctsLens: false,
+                      recipe: recipe)
+            }
+        }
+        guard let developer = RawDecode.developer, let development = development(),
               let image = developer(data, development)?.image else { return nil }
         guard let target, max(image.extent.width, image.extent.height) > CGFloat(target) + 0.5
         else { return image }
