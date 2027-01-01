@@ -553,7 +553,9 @@ export function configurationFor(pack, rung, width, height, frameSizeSlot) {
 /// Pixels a kernel run may cover, apron included. The GPU kernel keeps dozens of intermediates
 /// of the region's size alive at once, and a browser's adapter is not asked for more than a few
 /// gigabytes; the CPU kernel holds the thread for the length of the run.
-const TILE_BUDGET = { webgpu: 6_000_000, simd: 2_000_000 }
+// WebGPU's budget holds a 5K screen's preview (3934 px, 10.3 MP) as one tile, so its input can stay
+// on the device between frames (decodeRegion); the device's buffer limits are the adapter's.
+const TILE_BUDGET = { webgpu: 12_000_000, simd: 2_000_000 }
 const MIN_TILE_SIDE = 64
 
 /// Cuts a frame into the tiles it develops as. Each tile is an interior rectangle of finished
