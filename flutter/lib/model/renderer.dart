@@ -89,6 +89,9 @@ class Renderer {
       };
   static int get _draftEdge => _phone ? phoneInteractiveEdge : interactiveEdge;
 
+  /// A glance's: larger than a slider's, since it stands alone until the full size comes.
+  static const glanceEdge = 1600;
+
   /// The longest preview develop; past it the detail layer carries the resolution.
   static const maxPreviewEdge = 4096;
 
@@ -97,6 +100,7 @@ class Renderer {
   bool _draft = false;
   bool _dirty = false;
   bool _interactive = false;
+  bool _glancing = false;
   Timer? _background;
   Timer? _deferred;
 
@@ -115,6 +119,9 @@ class Renderer {
   /// Reactive indicator of active render work (foreground or background) so the toolbar
   /// loader updates without rebuilding the full editor tree.
   final ValueNotifier<bool> working = ValueNotifier(false);
+
+  /// Whether the picture on show is not yet the one asked for, at its full size.
+  final ValueNotifier<bool> behind = ValueNotifier(false);
 
   void _syncWorking() {
     final active = _running || _dirty;
@@ -150,12 +157,15 @@ class Renderer {
   bool off = false;
 
   /// Asks for the picture to follow the edit or the view. `interactive` while a control moves.
-  void schedule({bool interactive = false}) {
+  /// With `glance`, a look at another film among many: a window so large that the picture takes a
+  /// while shows it smaller first.
+  void schedule({bool interactive = false, bool glance = false}) {
     _deferred?.cancel();
     _deferred = null;
     if (off) return;
     _interactive = interactive;
-    _dirty = true;
+    _glancing = glance;
+    _dirty = behind.value = true;
     _syncWorking();
     _background?.cancel();
     if (_running) {
@@ -196,6 +206,13 @@ class Renderer {
         final interactive = _interactive;
         _foreground = true;
         try {
+          if (_glancing) {
+            _glancing = false;
+            if (presenter != null && _previewEdge(doc, false) > glanceEdge * 1.25) {
+              await _preview(doc, true, glance: true);
+              if (_dirty) continue;
+            }
+          }
           _draft = interactive;
           await _preview(doc, interactive);
           _draft = false;
@@ -209,7 +226,7 @@ class Renderer {
         }
       }
     } finally {
-      _running = false;
+      _running = behind.value = false;
       _syncWorking();
     }
     _background = Timer(const Duration(milliseconds: 110), _runBackground);
@@ -298,15 +315,16 @@ class Renderer {
         draft: draft,
       );
 
-  /// What a shown picture is developed from: the edit, the active engine, and the view's options,
-  /// or the edit the options carry instead (the crop tool's, without the crop).
+  /// The edit a shown picture is developed with: the photograph's, or the one the options carry
+  /// instead (the crop tool's, without the crop, or a film's being tried).
+  static Json _editShown(PhotoDocument doc, Json options) => (options['edit'] as Json?) ?? doc.edit;
+
+  /// What a shown picture is developed from: that edit, the active engine, and the view's other
+  /// options.
   String _signature(PhotoDocument doc, Json options) {
-    final base = options.isEmpty
-        ? jsonEncode(doc.edit)
-        : options.containsKey('edit')
-            ? jsonEncode(options)
-            : '${jsonEncode(doc.edit)}${jsonEncode(options)}';
-    return '${host.activeRenderEngine}|$base';
+    final others = Json.of(options)..remove('edit');
+    return '${host.activeRenderEngine}|${jsonEncode(_editShown(doc, options))}'
+        '${others.isEmpty ? '' : jsonEncode(others)}';
   }
 
   /// What `doc` shows once its edit is developed, for a frame's `signature` to be held against.
@@ -321,18 +339,20 @@ class Renderer {
   /// The presenter's scope: frames for the crop tool, a stage, or another orientation never
   /// auto-swap behind Dart's back before layout and spring transforms rebase together.
   static String _scope(PhotoDocument doc, Json options) {
-    final edit = (options['edit'] as Json?) ?? doc.edit;
+    final edit = _editShown(doc, options);
     final rot = (((edit['rotation'] as num?) ?? 0).toInt() % 4 + 4) % 4;
     final flip = edit['flip'] == true ? 1 : 0;
     return 'photo:${doc.handle}|${options['cropMode'] == true ? 'crop' : 'photo'}|${options['stage'] ?? ''}|o$rot$flip';
   }
 
-  Future<void> _preview(PhotoDocument doc, bool interactive) async {
+  Future<void> _preview(PhotoDocument doc, bool interactive, {bool glance = false}) async {
     final options = host.renderOptions(doc);
     final signature = _signature(doc, options);
     if (!interactive) _pace.settle();
-    final edge = _previewEdge(doc, interactive, whole: options.containsKey('printFrame'));
-    final effectiveEdit = (options['edit'] as Json?) ?? doc.edit;
+    final whole = options.containsKey('printFrame');
+    final edge =
+        glance ? glanceEdge : _previewEdge(doc, interactive, whole: whole);
+    final effectiveEdit = _editShown(doc, options);
     final shown = _Shown(
       developedSize(doc, options),
       options['cropMode'] == true,
@@ -351,7 +371,7 @@ class Renderer {
         return;
       }
       final request = {
-        ..._request(doc, doc.edit, maxEdge: edge, draft: interactive),
+        ..._request(doc, effectiveEdit, maxEdge: edge, draft: interactive),
         ...options,
         if (options['maxEdge'] case final int limit) 'maxEdge': _playEdge(doc, limit),
       };
@@ -363,7 +383,7 @@ class Renderer {
       });
       doc..shownRequest = request..shownAnswer = answer.json;
       if (answer.json case {'width': final int w, 'height': final int h, 'elapsed': final num ms}
-          when interactive) {
+          when interactive && !glance) {
         _pace.note(w, h, ms.toDouble());
       }
       await _place(doc, answer, 'preview', signature, shown: shown);
@@ -373,7 +393,7 @@ class Renderer {
       // its original only while comparing, and as pixels, which need no PNG around each frame.
       final plays = engine.opensPaths && options['previewQuality'] == 'playback';
       final request = {
-        ..._request(doc, doc.edit, maxEdge: edge, draft: interactive),
+        ..._request(doc, effectiveEdit, maxEdge: edge, draft: interactive),
         ...options,
         if (plays)
           if (options['maxEdge'] case final int limit) 'maxEdge': _playEdge(doc, limit),
@@ -475,7 +495,7 @@ class Renderer {
       final (vpW, vpH) = view.pixelSize(photo, atScale: scale);
       final px = _PixelRect(region.left * dpr, region.top * dpr, region.width * dpr, region.height * dpr);
       final answer = await engine.call('render', {
-        ..._request(doc, doc.edit),
+        ..._request(doc, _editShown(doc, options)),
         ...options,
         'original': false,
         'viewport': {
@@ -509,7 +529,7 @@ class Renderer {
     final (vpW, vpH) = view.pixelSize(photo, atScale: scale);
     final px = _PixelRect(region.left * dpr, region.top * dpr, region.width * dpr, region.height * dpr);
     final answer = await engine.call('render', {
-      ..._request(doc, doc.edit),
+      ..._request(doc, _editShown(doc, options)),
       ...options,
       'original': true,
       'viewport': {
@@ -586,7 +606,7 @@ class Renderer {
         doc.compareVogelImage != null) {
       return;
     }
-    final request = {..._request(doc, doc.edit, maxEdge: edge, draft: interactive), ...options};
+    final request = {..._request(doc, _editShown(doc, options), maxEdge: edge, draft: interactive), ...options};
     final halideAnswer = await engine.call('render', {
       ...request,
       'renderEngine': 'halide',
@@ -670,7 +690,7 @@ class Renderer {
     }
     final px = _PixelRect(region.left * dpr, region.top * dpr, region.width * dpr, region.height * dpr);
     final baseRequest = {
-      ..._request(doc, doc.edit),
+      ..._request(doc, _editShown(doc, options)),
       ...options,
       'original': true,
       if (doc.originalKey != null) 'haveOriginal': doc.originalKey,
@@ -848,6 +868,9 @@ class Renderer {
         );
       }
       host.rendered();
+    } on FotufilmCancelled {
+      // The shown picture came first: the row develops after it.
+      rethrow;
     } catch (_) {
       // The row keeps what it showed.
     }

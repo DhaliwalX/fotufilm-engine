@@ -15,6 +15,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 
 import '../app/environment.dart';
 import '../engine/engine.dart';
+import 'desk.dart' show photoCount;
 import 'edit.dart';
 import 'editor.dart';
 import 'export_sizes.dart';
@@ -530,6 +531,8 @@ class ExportTool {
       {void Function()? onStarted}) async {
     final engine = _engine;
     if (engine == null) return null;
+    // Another export's notice is not about this one.
+    saved = null;
     final job = ExportJob._(title, handles, work);
     if (!engine.exportsInBackground) {
       return _run<SavedExport?>(title, () async {
@@ -777,7 +780,7 @@ class ExportTool {
       'directory': destination.path,
     };
     _remember(batch: true);
-    return _queue('${items.length} photos', [for (final d in docs) d.handle], (engine, job) async {
+    return _queue(photoCount(items.length), [for (final d in docs) d.handle], (engine, job) async {
       _report(job, 'Preparing export', 0);
       final (answer, folder) = await _written(destination, partial: true,
           () => engine.callInBackground('exportBatch', request, (progress) {
@@ -806,7 +809,7 @@ class ExportTool {
       if (problems.isNotEmpty) editor.showError(problems.join(' '));
       if (written.isEmpty) return null;
       return SavedExport(
-        filename: '${written.length} photos',
+        filename: photoCount(written.length),
         path: written.first['path'] as String,
         count: written.length,
         directory: folder ?? answer.json['directory'] as String? ?? destination.path,

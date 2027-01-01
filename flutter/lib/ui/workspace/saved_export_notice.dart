@@ -19,7 +19,8 @@ class SavedExportNotice extends StatelessWidget {
     final saved = editor.exporter.saved;
     if (saved == null) return const SizedBox.shrink();
     return Positioned(
-        bottom: 24,
+        // Over the library, clear of the picked photos' bar.
+        bottom: editor.library.open ? 88 : 24,
         left: 16,
         right: 16,
         child: Appear(key: ValueKey(saved), rise: 8, child: _saved(context, saved)));

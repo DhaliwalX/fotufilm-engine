@@ -93,7 +93,7 @@ class EditorShortcuts {
           editor.negatives.leaveArea();
           if (editor.printTiming.activeTool) editor.printTiming.cancel();
         }),
-      LogicalKeyboardKey.keyH when alone => handled(editor.toggleHistogram),
+      LogicalKeyboardKey.keyH when alone && active => handled(editor.toggleHistogram),
       LogicalKeyboardKey.keyC when alone && active => handled(() => editor.setPanel(Panel.crop)),
       LogicalKeyboardKey.digit0 || LogicalKeyboardKey.numpad0 when alone && active =>
         handled(() => editor.glideZoom(null)),
@@ -124,6 +124,7 @@ List<(String, String)> shortcutRows(EditorModel editor, {bool? mac}) {
   String label(String keys) => shortcutLabel(keys, mac: apple);
   return [
     ('Open images', label('⌘O')),
+    ('Photo library', 'L'),
     ('Export', label('⌘E')),
     ('Undo', label('⌘Z')),
     ('Redo', label('⇧⌘Z')),

@@ -1492,7 +1492,7 @@ export class VogelWebGpuDeveloper {
     slots[SLOT.COUPLER_RG_SCALE] = clamp(Number(profile.couplerRedGreen ?? controls.couplerRedGreen ?? 1.0), 0, 3);
     slots[SLOT.COUPLER_GB_SCALE] = clamp(Number(profile.couplerGreenBlue ?? controls.couplerGreenBlue ?? 1.0), 0, 3);
     slots[SLOT.CHROMATIC_FRINGE_AMT] = clamp(Number(profile.chromaticFringeAmount ?? controls.chromaticFringeAmount ?? 0), 0, 1);
-    slots[SLOT.CHROMATIC_FRINGE_MM] = (Number(profile.chromaticFringeRadius ?? controls.chromaticFringeRadius ?? 0) || 0) * 0.001;
+    slots[SLOT.CHROMATIC_FRINGE_MM] = (Number(profile.chromaticFringeRadius ?? controls.chromaticFringeRadius ?? 100) || 0) * 0.001;
     slots[SLOT.CURVE_SHIFT_R] = curveShift[0];
     slots[SLOT.CURVE_SHIFT_G] = curveShift[1];
     slots[SLOT.CURVE_SHIFT_B] = curveShift[2];

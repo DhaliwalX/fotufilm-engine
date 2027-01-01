@@ -172,16 +172,64 @@ void main() {
       expect(editor.crop.cropSize, const Size(3375, 6000));
     });
 
-    test('rotating starts a rectangle over and flipping keeps it', () {
-      editor.crop.setRatio('1:1');
-      editor.crop.flip();
-      expect(editor.edit['flip'], isTrue);
-      expect(editor.edit['ratio'], '1:1');
+    test('rotating and flipping keep the crop on what it framed', () {
+      editor.crop.setRatio('3:2');
+      editor.crop.setCrop(rectangleCrop(.1, .2, .7, .5));
+      editor.crop.rotateLeft();
+      expect((editor.edit['rotation'], editor.edit['ratio']), (1, '3:2'));
+      expectPoints(editor.crop.points, rectangleCrop(.2, .3, .5, .9));
+      expect(editor.crop.cropSize, const Size(1200, 3600));
+      editor.crop.rotateRight();
+      expect(editor.edit['crop'], cropJson(rectangleCrop(.1, .2, .7, .5)));
+      editor.crop.rotateRight();
+      expectPoints(editor.crop.points, rectangleCrop(.5, .1, .8, .7));
+      // All the way round, it is the very same crop.
+      for (var i = 0; i < 3; i++) {
+        editor.crop.rotateRight();
+      }
+      expect(editor.edit['rotation'], 0);
+      expect(editor.edit['crop'], cropJson(rectangleCrop(.1, .2, .7, .5)));
       // Visually turning a mirrored frame 90° left increments stored rotation in reverse (0 → 3).
+      editor.crop.flip();
       editor.crop.rotateLeft();
       expect(editor.edit['rotation'], 3);
+      expectPoints(editor.crop.points, rectangleCrop(.2, .1, .5, .7));
+      // An untouched frame stays untouched.
+      editor.crop.reset();
+      editor.crop.rotateLeft();
       expect(editor.edit['crop'], fullCrop());
       expect(editor.edit['ratio'], 'free');
+    });
+
+    test('what is placed on the picture moves with it', () {
+      editor.change({
+        'straighten': 4,
+        'perspectiveV': 10,
+        'perspectiveH': -5,
+        'meterRegion': [.1, .2, .3, .4],
+        'selective': {'kind': 'subject', 'point': [.25, .75]},
+        'printFrameFraming': [.5, 0],
+      });
+      final before = editor.edit;
+      List<Object?> placed() => [
+            for (final key in ['straighten', 'perspectiveV', 'perspectiveH', 'meterRegion'])
+              editor.edit[key],
+            (editor.edit['selective'] as Map)['point'],
+            editor.edit['printFrameFraming'],
+          ];
+      final start = placed();
+      editor.crop.rotateLeft();
+      expect(placed(), [4, -5, -10, [.2, .6, .4, .3], [.75, .75], [0, -.5]]);
+      editor.crop.rotateRight();
+      expect(placed(), start);
+      editor.crop.flipHorizontal();
+      expect(placed(), [-4, 10, 5, [.6, .2, .3, .4], [.75, .75], [-.5, 0]]);
+      editor.crop.flipHorizontal();
+      editor.crop.flipVertical();
+      expect(placed(), [-4, -10, -5, [.1, .4, .3, .4], [.25, .25], [.5, 0]]);
+      editor.crop.flipVertical();
+      expect(placed(), start);
+      expect(sameEdit(editor.edit, before), isTrue);
     });
 
     test('each change is one step, and Reset returns the untouched edit', () {

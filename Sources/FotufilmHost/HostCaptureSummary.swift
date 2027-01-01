@@ -11,6 +11,12 @@ struct HostCaptureSummary: Equatable {
     var exposureTime: Double?
     var iso: Double?
 
+    /// The speed a file states. The rating is 65535 where the speed is above what it can hold, and
+    /// ImageIO reads none of a CR3's; it is then in the records Exif 2.3 added.
+    static func speed(rating: Double?, index: Double?, speed: Double?) -> Double? {
+        rating.flatMap { $0 < 65535 ? $0 : nil } ?? index ?? speed
+    }
+
     /// The fields the descriptor carries (`image.capture`), nil for a file that says nothing.
     var descriptor: [String: Any]? {
         var fields: [String: Any] = [:]
@@ -44,7 +50,10 @@ extension HostCaptureSummary {
         focalLength35 = number(kCGImagePropertyExifFocalLenIn35mmFilm)
         fNumber = number(kCGImagePropertyExifFNumber)
         exposureTime = number(kCGImagePropertyExifExposureTime)
-        iso = (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first?.doubleValue
+        iso = Self.speed(
+            rating: (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first?.doubleValue,
+            index: number(kCGImagePropertyExifRecommendedExposureIndex),
+            speed: number(kCGImagePropertyExifISOSpeed))
     }
 }
 #endif

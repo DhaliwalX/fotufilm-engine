@@ -16,7 +16,10 @@ struct PortableThumbnailer: HostThumbnailer {
         }
         defer { ffc_picture_free(&picture) }
         let width = Int(picture.width), height = Int(picture.height)
-        return ([UInt8](UnsafeBufferPointer(start: picture.rgba, count: width * height * 4)), width, height)
+        let drawn = ([UInt8](UnsafeBufferPointer(start: picture.rgba, count: width * height * 4)), width, height)
+        // One this small may be the one a camera left in the file, with bars round it.
+        guard maxEdge <= CameraThumbnail.maxEdge, let shape = CameraThumbnail(url)?.shape else { return drawn }
+        return ThumbnailPixels.withoutBars(drawn, shape: shape) ?? drawn
     }
 }
 #endif

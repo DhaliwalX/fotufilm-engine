@@ -95,6 +95,7 @@ class PhotoStripModel extends ChangeNotifier {
   /// are chosen.
   Future<void> open(List<PhotoFile> files) async {
     if (files.isEmpty) return;
+    editor.library.setOpen(false);
     if (files.any((f) => f.path == null) || !libraryFilesAvailable) return editor.openFiles(files);
     if (files.length > 1) return openRoll(files, shown: files.first.path!);
     final file = files.single, path = file.path!;

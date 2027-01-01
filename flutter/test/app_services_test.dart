@@ -79,17 +79,17 @@ void main() {
   });
 
   group('panel widths', () {
-    test('a narrow window takes room from the inspector first, then the films', () {
-      const asked = (film: 300.0, inspector: 400.0);
-      expect(shownWidths(asked, 2000), (film: 300.0, inspector: 400.0));
-      expect(shownWidths(asked, 1100), (film: 300.0, inspector: 380.0));
+    test('a narrow window takes room from the inspector first, then the folders', () {
+      const asked = (library: 300.0, inspector: 400.0);
+      expect(shownWidths(asked, 2000), (library: 300.0, inspector: 400.0));
+      expect(shownWidths(asked, 1100), (library: 300.0, inspector: 380.0));
       // Each keeps its least width in a window too narrow for all three.
-      expect(shownWidths(asked, 700), (film: 180.0, inspector: 280.0));
+      expect(shownWidths(asked, 700), (library: 180.0, inspector: 280.0));
     });
 
     test('kept widths are bounded, and missing ones take the defaults', () {
-      expect(keptWidths({'film': 1000, 'inspector': 10}), (film: 480.0, inspector: 280.0));
-      expect(keptWidths(null).film, panelBounds(PanelSide.film).initial);
+      expect(keptWidths({'library': 1000, 'inspector': 10}), (library: 480.0, inspector: 280.0));
+      expect(keptWidths(null).library, panelBounds(PanelSide.library).initial);
     });
   });
 

@@ -4,12 +4,25 @@ import Foundation
 /// being edited is decoded, the others show these until they are chosen. The photo library's grid
 /// draws the files of the folders the host reads from these too.
 extension HostService {
+    /// The kept pictures, brought within their limit as the first is asked for.
+    private static let thumbnailCache: ThumbnailCache? = {
+        let cache = ThumbnailCache.shared
+        DispatchQueue.global(qos: .utility).async { cache?.trim() }
+        return cache
+    }()
+
     func thumbnail(_ parameters: [String: Any], payload: UnsafeRawBufferPointer?) throws -> Answer {
         let maxEdge = max(16, min(1024, parameters["maxEdge"] as? Int ?? 256))
         let picture: (pixels: [UInt8], width: Int, height: Int)
         if let path = parameters["path"] as? String, !path.isEmpty {
-            picture = try thumbnail(of: URL(fileURLWithPath: path), maxEdge: maxEdge,
-                                    time: (parameters["time"] as? NSNumber)?.doubleValue)
+            let url = URL(fileURLWithPath: path), time = (parameters["time"] as? NSNumber)?.doubleValue
+            if time == nil, let cache = Self.thumbnailCache {
+                picture = try cache.picture(of: url, maxEdge: maxEdge, packing: HostPlatform.current.thumbnails) {
+                    try thumbnail(of: url, maxEdge: maxEdge)
+                }
+            } else {
+                picture = try thumbnail(of: url, maxEdge: maxEdge, time: time)
+            }
         } else if let payload, payload.count > 0 {
             // Bytes handed over (a photo-library file): read from a private copy, whose extension
             // is the decoders' hint.

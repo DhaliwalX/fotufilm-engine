@@ -494,6 +494,63 @@ void main() {
     expect(editor.documents, hasLength(1));
   });
 
+  test('Measure Roll measures the frames that wait in the strip with the open one', () async {
+    editor = launch(phone: false);
+    final files = [for (final n in ['1.dng', '2.dng', '3.dng']) picked(n)];
+    await editor.strip.openRoll(
+        [for (final f in files) PhotoFile(f.name, path: f.path, negative: true)],
+        shown: files.first.path!);
+    expect((editor.documents.length, editor.negatives.rollFrameCount), (1, 3));
+
+    await editor.negatives.measureRoll();
+    expect(editor.error, isNull);
+    Map? rollOfShown() => (editor.edit['negative'] as Map)['roll'] as Map?;
+    expect(rollOfShown()?['frames'], 3);
+
+    // A waiting frame opens balanced on what the roll measured.
+    await editor.strip.choose(editor.strip.items[2]);
+    expect(editor.active!.name, '3.dng');
+    expect(rollOfShown()?['frames'], 3);
+    // Selective is not for a negative printed as a film.
+    expect(editor.selective.canSample, isFalse);
+  });
+
+  test('the library opens what is there, closes over it, and follows its folder', () async {
+    editor = launch(phone: false);
+    final a = picked('a.jpg'), b = picked('b.jpg');
+    final library = editor.library..setOpen(true);
+    library.addFolder('${scratch.path}/picked');
+    Future<void> read() async {
+      while (library.folders.single.status == 'scanning') {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    }
+
+    await read();
+    final photos = library.folders.single.photos;
+    expect(photos, hasLength(2));
+
+    // A photo gone from the disk opens nothing in its place.
+    File(b.path!).deleteSync();
+    await library.openPhotos([photos.firstWhere((p) => p.name == 'b.jpg')]);
+    expect((library.open, library.error, editor.documents.length),
+        (true, 'b.jpg is no longer in its folder.', 0));
+    await read();
+    expect([for (final p in library.folders.single.photos) p.name], ['a.jpg']);
+
+    // Opening a file from outside shows it, not the library over it.
+    await editor.strip.open([a]);
+    expect((library.open, editor.active?.name), (false, 'a.jpg'));
+
+    // A file that came while the library was closed is there when it opens.
+    picked('c.jpg');
+    library.setOpen(true);
+    for (var i = 0; i < 200 && library.folders.single.photos.length < 2; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect([for (final p in library.folders.single.photos) p.name], unorderedEquals(['a.jpg', 'c.jpg']));
+  });
+
   test('phone roll actions work when only one frame of the roll is open', () async {
     final first = await keepScan('1.dng');
     final second = await keepScan('2.dng');

@@ -1,14 +1,10 @@
-// The left sidebar in negative scanning mode: shows the library's directories just like the
-// gallery view, without film rows or presets. Selecting a folder or subfolder opens its roll in
-// the editor directly; selecting All Photos returns to the gallery.
+// The library's folders beside a scanned negative, or in the compact layout's dock: the folder of
+// the negative on show is marked, a folder of negatives opens its roll in the editor, and the rest
+// is shown in the library.
 import 'package:flutter/widgets.dart';
 
 import '../../../model/editor.dart';
-import '../../../model/library_files.dart';
 import '../../../model/library_model.dart';
-import '../../theme/theme.dart';
-import '../panel_layout.dart';
-import 'library_dialogs.dart';
 import 'library_folders.dart';
 
 class NegativeFoldersPanel extends StatefulWidget {
@@ -49,10 +45,12 @@ class _NegativeFoldersPanelState extends State<NegativeFoldersPanel> {
     if (mounted) setState(() {});
   }
 
-  /// Resolves the library folder & subfolder containing the currently open negative, if any.
+  static const LibraryScope _none = (folderId: '', path: '');
+
+  /// The folder the negative on show is in, if the library has it.
   LibraryScope _activeScope() {
     final activePath = widget.editor.active?.path;
-    if (activePath == null) return (folderId: '', path: '');
+    if (activePath == null) return _none;
     LibraryFolder? best;
     for (final f in library.folders) {
       if (activePath.startsWith('${f.path}/') &&
@@ -60,95 +58,31 @@ class _NegativeFoldersPanelState extends State<NegativeFoldersPanel> {
         best = f;
       }
     }
-    if (best == null) return (folderId: '', path: '');
+    if (best == null) return _none;
     final rel = activePath.substring(best.path.length + 1);
     final slash = rel.lastIndexOf('/');
     final dir = slash < 0 ? '' : rel.substring(0, slash);
     return (folderId: best.id, path: dir);
   }
 
-  Future<void> _select(LibraryScope scope) async {
-    if (scope.folderId == allFolders) {
-      library.setOpen(true);
-      return;
-    }
-    final current = _activeScope();
-    if (scope.folderId == current.folderId && scope.path == current.path) return;
+  void _select(LibraryScope scope) {
+    if (scope == _activeScope()) return;
     final folder = library.folderById(scope.folderId);
-    if (folder == null) return;
+    if (folder == null || !folder.negative) return library.show(scope);
+    // The folder's own frames, or without any those of the folders in it.
     final direct = [for (final p in folder.photos) if (p.directory == scope.path) p];
-    final candidates = direct.isNotEmpty
-        ? sortedPhotos([direct], library.records, 'name')
-        : filteredPhotos(
-            sortedPhotos([folder.photos], library.records, 'name'),
-            library.records,
-            path: scope.path,
-          );
-    if (candidates.isNotEmpty) {
-      await library.openPhotos([candidates.first]);
-    } else {
-      library.setOpen(true);
-    }
-  }
-
-  Future<void> _addFolder({required bool negative}) async {
-    final String? path;
-    try {
-      path = await chooseFolder();
-    } catch (e) {
-      library.showError(fileProblem(e));
-      return;
-    }
-    if (path == null) return;
-    library.addFolder(path, negative: negative);
-  }
-
-  void _confirmRemove(LibraryFolder folder) => showConfirmDialog(
-        context,
-        title: 'Remove “${folder.name}”?',
-        body: 'Fotufilm forgets this folder with its ratings and saved edits. '
-            'The files themselves are not changed.',
-        action: 'Remove',
-        onConfirm: () => library.removeFolder(folder.id),
-      );
-
-  void _confirmResetEdits(LibraryFolder folder, String path) {
-    final name = path.isEmpty ? folder.name : path.split('/').last;
-    showResetDirectoryEditsDialog(
-      context,
-      name: name,
-      onConfirm: () => library.resetDirectoryEdits(folder.id, path: path),
-    );
+    final roll = sortedPhotos([if (direct.isEmpty) folder.photos else direct], library.records, 'name');
+    final frames =
+        direct.isEmpty ? filteredPhotos(roll, library.records, path: scope.path) : roll;
+    frames.isEmpty ? library.show(scope) : library.openPhotos([frames.first]);
   }
 
   @override
-  Widget build(BuildContext context) {
-    final editor = widget.editor;
-    if (!editor.filmOpen && !editor.layout.compact) {
-      return ColoredBox(
-        color: Palette.of(context).panel,
-        child: Column(children: [
-          Container(
-            height: 39,
-            alignment: Alignment.center,
-            child: FilmSidebarToggle(editor: editor),
-          ),
-        ]),
+  Widget build(BuildContext context) => LibraryFolders(
+        library: library,
+        scope: _activeScope(),
+        onSelect: _select,
+        imports: () => libraryImports(widget.editor, library.show),
+        inEditor: true,
       );
-    }
-    final folders = library.folders;
-    final total = folders.fold<int>(0, (sum, f) => sum + f.photos.length);
-    return LibraryFolders(
-      folders: folders,
-      scope: _activeScope(),
-      total: total,
-      onSelect: _select,
-      onAdd: _addFolder,
-      onRescan: library.scan,
-      onRemove: _confirmRemove,
-      onMarkNegative: (f, negative) => library.markNegative(f.id, negative),
-      onResetEdits: _confirmResetEdits,
-      headerTrailing: FilmSidebarToggle(editor: editor),
-    );
-  }
 }

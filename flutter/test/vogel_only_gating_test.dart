@@ -376,9 +376,9 @@ void main() {
     final pos = tester.getCenter(find.byKey(const ValueKey('engine-activity-loader')));
     expect(pos.dx, greaterThan(700));
 
-    // Done: loader disappears immediately.
+    // Done: the loader fades out and is gone.
     editor.renderer!.working.value = false;
-    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('engine-activity-loader')), findsNothing);
   });
 }

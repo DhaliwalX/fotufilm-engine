@@ -117,6 +117,8 @@ enum WindowChannel {
       case "usualWindow":
         (window as? MainFlutterWindow)?.showUsual()
         result(nil)
+      case "reducesMotion":
+        result(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
       case "takeOpenedFiles":
         result(OpenedFiles.shared.take(listening: channel))
       case "samplePhoto":
@@ -154,6 +156,13 @@ enum WindowChannel {
       default:
         result(FlutterMethodNotImplemented)
       }
+    }
+    // Flutter does not hear of Reduce Motion on macOS.
+    NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
+    ) { _ in
+      channel.invokeMethod("reducesMotion",
+                           arguments: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
   }
 }

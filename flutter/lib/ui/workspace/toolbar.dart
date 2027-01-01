@@ -4,7 +4,7 @@
 // Windows it is the titlebar: its empty space drags the window.
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
@@ -15,7 +15,7 @@ import '../../app/touch_scale.dart' show mobilePlatform;
 import '../../model/app_dialogs.dart';
 import '../../model/editor.dart';
 import '../../model/library_files.dart' show libraryFilesAvailable;
-import '../../model/negative_document.dart' show isNegative;
+import '../../model/negative_document.dart' show isNegative, offersPanel;
 import '../../model/presets.dart' show pasteTitle;
 import '../kit/kit.dart';
 import '../theme/theme.dart';
@@ -53,13 +53,27 @@ class EditorToolbar extends StatelessWidget {
             const SizedBox(width: 8),
             // A browser reads no folders, so it has no library.
             if (libraryFilesAvailable) _LibraryButton(editor: editor),
+            SpringSlot(
+              child: !editor.library.open &&
+                      (isNegative(editor.edit)
+                          ? libraryFilesAvailable
+                          : editor.filmsBeside && editor.active != null)
+                  ? QuietButton(
+                      icon: 'sidebar',
+                      tooltip: '${editor.sidebarOpen ? 'Hide' : 'Show'} '
+                          '${isNegative(editor.edit) ? 'Folders' : 'Films'}',
+                      expanded: editor.sidebarOpen,
+                      onPressed: editor.layout.toggleFilms,
+                    )
+                  : null,
+            ),
             ImportMenu(editor: editor, onImage: commands.actions.open),
           ]),
         ),
         // The library hides the photograph's controls.
         Expanded(child: _whileEditing(_ViewGroup(editor: editor))),
         // A scan session waits while one of its frames is looked at in the editor.
-        if (editor.scan.editing && !editor.library.open) _BackToScanning(editor: editor),
+        _backToScanning(),
         _overLibrary(_EditGroup(commands: commands)),
         // The window's buttons stand over the toolbar's trailing inset (window_buttons.dart).
         if (HostWindow.drawsWindowButtons) const SizedBox(width: Metrics.windowButtonsInset),
@@ -91,18 +105,18 @@ class EditorToolbar extends StatelessWidget {
     ]);
   }
 
-  Widget _whileEditing(Widget child) => Visibility(
-      visible: !editor.library.open,
-      maintainSize: true,
-      maintainAnimation: true,
-      maintainState: true,
-      child: child);
+  Widget _whileEditing(Widget child) =>
+      SpringSwap(shown: !editor.library.open, child: child);
+
+  Widget _backToScanning() => SpringSlot(
+      child: editor.scan.editing && !editor.library.open ? _BackToScanning(editor: editor) : null);
 
   /// The photograph's controls on the right, and Scan in their place over the library, where
   /// cameras can be tethered.
   Widget _overLibrary(Widget controls) => Stack(alignment: Alignment.centerRight, children: [
         _whileEditing(controls),
-        if (editor.library.open && editor.scan.available) _ScanButton(editor: editor),
+        SpringSwap.comes(
+            child: editor.library.open && editor.scan.available ? _ScanButton(editor: editor) : null),
       ]);
 }
 
@@ -150,10 +164,10 @@ class _BackToScanning extends StatelessWidget {
 }
 
 /// Back to Scanning, for tests to press.
-final backToScanningKey = GlobalKey(debugLabel: 'back to scanning');
+const backToScanningKey = ValueKey('back to scanning');
 
 /// The Scan button, for tests to press.
-final scanButtonKey = GlobalKey(debugLabel: 'scan');
+const scanButtonKey = ValueKey('scan');
 
 /// The compact layout's toolbar, one row: the library (where folders can be read) and Add media,
 /// then history, export and More. Zoom gives way to pinching, the panels to the rail below, and the histogram and Reset go
@@ -168,7 +182,7 @@ extension on EditorToolbar {
           if (libraryFilesAvailable) _LibraryButton(editor: editor, size: Metrics.compactTouch),
           ImportMenu(editor: editor, onImage: commands.actions.open, size: Metrics.compactTouch),
           const Spacer(),
-          if (editor.scan.editing && !editor.library.open) _BackToScanning(editor: editor),
+          _backToScanning(),
           _overLibrary(_EditGroup(commands: commands, compact: true)),
           if (HostWindow.drawsWindowButtons) const SizedBox(width: Metrics.windowButtonsInset),
         ]),
@@ -219,7 +233,8 @@ class _ViewGroup extends StatelessWidget {
       final showReadout = !editor.scan.editing &&
           !_crowded(editor.layout.window) &&
           avail >= 395 + extraCompare + extraDebug;
-      return Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+      // On the way to another width of the bar, there may be less room than its controls take.
+      return FittedBox(fit: BoxFit.scaleDown, child: Row(mainAxisSize: MainAxisSize.min, children: [
         QuietButton(
             icon: 'minus',
             tooltip: 'Zoom out',
@@ -292,7 +307,12 @@ class _ViewGroup extends StatelessWidget {
           icon: 'selective',
           tooltip: 'Selective',
           selected: editor.panel == Panel.selective && editor.inspectorOpen,
-          onPressed: !photo || editor.exporting || doc.isMovie ? null : () => open(Panel.selective),
+          onPressed: !photo ||
+                  editor.exporting ||
+                  doc.isMovie ||
+                  !offersPanel(editor.edit, Panel.selective.id)
+              ? null
+              : () => open(Panel.selective),
         ),
         const SizedBox(width: Metrics.toolbarGap),
         QuietButton(
@@ -320,8 +340,8 @@ class _ViewGroup extends StatelessWidget {
           ),
         ],
         // A middling window gives the readout's room to the tools.
-        if (showReadout) PixelReadout(doc: doc),
-      ]);
+        SpringSize(child: showReadout ? PixelReadout(doc: doc) : null),
+      ]));
     });
   }
 }
@@ -455,7 +475,7 @@ class _EditGroup extends StatelessWidget {
     final histogram = QuietButton(
       icon: 'histogram',
       tooltip: 'Histogram (H)',
-      selected: editor.histogramOpen,
+      selected: doc != null && editor.histogramOpen,
       onPressed: doc != null ? editor.toggleHistogram : null,
     );
     // What Undo and Redo will change, as the Edit menu names it.
@@ -474,9 +494,14 @@ class _EditGroup extends StatelessWidget {
         tooltip: 'Reset all edits',
         onPressed: doc != null && !exporting ? editor.resetEdit : null);
     // Exports running in the background (export_progress.dart).
-    final progress = [
-      if (editor.exporter.busy) ...[ExportProgressButton(editor: editor, size: size), gap],
-    ];
+    final progress = SpringSlot(
+      child: editor.exporter.busy
+          ? Row(mainAxisSize: MainAxisSize.min, children: [
+              ExportProgressButton(editor: editor, size: size),
+              gap,
+            ])
+          : null,
+    );
     // A photograph another app sent goes back from the Export dialog (round_trip.dart), so
     // its Export is spelled out.
     final sentBy = editor.roundTrips.of(doc)?.sender;
@@ -505,7 +530,7 @@ class _EditGroup extends StatelessWidget {
     // the rail below opens the panels.
     final loader = _EngineActivityIndicator(editor: editor, size: size, reserveSpace: !compact);
     if (compact) {
-      return Row(mainAxisSize: MainAxisSize.min, children: [loader, undo, redo, ...progress, export, more]);
+      return Row(mainAxisSize: MainAxisSize.min, children: [loader, undo, redo, progress, export, more]);
     }
     return Row(children: [
       loader,
@@ -523,8 +548,8 @@ class _EditGroup extends StatelessWidget {
       gap,
       reset,
       gap,
-      ...progress,
-      export,
+      progress,
+      SpringSize(child: export),
       gap,
       more,
       gap,
@@ -569,22 +594,27 @@ class _EngineActivityIndicator extends StatelessWidget {
             editor.auto.busy ||
             editor.printTiming.busy ||
             editor.crop.autoCropping;
-        if (!active) {
-          return reserveSpace ? SizedBox(width: size, height: size) : const SizedBox.shrink();
-        }
-        return HoverTip(
-          message: editor.status ?? 'Engine working…',
-          child: SizedBox(
-            width: size,
-            height: size,
-            child: const Center(
-              child: ProgressRing(
-                key: ValueKey('engine-activity-loader'),
-                size: 14,
-              ),
-            ),
-          ),
+        final ring = SpringPresence(
+          arriving: Springs.smooth,
+          builder: (context, shown, child) =>
+              FadeTransition(opacity: shown.drive(springUnit), child: child),
+          child: !active
+              ? null
+              : HoverTip(
+                  message: editor.status ?? 'Engine working…',
+                  child: SizedBox(
+                    width: size,
+                    height: size,
+                    child: const Center(
+                      child: ProgressRing(
+                        key: ValueKey('engine-activity-loader'),
+                        size: 14,
+                      ),
+                    ),
+                  ),
+                ),
         );
+        return reserveSpace ? SizedBox(width: size, height: size, child: ring) : ring;
       },
     );
   }
@@ -721,7 +751,9 @@ void showMoreOptions(BuildContext anchor, EditorCommands commands) {
       MenuItem(
         label: 'Selective',
         icon: 'selective',
-        onSelected: imageOnlyDisabled ? null : () => open(Panel.selective),
+        onSelected: imageOnlyDisabled || !offersPanel(editor.edit, Panel.selective.id)
+            ? null
+            : () => open(Panel.selective),
       ),
       MenuItem(
         label: 'Crop',
@@ -763,11 +795,12 @@ void showMoreOptions(BuildContext anchor, EditorCommands commands) {
           icon: 'shortcuts',
           onSelected: () => editor.dialogs.request(AppDialog.shortcuts),
         ),
-      MenuItem(
-        label: 'Browser support',
-        icon: 'help',
-        onSelected: () => editor.dialogs.request(AppDialog.support),
-      ),
+      if (kIsWeb)
+        MenuItem(
+          label: 'Browser support',
+          icon: 'help',
+          onSelected: () => editor.dialogs.request(AppDialog.support),
+        ),
     ],
     legalMenuItems(editor.catalogue),
   ];
