@@ -42,6 +42,9 @@ const whatsNewReleases = [
     WhatsNewItem('fotu.tab.films', 'New Films',
         'Fuji 200, Fuji 400, and five cinema films: Vision3 50D, Vision3 200T, EXR 100T, '
             'Vision 500T and Eterna Vivid 160.'),
+    WhatsNewItem('fotu.ui.photo', 'Cleaner RAW Photos',
+        'Camera RAW files open with less noise, finer detail and fuller highlights.',
+        on: {TargetPlatform.android}),
     WhatsNewItem('fotu.slider.hdrRange.high', 'HDR',
         'Develop highlights brighter than white, and export HDR photos and movies.',
         on: {TargetPlatform.macOS, TargetPlatform.linux}),
