@@ -33,6 +33,7 @@ bool isFolder(String path) => path.startsWith(_root);
 
 /// Whether a file is still there is found when it is read.
 bool isFile(String path) => path.startsWith(_root);
+Future<bool> isThere(String path) async => isFile(path);
 
 String fileProblem(Object error) => error is FotufilmException ? error.message : '$error';
 

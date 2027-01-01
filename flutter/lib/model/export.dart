@@ -20,6 +20,7 @@ import 'edit.dart';
 import 'editor.dart';
 import 'export_sizes.dart';
 import 'file_types.dart';
+import 'recent_exports.dart';
 
 export 'export_sizes.dart';
 
@@ -146,13 +147,21 @@ class ExportJob {
 /// What an export just saved, for the notice: one file, or `count` files in `directory`.
 class SavedExport {
   const SavedExport(
-      {required this.filename, required this.path, this.count, this.directory, this.to});
+      {required this.filename,
+      required this.path,
+      this.count,
+      this.directory,
+      this.to,
+      this.sent = false});
   final String filename, path;
   final int? count;
   final String? directory;
 
   /// The app a photograph was saved back to (round_trip.dart), which the notice names.
   final String? to;
+
+  /// Written for another app ([ExportTool.exportTo]), so not one of the recent exports.
+  final bool sent;
 }
 
 class ExportTool {
@@ -173,6 +182,9 @@ class ExportTool {
 
   /// The last export saved, until it is dismissed.
   SavedExport? saved;
+
+  /// The last exports, which the arrow beside Export lists.
+  late final recent = RecentExports(editor.settings);
 
   /// The still exports in the background, the running one first.
   final List<ExportJob> jobs = [];
@@ -582,6 +594,7 @@ class ExportTool {
 
   SavedExport _show(SavedExport export) {
     saved = export;
+    if (!export.sent) recent.add(export.path, count: export.count);
     editor.notify();
     return export;
   }
@@ -660,7 +673,7 @@ class ExportTool {
         await engine.callInBackground('export', request);
         final kept = await finish?.call() ?? path;
         finished = true;
-        return SavedExport(filename: kept.split('/').last, path: kept, to: to);
+        return SavedExport(filename: kept.split('/').last, path: kept, to: to, sent: true);
       });
       return saved;
     } finally {
