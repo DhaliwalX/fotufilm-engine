@@ -1,0 +1,451 @@
+# Builds the Windows zip and the Linux AppImage, starts each on a clean machine and develops a
+# photograph with it.
+#
+# A release: run it by hand on main with the release's tag and build number. The packages and their
+# checksums go to the draft release of that tag, made if it isn't there. It never publishes one, and
+# never touches one that is published. The Mac's files join the same draft from tools of their own.
+#
+# Everywhere else (a pull request that touches packaging, a push to main) the packages are only
+# kept with the run, so a build that breaks on Windows or Linux shows before release day.
+name: Windows and Linux packages
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, such as v2.0-beta.7 or v2.0. Empty builds without a release.
+        type: string
+      build:
+        description: Build number, higher than every earlier release's. Needed with a tag.
+        type: string
+  push:
+    branches: [main]
+    paths: [Sources/**, film-engine/**, flutter/**, resolve/**, tools/**, version.env, .github/workflows/desktop-release.yml]
+  pull_request:
+    paths:
+      - .github/workflows/desktop-release.yml
+      - flutter/linux/**
+      - flutter/windows/**
+      - flutter/tool/**
+      - resolve/build-linux.sh
+      - tools/*linux*
+      - tools/*windows*
+      - tools/fetch-ffmpeg-headers.sh
+permissions:
+  contents: read
+concurrency:
+  group: desktop-release-${{ inputs.tag || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+env:
+  FOTUFILM_SOURCE_BUILD: '0'
+  FLUTTER_VERSION: '3.50.4'
+  SLANG_VERSION: 2026.23.1
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      marketing: ${{ steps.version.outputs.marketing }}
+      build: ${{ steps.version.outputs.build }}
+      label: ${{ steps.version.outputs.label }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: version
+        env:
+          TAG: ${{ inputs.tag }}
+          BUILD: ${{ inputs.build }}
+        run: |
+          source version.env
+          label="test"
+          if [[ -n "$TAG" ]]; then
+            [[ "$TAG" =~ ^v([0-9]+\.[0-9]+(\.[0-9]+)?)(-([a-z]+\.[0-9]+))?$ ]] || {
+              echo "::error::\"$TAG\" is not a release tag such as v2.0 or v2.0-beta.7"; exit 1; }
+            MARKETING_VERSION="${BASH_REMATCH[1]}"
+            label="${BASH_REMATCH[4]}"
+            if ! [[ "$BUILD" =~ ^[1-9][0-9]*$ ]] || (( BUILD <= CURRENT_PROJECT_VERSION )); then
+              echo "::error::A release needs a build number above $CURRENT_PROJECT_VERSION"
+              exit 1
+            fi
+            CURRENT_PROJECT_VERSION="$BUILD"
+          fi
+          {
+            echo "marketing=$MARKETING_VERSION"
+            echo "build=$CURRENT_PROJECT_VERSION"
+            echo "label=$label"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  # Shaders, films and generated headers, which the Windows build takes ready-made. On a Mac,
+  # because the sample photograph is drawn with Core Graphics.
+  windows-assets:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      SLANG_SHA256: 34b09a55e2c3b1417e11846a259638f178b725c74613b04e863c095016fb21c6
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: KhronosGroup/Vulkan-Headers
+          ref: vulkan-sdk-1.4.350.1
+          path: build/vulkan-headers
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: brew install cmake flatbuffers
+      - name: Slang
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/slang.tar.gz" \
+            "https://github.com/shader-slang/slang/releases/download/v$SLANG_VERSION/slang-$SLANG_VERSION-macos-aarch64.tar.gz"
+          echo "$SLANG_SHA256  $RUNNER_TEMP/slang.tar.gz" | shasum -a 256 -c
+          mkdir "$RUNNER_TEMP/slang"
+          tar -xzf "$RUNNER_TEMP/slang.tar.gz" -C "$RUNNER_TEMP/slang"
+      - run: tools/prepare-windows-engine-assets.sh
+        env:
+          SLANG_ROOT: ${{ runner.temp }}/slang
+          VULKAN_HEADERS: ${{ github.workspace }}/build/vulkan-headers/include
+      - name: Pack
+        run: |
+          COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs -czf windows-assets.tgz \
+            --exclude vogel-build build/windows-assets flutter/assets/generated
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-assets
+          path: windows-assets.tgz
+          retention-days: 3
+
+  windows:
+    needs: [version, windows-assets]
+    # Visual Studio 2022, whose C++ library Swift 6.4's Clang compiles against.
+    runs-on: windows-2022
+    timeout-minutes: 150
+    env:
+      SWIFT_VERSION: 6.4.0
+      SWIFT_SHA256: 76169a85bcba82854a0cd8f9655ffb74b3758d60c35a245457510095f2823c03
+      # Pins the version of every codec library the zip carries.
+      VCPKG_COMMIT: 0cd8f102740ded67d1f23db399054666f3b95c90
+      CODEC_ROOT: C:\vcpkg-fotufilm\installed\x64-windows-release
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-assets
+      - name: Unpack the assets and set the version
+        shell: bash
+        env:
+          MARKETING: ${{ needs.version.outputs.marketing }}
+          BUILD: ${{ needs.version.outputs.build }}
+        run: |
+          tar -xzf windows-assets.tgz
+          printf 'MARKETING_VERSION=%s\nCURRENT_PROJECT_VERSION=%s\n' "$MARKETING" "$BUILD" > version.env
+      - name: Swift
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $installer = "$env:RUNNER_TEMP\swift.exe"
+          curl.exe -fsSL --retry 3 -o $installer "https://download.swift.org/swift-$env:SWIFT_VERSION-release/windows10/swift-$env:SWIFT_VERSION-RELEASE/swift-$env:SWIFT_VERSION-RELEASE-windows10.exe"
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne $env:SWIFT_SHA256) { throw 'Swift checksum mismatch' }
+          $run = Start-Process $installer -ArgumentList '/quiet', '/norestart' -Wait -PassThru
+          if ($run.ExitCode -notin 0, 3010) { throw "The Swift installer failed ($($run.ExitCode))" }
+          Remove-Item $installer
+          # The installer leaves its paths and SDKROOT in the registry, for later sign-ins.
+          foreach ($scope in 'Machine', 'User') {
+            [Environment]::GetEnvironmentVariable('Path', $scope) -split ';' |
+              Where-Object { $_ -match '\\Swift\\' } | Add-Content $env:GITHUB_PATH
+            $sdk = [Environment]::GetEnvironmentVariable('SDKROOT', $scope)
+            if ($sdk) { "SDKROOT=$sdk" | Add-Content $env:GITHUB_ENV }
+          }
+      - run: swift --version; (Get-Command swiftc, clang++).Source; "SDKROOT $env:SDKROOT"
+      - uses: actions/cache/restore@v6
+        id: codecs
+        with:
+          path: C:\vcpkg-fotufilm\installed
+          key: windows-codecs-${{ env.VCPKG_COMMIT }}-1
+      - name: Codec libraries
+        if: steps.codecs.outputs.cache-hit != 'true'
+        run: |
+          git clone -q --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg.git C:\vcpkg-fotufilm
+          Set-Location C:\vcpkg-fotufilm
+          git checkout -q $env:VCPKG_COMMIT
+          .\bootstrap-vcpkg.bat -disableMetrics
+          .\vcpkg.exe install --disable-metrics --clean-after-build --triplet x64-windows-release libraw lcms libjpeg-turbo libpng tiff "libheif[core,libde265]" openexr
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg failed ($LASTEXITCODE)" }
+      - uses: actions/cache/save@v6
+        if: steps.codecs.outputs.cache-hit != 'true'
+        with:
+          path: C:\vcpkg-fotufilm\installed
+          key: ${{ steps.codecs.outputs.cache-primary-key }}
+      - name: Engine
+        run: tools\build-desktop-engine-windows.ps1 -CodecRoot $env:CODEC_ROOT
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: App
+        working-directory: flutter
+        env:
+          MARKETING: ${{ needs.version.outputs.marketing }}
+          BUILD: ${{ needs.version.outputs.build }}
+        run: |
+          # Windows' file version has three parts before the build number.
+          $name = $env:MARKETING
+          while (($name -split '\.').Count -lt 3) { $name += '.0' }
+          flutter build windows --release --build-name $name --build-number $env:BUILD
+          if ($LASTEXITCODE -ne 0) { throw "flutter failed ($LASTEXITCODE)" }
+      - name: Package
+        env:
+          LABEL: ${{ needs.version.outputs.label }}
+        run: |
+          flutter\tool\package-windows.ps1 -CodecRoot $env:CODEC_ROOT -Label $env:LABEL
+          New-Item -ItemType Directory package | Out-Null
+          Copy-Item build\windows-package\*.zip package\Fotufilm-Windows-x86_64.zip
+          $hash = (Get-FileHash package\Fotufilm-Windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD\package\Fotufilm-Windows-x86_64.zip.sha256", "$hash  Fotufilm-Windows-x86_64.zip`n")
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-windows
+          path: package/
+          compression-level: 0
+
+  linux:
+    needs: version
+    runs-on: ubuntu-24.04
+    # The oldest system the AppImage starts on is the one it is built on.
+    container: ubuntu:24.04
+    timeout-minutes: 350
+    env:
+      SWIFT_VERSION: '6.2'
+      SWIFT_SHA256: 8e3d63a3371caad495e694414b9b9a22c5f68c6473077406c7296472a41bc077
+      SLANG_SHA256: 2f62c0dec237609f810f9a0cdec8c1ee70e84c272a98d51f351773ff0657fdea
+      APPIMAGETOOL_VERSION: 1.9.1
+      APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+      LLVM_MAJOR: '22'
+      SLANG_ROOT: /opt/slang
+      CXX: g++
+      DEBIAN_FRONTEND: noninteractive
+      TAR_OPTIONS: --no-same-owner
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: System packages
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            ca-certificates curl git jq unzip xz-utils file gnupg \
+            build-essential clang lld cmake ninja-build pkg-config nasm patchelf squashfs-tools \
+            python3 python3-numpy flatbuffers-compiler libflatbuffers-dev libvulkan-dev \
+            libjpeg-turbo8-dev libpng-dev libtiff-dev libraw-dev liblcms2-dev libopenexr-dev \
+            libheif-dev libheif-plugin-libde265 libcurl4-openssl-dev \
+            libgtk-3-dev liblzma-dev libxml2-dev libncurses6 libedit2 libsqlite3-0 zlib1g-dev >/dev/null
+      - uses: actions/checkout@v7
+      - name: Set the version
+        env:
+          MARKETING: ${{ needs.version.outputs.marketing }}
+          BUILD: ${{ needs.version.outputs.build }}
+        run: |
+          git config --global --add safe.directory '*'
+          printf 'MARKETING_VERSION=%s\nCURRENT_PROJECT_VERSION=%s\n' "$MARKETING" "$BUILD" > version.env
+          echo "HALIDE_PIN=$(git ls-tree HEAD third_party/Halide | awk '{print $3}')" >> "$GITHUB_ENV"
+
+      # The CUDA and Vulkan kernels take over an hour, and change only with these sources.
+      - uses: actions/cache/restore@v6
+        id: kernels
+        with:
+          path: build/halide-linux-x86_64
+          key: linux-kernels-${{ env.HALIDE_PIN }}-llvm${{ env.LLVM_MAJOR }}-${{ hashFiles('Sources/FotufilmHalide/**', 'tools/generate_halide_*.cpp', 'tools/generate-halide-aot-linux.sh', 'tools/aot-release.py', 'tools/build-halide-linux.sh', 'tools/halide-*.patch') }}
+      - uses: actions/cache/restore@v6
+        id: halide
+        if: steps.kernels.outputs.cache-hit != 'true'
+        with:
+          path: build/halide-linux-install
+          key: linux-halide-${{ env.HALIDE_PIN }}-llvm${{ env.LLVM_MAJOR }}-${{ hashFiles('tools/build-halide-linux.sh', 'tools/halide-*.patch') }}
+      - name: Halide
+        if: steps.kernels.outputs.cache-hit != 'true' && steps.halide.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/apt.llvm.org.asc
+          echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-$LLVM_MAJOR main" > /etc/apt/sources.list.d/llvm.list
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends "llvm-$LLVM_MAJOR-dev" "libclang-$LLVM_MAJOR-dev" \
+            "liblld-$LLVM_MAJOR-dev" "libpolly-$LLVM_MAJOR-dev" "clang-$LLVM_MAJOR" "lld-$LLVM_MAJOR" >/dev/null
+          git submodule update --init third_party/Halide
+          LLVM_ROOT="/usr/lib/llvm-$LLVM_MAJOR" tools/build-halide-linux.sh
+          rm -rf build/halide-linux-build
+      - uses: actions/cache/save@v6
+        if: steps.kernels.outputs.cache-hit != 'true' && steps.halide.outputs.cache-hit != 'true'
+        with:
+          path: build/halide-linux-install
+          key: ${{ steps.halide.outputs.cache-primary-key }}
+      - name: Kernels
+        if: steps.kernels.outputs.cache-hit != 'true'
+        run: HALIDE_ROOT="$PWD/build/halide-linux-install" tools/generate-halide-aot-linux.sh
+      - uses: actions/cache/save@v6
+        if: steps.kernels.outputs.cache-hit != 'true'
+        with:
+          path: build/halide-linux-x86_64
+          key: ${{ steps.kernels.outputs.cache-primary-key }}
+
+      - name: Swift, Slang and appimagetool
+        run: |
+          fetch() {
+            curl -fsSL --retry 3 -o "$1" "$3"
+            echo "$2  $1" | sha256sum -c
+          }
+          mkdir -p /opt/swift /opt/slang build/appimage
+          fetch /tmp/swift.tgz "$SWIFT_SHA256" \
+            "https://download.swift.org/swift-$SWIFT_VERSION-release/ubuntu2404/swift-$SWIFT_VERSION-RELEASE/swift-$SWIFT_VERSION-RELEASE-ubuntu24.04.tar.gz"
+          tar -xzf /tmp/swift.tgz -C /opt/swift --strip-components=1
+          fetch /tmp/slang.tgz "$SLANG_SHA256" \
+            "https://github.com/shader-slang/slang/releases/download/v$SLANG_VERSION/slang-$SLANG_VERSION-linux-x86_64.tar.gz"
+          tar -xzf /tmp/slang.tgz -C /opt/slang
+          rm /tmp/swift.tgz /tmp/slang.tgz
+          fetch build/appimage/appimagetool-x86_64.AppImage "$APPIMAGETOOL_SHA256" \
+            "https://github.com/AppImage/appimagetool/releases/download/$APPIMAGETOOL_VERSION/appimagetool-x86_64.AppImage"
+          chmod +x build/appimage/appimagetool-x86_64.AppImage
+      - name: Engine
+        run: PATH="/opt/swift/usr/bin:$PATH" tools/build-desktop-engine-linux.sh
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: App
+        working-directory: flutter
+        run: tool/prepare.sh && flutter build linux --release
+      - name: Resolve plug-in
+        run: PATH="/opt/swift/usr/bin:$PATH" resolve/build-linux.sh
+      - name: Package
+        run: |
+          flutter/tool/package-appimage.sh
+          mkdir package
+          source version.env
+          mv "build/appimage/Fotufilm-$MARKETING_VERSION-x86_64.AppImage" package/Fotufilm-Linux-x86_64.AppImage
+          cd package
+          sha256sum Fotufilm-Linux-x86_64.AppImage | tee Fotufilm-Linux-x86_64.AppImage.sha256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-linux
+          path: package/
+          compression-level: 0
+
+  # The packages on machines that built nothing. There is no graphics card, so Vogel draws on Mesa's
+  # software Vulkan: this checks that they start and develop, not how fast.
+  try-windows:
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      VULKAN_RUNTIME_SHA256: 23ce69f32cef3e2799617e2b1776cd0c71030d23a91f8375821cc40d76b185b9
+      MESA_SHA256: e81be9e5990fabc5e528f544b1a2e2f37f70fe098822eb9c70555501f3621287
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: package-windows
+          path: package
+      - name: Software Vulkan
+        run: |
+          function Get-Checked($file, $hash, $url) {
+            curl.exe -fsSL --retry 3 -o $file $url
+            if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $hash) { throw "$url checksum mismatch" }
+          }
+          Set-Location $env:RUNNER_TEMP
+          Get-Checked runtime.zip $env:VULKAN_RUNTIME_SHA256 https://sdk.lunarg.com/sdk/download/1.4.350.0/windows/VulkanRT-X64-1.4.350.0-Components.zip
+          Get-Checked mesa.7z $env:MESA_SHA256 https://github.com/pal1000/mesa-dist-win/releases/download/25.0.7/mesa3d-25.0.7-release-msvc.7z
+          7z x -y runtime.zip -oruntime | Out-Null
+          7z x -y mesa.7z -omesa | Out-Null
+          Copy-Item (Get-ChildItem runtime -Recurse -Filter vulkan-1.dll | Where-Object FullName -match 'x64' | Select-Object -First 1) "$env:SystemRoot\System32\"
+          # In the registry, since the loader ignores its environment variables in an elevated process.
+          $drivers = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+          New-Item -Force $drivers | Out-Null
+          New-ItemProperty -Force $drivers -Name "$env:RUNNER_TEMP\mesa\x64\lvp_icd.x86_64.json" -Value 0 -PropertyType DWord | Out-Null
+      - run: python -m pip install --quiet pillow==12.0.0
+      - name: Develop a photograph
+        run: |
+          (Get-FileHash package\Fotufilm-Windows-x86_64.zip).Hash.ToLower() -eq ((Get-Content package\*.sha256) -split ' ')[0]
+          & "$env:SystemRoot\System32\tar.exe" -xf package\Fotufilm-Windows-x86_64.zip -C $env:RUNNER_TEMP
+          $app = (Get-ChildItem $env:RUNNER_TEMP -Recurse -Filter fotufilm.exe | Select-Object -First 1).FullName
+          python flutter\tool\try-package.py $app tried
+          if ($LASTEXITCODE -ne 0) { throw 'The package does not work' }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tried-windows
+          path: tried/
+          if-no-files-found: ignore
+
+  try-linux:
+    needs: linux
+    runs-on: ubuntu-24.04
+    # Not the system it was built on: Debian's libraries differ, and Ubuntu 24.04's software Vulkan
+    # crashes on Vogel's shaders.
+    container: debian:13
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: A plain desktop's packages
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            ca-certificates git python3-pil xvfb openbox dbus dbus-x11 fonts-dejavu-core adwaita-icon-theme \
+            libgtk-3-0t64 libtiff6 libcurl4t64 libvulkan1 mesa-vulkan-drivers libgl1-mesa-dri \
+            libegl1 libgles2 libglx-mesa0 >/dev/null
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: package-linux
+          path: package
+      - name: Develop a photograph
+        env:
+          DISPLAY: ':7'
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          (cd package && sha256sum -c ./*.sha256)
+          chmod +x package/Fotufilm-Linux-x86_64.AppImage
+          (cd /tmp && "$GITHUB_WORKSPACE/package/Fotufilm-Linux-x86_64.AppImage" --appimage-extract >/dev/null)
+          VK_ICD_FILENAMES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json)"
+          XDG_RUNTIME_DIR="$(mktemp -d)"
+          export VK_ICD_FILENAMES XDG_RUNTIME_DIR
+          Xvfb :7 -screen 0 1600x1000x24 -ac >/dev/null 2>&1 &
+          sleep 3
+          openbox >/dev/null 2>&1 &
+          dbus-run-session python3 flutter/tool/try-package.py /tmp/squashfs-root/AppRun tried
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tried-linux
+          path: tried/
+          if-no-files-found: ignore
+
+  draft:
+    needs: [version, try-windows, try-linux]
+    if: github.event_name == 'workflow_dispatch' && inputs.tag != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+      MARKETING: ${{ needs.version.outputs.marketing }}
+      BUILD: ${{ needs.version.outputs.build }}
+      LABEL: ${{ needs.version.outputs.label }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: package
+      - name: Add the packages to the draft release
+        run: |
+          (cd package && sha256sum -c ./*.sha256)
+          if draft="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            [[ "$draft" == true ]] || { echo "::error::$TAG is already published"; exit 1; }
+          else
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" ${LABEL:+--prerelease} \
+              --title "Fotufilm $MARKETING${LABEL:+ ${LABEL/./ }}" --notes "Build $BUILD."
+          fi
+          gh release upload "$TAG" package/* --clobber
+          gh release view "$TAG" --json url --jq '"Draft: " + .url' >> "$GITHUB_STEP_SUMMARY"
