@@ -2,7 +2,7 @@
 // (desk_view.dart), in rows by month. At its left the photos, the scanned negatives and the
 // library's folders are chosen between; at its right is what the photo clicked says of itself. The
 // desk's filters, size, selection and keyboard focus are kept here; what lies on it, the folders,
-// photos and ratings are the model's (PhotoLibrary).
+// photos, ratings and flags are the model's (PhotoLibrary).
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -123,7 +123,7 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
   /// The photos of `folders` below `path`, sorted and filtered.
   List<LibraryPhoto> _photosOf(List<LibraryFolder> folders, String path) {
     // The records matter to what is shown only where they sort or filter it.
-    final byRecord = _sort == 'rating' || _filters.minRating > 0 || _filters.editedOnly;
+    final byRecord = _sort == 'rating' || _filters.byRecord;
     final from = [
       path, _sort, _filters, if (byRecord) library.records, //
       for (final f in folders) f.photos,
@@ -235,6 +235,25 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
     });
   }
 
+  /// Rates or flags `targets`. Where the filters leave none of the picked photos then, the next of
+  /// `photos` is picked, so a folder can be gone through with the keys.
+  void _mark(List<LibraryPhoto> photos, List<LibraryPhoto> targets,
+      void Function(Iterable<String> keys) mark) {
+    if (targets.isEmpty) return;
+    mark([for (final p in targets) p.key]);
+    final left = {for (final p in _chosen(photos, _filters)) p.key};
+    final focus = nextLeft(photos, left, _focusKey ?? targets.last.key);
+    final gone = _selection.selected.isNotEmpty && !_selection.selected.any(left.contains);
+    if (focus == _focusKey && !gone) return;
+    setState(() {
+      _focusKey = focus;
+      if (gone) _pick(focus == null ? const LibrarySelection() : LibrarySelection({focus}, focus));
+    });
+  }
+
+  void _flag(List<LibraryPhoto> photos, List<LibraryPhoto> targets, PhotoFlag flag) =>
+      _mark(photos, targets, (keys) => library.flag(keys, flag));
+
   Future<void> _rename(LibraryPhoto photo, String name) async {
     final renamed = await library.renamePhoto(photo, name);
     if (renamed == null || !mounted) return;
@@ -287,6 +306,8 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
           onSelected: widget.editor.presets.copied == null || stills == 0
               ? null
               : () => _paste(targets)),
+      flagMenu({for (final p in targets) flagOf(library.records, p.key)},
+          (flag) => _flag(photos, targets, flag), keys: true),
       if (HostWindow.showsFiles) ...[
         MenuItem(label: HostWindow.revealLabel, onSelected: () => library.reveal(targets)),
         const MenuItem.divider(),
@@ -365,8 +386,19 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
       return KeyEventResult.handled;
     }
     final digit = event.character == null ? null : int.tryParse(event.character!);
-    if (!command && digit != null && digit <= 5 && _selection.selected.isNotEmpty) {
-      library.rate(_selection.selected, digit);
+    if (!command && digit != null && digit <= 5 && selected.isNotEmpty) {
+      _mark(photos, selected, (keys) => library.rate(keys, digit));
+      return KeyEventResult.handled;
+    }
+    final flag = switch (key) {
+      LogicalKeyboardKey.keyP => PhotoFlag.flagged,
+      LogicalKeyboardKey.keyX => PhotoFlag.rejected,
+      LogicalKeyboardKey.keyU => PhotoFlag.unflagged,
+      _ => null,
+    };
+    if (!command && !keys.isAltPressed && flag != null && selected.isNotEmpty) {
+      // Held down, a key marks the one photo and not those after it.
+      if (event is KeyDownEvent) _flag(photos, selected, flag);
       return KeyEventResult.handled;
     }
     if (!command && key == LogicalKeyboardKey.keyL) {
@@ -545,7 +577,7 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
                         child: child,
                       ),
                     ),
-                    child: selected.isEmpty ? null : _pickedBar(selected),
+                    child: selected.isEmpty ? null : _pickedBar(photos, selected),
                   ),
                 ),
                 if (!roomy && _drawer)
@@ -596,14 +628,17 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
         ),
       );
 
-  Widget _pickedBar(List<LibraryPhoto> selected) {
+  Widget _pickedBar(List<LibraryPhoto> photos, List<LibraryPhoto> selected) {
     final ratings = {for (final p in selected) ratingOf(library.records, p.key)};
+    final flags = {for (final p in selected) flagOf(library.records, p.key)};
     final single = selected.length == 1;
     return PickedBar(
       title: single ? selected.single.name : '${formatCount(selected.length)} selected',
       count: selected.length,
       rating: ratings.length == 1 ? ratings.single : 0,
-      onRate: (stars) => library.rate(_selection.selected, stars),
+      onRate: (stars) => _mark(photos, selected, (keys) => library.rate(keys, stars)),
+      flag: flags.length == 1 ? flags.single : PhotoFlag.unflagged,
+      onFlag: (flag) => _flag(photos, selected, flag),
       actions: [
         (
           icon: 'copySettings',

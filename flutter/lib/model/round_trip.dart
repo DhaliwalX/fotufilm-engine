@@ -304,6 +304,7 @@ class RoundTrips {
         photo
           ..saving -= 1
           ..saved = true;
+        editor.library.noteExported(photo.source);
         editor.notify();
         return photo.result;
       },

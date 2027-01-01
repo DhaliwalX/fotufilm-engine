@@ -137,7 +137,7 @@ class _LibraryFoldersState extends State<LibraryFolders> {
   void _remove(LibraryFolder folder) => showConfirmDialog(
         context,
         title: 'Remove “${folder.name}”?',
-        body: 'Fotufilm forgets this folder with its ratings and saved edits. '
+        body: 'Fotufilm forgets this folder with its ratings, flags and saved edits. '
             'The files themselves are not changed.',
         action: 'Remove',
         onConfirm: () => library.removeFolder(folder.id),

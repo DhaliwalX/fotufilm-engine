@@ -348,6 +348,14 @@ class _FilterMenuState extends State<_FilterMenu> {
             checked: f.minRating == id,
             onSelected: () => _filter(f.but(minRating: id))),
       const MenuItem.divider(),
+      for (final flag in PhotoFlag.values)
+        MenuItem(
+            label: flag.label,
+            selection: MenuSelection.multiple,
+            checked: f.flags.contains(flag),
+            stays: true,
+            onSelected: () => _filter(f.flagToggled(flag))),
+      const MenuItem.divider(),
       MenuItem(
           label: 'Edited only',
           selection: MenuSelection.multiple,
@@ -360,6 +368,13 @@ class _FilterMenuState extends State<_FilterMenu> {
           checked: f.rawOnly,
           stays: true,
           onSelected: () => _filter(f.but(rawOnly: !f.rawOnly))),
+      for (final (exported, label) in const [(true, 'Exported only'), (false, 'Not exported')])
+        MenuItem(
+            label: label,
+            selection: MenuSelection.multiple,
+            checked: f.exported == exported,
+            stays: true,
+            onSelected: () => _filter(f.exportedIs(f.exported == exported ? null : exported))),
       if (captures != null && _all.isNotEmpty) ...[
         const MenuItem.divider(),
         for (final facet in CaptureFacet.values) _facet(captures, facet, unread),
@@ -383,7 +398,7 @@ class _FilterMenuState extends State<_FilterMenu> {
 /// One of the picked photos' actions.
 typedef PickedAction = ({String icon, String label, VoidCallback? onPressed});
 
-/// Over the foot of the desk while photos are picked: their stars, what else can be done to them
+/// Over the foot of the desk while photos are picked: their stars and flag, what else can be done to them
 /// together, and opening them.
 class PickedBar extends StatelessWidget {
   const PickedBar({
@@ -392,6 +407,8 @@ class PickedBar extends StatelessWidget {
     required this.count,
     required this.rating,
     required this.onRate,
+    required this.flag,
+    required this.onFlag,
     required this.actions,
     required this.onOpen,
   });
@@ -403,6 +420,10 @@ class PickedBar extends StatelessWidget {
   /// The stars every one of them has, or 0.
   final int rating;
   final ValueChanged<int> onRate;
+
+  /// The flag every one of them has, or unflagged.
+  final PhotoFlag flag;
+  final ValueChanged<PhotoFlag> onFlag;
   final List<PickedAction> actions;
   final VoidCallback onOpen;
 
@@ -410,14 +431,16 @@ class PickedBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = Palette.of(context);
     return LayoutBuilder(builder: (context, constraints) {
-      final narrow = constraints.maxWidth < 900;
+      final narrow = constraints.maxWidth < 960;
       final line = Container(
           width: 1,
           height: 26,
           margin: EdgeInsets.symmetric(horizontal: narrow ? 4 : 10),
           color: palette.border);
       return Center(
-        child: Container(
+        // Beside the folders and a photo's information there can be too little room even for the glyphs.
+        child: FittedBox(fit: BoxFit.scaleDown, child: Container(
+          constraints: narrow ? null : BoxConstraints(maxWidth: constraints.maxWidth),
           height: 54,
           padding: const EdgeInsets.only(left: 18, right: 9),
           decoration: BoxDecoration(
@@ -430,12 +453,15 @@ class PickedBar extends StatelessWidget {
           ),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
             if (!narrow) ...[
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 170),
-                child: Text(title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: editorText(context, weight: FontWeight.w700)),
+              // The name gives way first.
+              Flexible(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 170),
+                  child: Text(title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: editorText(context, weight: FontWeight.w700)),
+                ),
               ),
               line,
             ],
@@ -448,11 +474,23 @@ class PickedBar extends StatelessWidget {
                 onPressed: () => onRate(stars == rating ? 0 : stars),
               ),
             line,
+            for (final (set, icon, label) in const [
+              (PhotoFlag.flagged, 'flag', 'Flag (P)'),
+              (PhotoFlag.rejected, 'reject', 'Reject (X)'),
+            ])
+              QuietButton(
+                icon: flag == set ? '${icon}Filled' : icon,
+                iconSize: 18,
+                tooltip: label,
+                // As with the stars, a second click takes it away.
+                onPressed: () => onFlag(flag == set ? PhotoFlag.unflagged : set),
+              ),
+            line,
             for (final action in actions) _ActionButton(action, named: !narrow),
             const SizedBox(width: 10),
             _OpenButton(label: count > 1 ? 'Open ${formatCount(count)}' : 'Open', onPressed: onOpen),
           ]),
-        ),
+        )),
       );
     });
   }

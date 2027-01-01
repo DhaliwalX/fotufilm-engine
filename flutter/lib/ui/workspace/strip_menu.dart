@@ -1,7 +1,7 @@
-// The photo strip's right-click menu, in the photo library's order: edits, export, rating, the
-// file, closing. It acts on the photos chosen in the strip when the click is on one of them, and
+// The photo strip's right-click menu, in the photo library's order: edits, export, rating,
+// flag, the file, closing. It acts on the photos chosen in the strip when the click is on one of them, and
 // on the photo clicked otherwise. In a browser there are no files to show, rename or trash. An edit to one photo shows it first, importing a waiting one;
-// its rating and its file are changed where it lies.
+// its rating, its flag and its file are changed where it lies.
 import 'package:flutter/widgets.dart';
 
 import '../../app/host_window.dart';
@@ -29,11 +29,12 @@ void showStripMenu(BuildContext context, EditorModel editor, StripItem item, Off
     if (context.mounted) action();
   }
 
-  // Stars for photos of library folders; ratings are kept per folder.
+  // Stars and flags for photos of library folders, which are kept per folder.
   final keys = [for (final f in files) ?library.keyOf(f)];
   final rated = keys.length == files.length;
   final ratings = {for (final k in keys) library.ratingOf(k)};
   final rating = ratings.length == 1 ? ratings.single : null;
+  final flags = {for (final k in keys) library.flagAt(k)};
 
   showMenuAt(context, position, width: 220, [
     if (single)
@@ -73,6 +74,7 @@ void showStripMenu(BuildContext context, EditorModel editor, StripItem item, Off
           onSelected: () => library.rate(keys, 0),
         ),
       ]),
+      flagMenu(flags, (flag) => library.flag(keys, flag)),
     ],
     // A browser holds the photos it was given, not files on a disk.
     if (HostWindow.showsFiles) ...[

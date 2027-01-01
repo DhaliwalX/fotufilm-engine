@@ -659,6 +659,7 @@ class ExportTool {
       _report(job, 'Exporting $filename');
       final (answer, name) =
           await _written(destination, () => engine.callInBackground('export', request));
+      editor.library.noteExported(doc.path);
       return SavedExport(
           filename: name ?? answer.json['filename'] as String? ?? filename,
           path: answer.json['path'] as String? ?? destination.path);
@@ -730,10 +731,13 @@ class ExportTool {
     // A photo that is not open is developed from its file, with the edit it would open with.
     final items = <Json>[];
     final docs = <PhotoDocument>[];
+    // Each one's name and file, which a rename may change for an open one before it is written.
+    final sources = <(String, String Function())>[];
     for (final item in batch) {
       final doc = item.doc;
       if (doc != null) {
         docs.add(doc);
+        sources.add((doc.name, () => doc.path));
         items.add({
           ..._request(doc),
           'name': doc.name,
@@ -745,6 +749,7 @@ class ExportTool {
       final edit = await editor.strip.frames.exportEdit(item);
       if (cancelled?.call() == true) break;
       if (edit == null) continue;
+      sources.add((item.name, () => item.path));
       items.add({
         ...renderRequest(
           catalogue: editor.catalogue,
@@ -808,6 +813,11 @@ class ExportTool {
       ];
       if (problems.isNotEmpty) editor.showError(problems.join(' '));
       if (written.isEmpty) return null;
+      // The engine names those it could not write, not those it wrote.
+      final unwritten = {for (final f in failed) f['name']};
+      for (final (name, path) in sources) {
+        if (!unwritten.contains(name)) editor.library.noteExported(path());
+      }
       return SavedExport(
         filename: photoCount(written.length),
         path: written.first['path'] as String,
@@ -855,6 +865,7 @@ class ExportTool {
                 '${progress['frames']} frames');
       }));
       _settings.set('lastVideoExport', current);
+      editor.library.noteExported(doc.path);
       return _show(SavedExport(
           filename: name ?? answer.json['filename'] as String? ?? filename,
           path: answer.json['path'] as String? ?? destination.path));
@@ -874,6 +885,7 @@ class ExportTool {
           destination,
           () => engine.callInBackground('exportOriginal',
               {'handle': handle, 'filename': name, 'type': '', 'path': destination.path}));
+      editor.library.noteExported(doc.path);
       return SavedExport(
           filename: saved ?? answer.json['filename'] as String? ?? name,
           path: answer.json['path'] as String? ?? destination.path);

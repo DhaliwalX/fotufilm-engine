@@ -804,6 +804,7 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
               focused: _focused(key),
               checkHovered: _checkHovered && key == _hovered,
               rating: (record?['rating'] as num?)?.toInt() ?? 0,
+              flag: flagOf(records, key),
               // A negative open or read says so itself; any other photo's record does.
               edited: (photo.negative ? frames.editedAt(photo.file) : null) ??
                   record?['edit'] == true,
@@ -842,7 +843,13 @@ class DeskViewState extends State<DeskView> with TickerProviderStateMixin {
     return [
       for (var i = first; i < end; i++)
         node(layout.photos[i].key, layout.prints[i],
-            '${layout.photos[i].name}${layout.photos[i].kind == 'raw' ? ', RAW' : ''}',
+            [
+              layout.photos[i].name,
+              if (layout.photos[i].kind == 'raw') 'RAW',
+              if (flagOf(library.records, layout.photos[i].key) case final flag
+                  when flag != PhotoFlag.unflagged)
+                flag.label,
+            ].join(', '),
             () => widget.onPress?.call(layout.photos[i].key, range: false, toggle: true),
             selected: widget.selected.contains(layout.photos[i].key)),
     ];

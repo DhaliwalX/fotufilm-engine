@@ -37,6 +37,38 @@ void main() {
     expect(names(filteredPhotos(photos, records, filters: const LibraryFilters(editedOnly: true))), ['roll/b.jpg']);
   });
 
+  test('filters narrow by flag and by whether a photo was exported', () {
+    final photos = [for (final name in ['a', 'b', 'c', 'd']) photo('$name.jpg')];
+    final records = {
+      'f/a.jpg': {'flag': 'flagged', 'exported': true},
+      'f/b.jpg': {'flag': 'rejected'},
+      'f/c.jpg': {'flag': 'flagged'},
+    };
+    List<String> left(LibraryFilters filters) =>
+        names(filteredPhotos(photos, records, filters: filters));
+    const none = LibraryFilters();
+    final flagged = none.flagToggled(PhotoFlag.flagged);
+    expect(left(flagged), ['a.jpg', 'c.jpg']);
+    expect(left(flagged.flagToggled(PhotoFlag.unflagged)), ['a.jpg', 'c.jpg', 'd.jpg']);
+    expect(left(none.flagToggled(PhotoFlag.rejected)), ['b.jpg']);
+    expect(left(none.exportedIs(true)), ['a.jpg']);
+    expect(left(flagged.exportedIs(false)), ['c.jpg']);
+    // Another filter changed keeps these.
+    expect(left(flagged.exportedIs(false).but(search: 'a')), isEmpty);
+    expect([for (final (name, _) in flagged.exportedIs(false).each.values) ?name],
+        ['Flagged', 'Not exported']);
+    expect(flagged.exportedIs(false).each['exported']!.$2.exported, isNull);
+    expect(flagged.flagToggled(PhotoFlag.flagged).chosen, isFalse);
+  });
+
+  test('the keyboard goes on to the next photo left', () {
+    final photos = [for (final name in ['a', 'b', 'c', 'd']) photo('$name.jpg')];
+    expect(nextLeft(photos, {'f/a.jpg', 'f/b.jpg', 'f/d.jpg'}, 'f/b.jpg'), 'f/b.jpg');
+    expect(nextLeft(photos, {'f/a.jpg', 'f/d.jpg'}, 'f/b.jpg'), 'f/d.jpg');
+    expect(nextLeft(photos, {'f/a.jpg', 'f/b.jpg'}, 'f/d.jpg'), 'f/b.jpg');
+    expect(nextLeft(photos, const {}, 'f/a.jpg'), isNull);
+  });
+
   test('the folder tree counts photos in each subfolder and below', () {
     final tree = folderTree([photo('a.jpg'), photo('roll 10/b.jpg'), photo('roll 9/x/c.jpg'), photo('roll 9/d.jpg')]);
     expect(tree['']!.count, 4);
