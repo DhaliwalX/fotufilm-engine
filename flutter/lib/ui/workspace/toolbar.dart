@@ -800,6 +800,12 @@ void showMoreOptions(BuildContext anchor, EditorCommands commands) {
           label: 'Browser support',
           icon: 'help',
           onSelected: () => editor.dialogs.request(AppDialog.support),
+        )
+      else
+        MenuItem(
+          label: 'What’s New',
+          icon: 'info',
+          onSelected: () => editor.dialogs.request(AppDialog.whatsNew),
         ),
     ],
     legalMenuItems(editor.catalogue),

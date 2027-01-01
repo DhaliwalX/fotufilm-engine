@@ -268,6 +268,7 @@ List<SubmenuNode> mainMenu(List<Json> plugins, {bool halide = true}) => [
       // The same pages the native Mac app opens.
       const SubmenuNode('Help', [
         NativeNode('help', 'Fotufilm Help', page: 'support', key: KeyEquivalent('?')),
+        CommandNode('whatsNew', 'What’s New'),
         _separator,
         NativeNode('help', 'Third-Party Notices', page: 'third-party'),
         NativeNode('help', 'Terms of Use', page: 'terms'),
@@ -423,6 +424,7 @@ class EditorCommands {
       'resetEdits': photo,
       'newGrainPattern': photo && e.edit['stock'] != null,
       'settings': true,
+      'whatsNew': true,
       'checkForUpdates': e.updates.available,
       'autoUpdates': e.updates.available,
       'plugins': e.plugins.available && !e.exporting,
@@ -623,6 +625,7 @@ class EditorCommands {
     'saveBackAll': (c) => c.editor.roundTrips.saveAll(),
     'settings': (c) => c.editor.dialogs.request(AppDialog.settings),
     'plugins': (c) => c.editor.dialogs.request(AppDialog.plugins),
+    'whatsNew': (c) => c.editor.dialogs.request(AppDialog.whatsNew),
     'closePhoto': (c) => c._closePhoto(),
     'autoAdjust': (c) => c.editor.auto.toggle(),
     'sampleSelection': (c) => c.editor.selective.startSampling(),
