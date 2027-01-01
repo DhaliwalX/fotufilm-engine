@@ -615,6 +615,20 @@ class PhotoLibrary extends ChangeNotifier {
     return gone;
   }
 
+  /// The photos picked in the library, in its order: what the Edit menu's Copy Settings and Paste
+  /// Settings act on while it is open.
+  final picked = ValueNotifier<List<LibraryPhoto>>(const []);
+
+  /// The edit of a photo, open or not, as it would open; null, and a notice, where it cannot be
+  /// read.
+  Future<Json?> editOf(LibraryPhoto photo) async {
+    final doc = editor.documents.where((d) => d.path == photo.file).firstOrNull;
+    final edit = doc?.edit ??
+        await editor.strip.frames.exportEdit(StripItem(photo.file, negative: photo.negative));
+    if (edit == null) _set(() => error = 'Settings not copied. ${photo.name} could not be read.');
+    return edit;
+  }
+
   /// Pastes the copied settings onto photos, open or not: an open one's is a step Undo reverses,
   /// and one that is not open is kept with its new edit. Movies are left out.
   Future<void> pasteSettings(List<LibraryPhoto> photos) async {
