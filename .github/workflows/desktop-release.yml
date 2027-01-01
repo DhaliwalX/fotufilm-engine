@@ -124,6 +124,11 @@ jobs:
       # Pins the version of every codec library the zip carries.
       VCPKG_COMMIT: 0cd8f102740ded67d1f23db399054666f3b95c90
       CODEC_ROOT: C:\vcpkg-fotufilm\installed\x64-windows-release
+    # Windows PowerShell, which the build scripts are written for: PowerShell 7 reads the Swift
+    # runtime's installer in another encoding and breaks it.
+    defaults:
+      run:
+        shell: powershell
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
