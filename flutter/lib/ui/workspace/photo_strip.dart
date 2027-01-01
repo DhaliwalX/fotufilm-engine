@@ -49,6 +49,9 @@ class _PhotoStripState extends State<PhotoStrip> {
     editor.addListener(_shownChanged);
     editor.strip.addListener(_stripChanged);
     _scroll.addListener(_scrolled);
+    // Brought back after it was hidden, it opens at the shown photo.
+    _count = editor.strip.items.length;
+    _shownChanged();
   }
 
   @override
