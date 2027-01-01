@@ -1,4 +1,4 @@
-// The arrow beside Export: the last exports, newest first, each with its picture and when it was
+// What the arrow of Export opens: the last exports, newest first, each with its picture and when it was
 // made. A click on one opens it, and the folder button shows it in the Finder; a batch is only
 // shown. An export whose file has moved or been deleted says so.
 import 'dart:ui' as ui;
@@ -12,26 +12,9 @@ import '../../model/recent_exports.dart';
 import '../kit/kit.dart';
 import '../theme/theme.dart';
 
-class RecentExportsButton extends StatelessWidget {
-  const RecentExportsButton({super.key, required this.editor, this.size = Metrics.control});
-  final EditorModel editor;
-  final double size;
+void showRecentExports(BuildContext anchor, EditorModel editor) =>
+    showAnchored(anchor, (_, close) => RecentExportsList(editor, close), alignEnd: true, width: 320);
 
-  @override
-  Widget build(BuildContext context) => Builder(
-        builder: (anchor) => QuietButton(
-          icon: 'chevronDown',
-          iconSize: 14,
-          tooltip: 'Recent exports',
-          opensMenu: true,
-          size: size,
-          onPressed: () => showAnchored(anchor, (_, close) => RecentExportsList(editor, close),
-              alignEnd: true, width: 320),
-        ),
-      );
-}
-
-/// What the arrow opens.
 class RecentExportsList extends StatelessWidget {
   const RecentExportsList(this.editor, this.close, {super.key});
   final EditorModel editor;

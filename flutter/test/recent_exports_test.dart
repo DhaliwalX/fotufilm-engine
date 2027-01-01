@@ -12,6 +12,7 @@ import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/recent_exports.dart';
 import 'package:fotufilm_flutter/ui/kit/icons.dart';
 import 'package:fotufilm_flutter/ui/theme/theme.dart';
+import 'package:fotufilm_flutter/ui/workspace/export_button.dart';
 import 'package:fotufilm_flutter/ui/workspace/recent_exports.dart';
 import 'package:fotufilm_flutter/ui/workspace/toolbar.dart';
 
@@ -164,12 +165,12 @@ void main() {
         child: Overlay(initialEntries: [
           OverlayEntry(
               builder: (_) => Align(
-                  alignment: Alignment.topRight, child: RecentExportsButton(editor: editor))),
+                  alignment: Alignment.topRight, child: ExportButton(editor: editor, tooltip: 'Export', onPressed: () {}))),
         ]),
       ),
     ));
     Future<void> open() async {
-      await tester.tap(find.byType(RecentExportsButton));
+      await tester.tap(find.bySemanticsLabel('Recent exports'));
       await tester.pump();
       // The files are looked for on the disk.
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
@@ -238,13 +239,15 @@ void main() {
           );
       await tester.pumpWidget(bar());
       await tester.pumpAndSettle();
-      expect(find.byType(RecentExportsButton), findsNothing);
+      expect(find.bySemanticsLabel('Recent exports'), findsNothing);
       editor.exporter.recent.add('/out/a.png');
       editor.notify();
       await tester.pumpAndSettle();
-      final arrow = tester.getRect(find.byType(RecentExportsButton));
+      final arrow = tester.getRect(find.bySemanticsLabel('Recent exports'));
       expect(arrow.width, greaterThan(0));
-      expect(arrow.left, tester.getRect(find.bySemanticsLabel(RegExp('^Export '))).right);
+      // Joined to Export, which is named where there is room.
+      expect(arrow.left, tester.getRect(find.bySemanticsLabel(RegExp(r'^Export($| \()'))).right + 1);
+      expect(find.text('Export'), width == 1200 ? findsOneWidget : findsNothing);
       expect(tester.takeException(), isNull, reason: '$width');
     }
     debugDefaultTargetPlatformOverride = null;

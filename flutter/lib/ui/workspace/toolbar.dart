@@ -19,10 +19,10 @@ import '../../model/negative_document.dart' show isNegative, offersPanel;
 import '../../model/presets.dart' show pasteTitle;
 import '../kit/kit.dart';
 import '../theme/theme.dart';
+import 'export_button.dart';
 import 'export_progress.dart';
 import 'film_pack_notice.dart';
 import 'import_menu.dart';
-import 'recent_exports.dart';
 import 'support_dialog.dart';
 import 'viewer_status.dart';
 
@@ -504,12 +504,12 @@ class _EditGroup extends StatelessWidget {
           : null,
     );
     // A photograph another app sent goes back from the Export dialog (round_trip.dart), so
-    // its Export is spelled out.
+    // its Export is always spelled out.
     final sentBy = editor.roundTrips.of(doc)?.sender;
-    final named = sentBy != null;
-    final export = QuietButton(
-        icon: named ? null : 'export',
-        label: named ? 'Export…' : null,
+    final named = sentBy != null || (!compact && !_crowded(editor.layout.window));
+    final export = ExportButton(
+        editor: editor,
+        label: named ? 'Export' : null,
         tooltip: sentBy != null
             ? 'Export to $sentBy or a file (${shortcutLabel('⌘E')})'
             : 'Export (${shortcutLabel('⌘E')})',
@@ -517,12 +517,6 @@ class _EditGroup extends StatelessWidget {
         onPressed: doc != null && editor.stocks.isNotEmpty && !exporting
             ? commands.actions.export
             : null);
-    // The last exports, once there is one; kept within reach with no photograph open.
-    final recent = SpringSlot(
-      child: editor.exporter.recent.list.isEmpty
-          ? null
-          : RecentExportsButton(editor: editor, size: size),
-    );
     final more = Builder(
       key: moreOptionsKey,
       builder: (anchor) => QuietButton(
@@ -537,7 +531,7 @@ class _EditGroup extends StatelessWidget {
     // the rail below opens the panels.
     final loader = _EngineActivityIndicator(editor: editor, size: size, reserveSpace: !compact);
     if (compact) {
-      return Row(mainAxisSize: MainAxisSize.min, children: [loader, undo, redo, progress, export, recent, more]);
+      return Row(mainAxisSize: MainAxisSize.min, children: [loader, undo, redo, progress, export, more]);
     }
     return Row(children: [
       loader,
@@ -556,9 +550,9 @@ class _EditGroup extends StatelessWidget {
       reset,
       gap,
       progress,
+      const SizedBox(width: 4),
       SpringSize(child: export),
-      recent,
-      gap,
+      const SizedBox(width: 4),
       more,
       gap,
       QuietButton(
