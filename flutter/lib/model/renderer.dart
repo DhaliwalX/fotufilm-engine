@@ -151,6 +151,11 @@ class Renderer {
   /// Whether `layer` holds a frame of `doc`, so the viewer may draw it.
   bool shows(String layer, PhotoDocument doc) => _layerOwner[layer] == doc.handle;
 
+  /// Whether a developed picture of `doc` can be drawn, be it of an older edit.
+  bool hasPicture(PhotoDocument doc) => presenter != null
+      ? doc.preview != null && shows('preview', doc)
+      : doc.previewImage != null;
+
   /// Set where no picture is on show: the app hidden behind another app's panel
   /// (panel_session.dart), which asks for the pictures it shows itself. Nothing develops for
   /// the screen.

@@ -106,4 +106,26 @@ void main() {
     expect(engine.released, [1]);
     expect(editor.documents, isEmpty);
   });
+
+  test('a slow folder is said to be opening before its file is read, and Cancel stops it',
+      () async {
+    final opening = editor.strip.open([file('a.jpg')]);
+    expect(editor.status, 'Opening a.jpg…');
+    expect(editor.importing, isTrue);
+    expect(engine.imports, isEmpty, reason: 'the folder is still being listed');
+    editor.cancelImport();
+    await opening;
+    expect(engine.imports, isEmpty);
+    expect(editor.status, isNull);
+
+    final again = editor.strip.open([file('a.jpg')]);
+    while (engine.imports.isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(editor.status, 'Opening a.jpg…');
+    engine.answer();
+    await again;
+    expect(editor.status, isNull);
+    expect(editor.documents.single.path, '/roll/a.jpg');
+  });
 }

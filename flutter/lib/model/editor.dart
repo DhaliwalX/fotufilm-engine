@@ -439,6 +439,19 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     _set(() => status = null);
   }
 
+  /// Runs `work`, what opening `name` waits for before its file is read, and says so meanwhile:
+  /// on a cloud or network disk it can take as long as the file. Null once Cancel stopped it.
+  Future<T?> beforeOpening<T>(String name, Future<T> Function() work) async {
+    final run = ++_imports;
+    _set(() => status = _importStatus = 'Opening $name…');
+    try {
+      final answer = await work();
+      return run <= _cancelledImports ? null : answer;
+    } finally {
+      if (run == _imports) _set(() => status = null);
+    }
+  }
+
   @override
   final ViewState view = ViewState();
 

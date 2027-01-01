@@ -10,6 +10,7 @@ import 'package:fotufilm_flutter/model/edit.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/phone_decks.dart';
 import 'package:fotufilm_flutter/ui/kit/icons.dart';
+import 'package:fotufilm_flutter/ui/kit/progress_ring.dart';
 import 'package:fotufilm_flutter/ui/kit/spring.dart';
 import 'package:fotufilm_flutter/ui/phone/phone_editor.dart';
 import 'package:fotufilm_flutter/ui/theme/theme.dart';
@@ -146,7 +147,7 @@ void main() {
     expect(tester.getSize(find.byKey(stack)), const Size(800, 600));
     await tester.pump(const Duration(milliseconds: 700));
     expect(find.text('Opening a.png…'), findsOneWidget);
-    await tester.pumpAndSettle();
+    expect(find.byType(ProgressRing), findsOneWidget, reason: 'it turns while the work goes on');
   });
 
   test('everything that moves is on a spring', () {
