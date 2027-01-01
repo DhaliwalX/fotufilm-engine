@@ -10,6 +10,9 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
+#include <memory>
+#include <vector>
 
 namespace film::lens {
 
@@ -72,6 +75,26 @@ public:
     FilmLensPipeline(compute::IGpuDevice& device, compute::TransientTexturePool& pool);
 
     bool initPipelines(bool fail_on_archive_miss = false);
+
+    // The lens's work on one frame, ready to encode. Holds the frame's uniforms and scratch textures, so it
+    // must outlive the encoding; a submitted command buffer keeps what it uses.
+    struct Pass {
+        Pass() = default;
+        Pass(const Pass&) = delete;
+        Pass& operator=(const Pass&) = delete;
+        ~Pass();
+
+        compute::IGpuDevice*                                 device = nullptr;
+        std::vector<compute::GpuBufferHandle>                ubos;
+        std::vector<compute::TransientTexturePool::Lease>    textures;
+        std::function<void(compute::IGpuCommandEncoder&)>    encode;
+    };
+
+    // Sets up `apply`'s work for a caller that encodes it with its own. Null on failure.
+    std::unique_ptr<Pass> prepare(compute::GpuTextureHandle scene_in,
+                                  const FilmLensConfig& cfg,
+                                  compute::GpuTextureHandle scene_out,
+                                  uint32_t reference_width_px = 0);
 
     // Apply pre-gate lens effects from `scene_in` -> `scene_out` (both linear Rec.2020 2D textures of identical WxH).
     // When `reference_width_px > 0`, `cfg.bloom_sigma_px` is scaled proportionally to `scene_w / reference_width_px`

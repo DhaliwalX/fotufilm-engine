@@ -2196,6 +2196,15 @@ struct alignas(16) MediumMtf2DParamsGPU {
 };
 static_assert(sizeof(MediumMtf2DParamsGPU) == 80, "MediumMtf2DParamsGPU must match MediumMtfDensity2D.slang");
 
+struct alignas(16) PipelineStageParamsGPU {
+    uint32_t width           = 0;
+    uint32_t height          = 0;
+    float    carry_sign      = 1.0f;
+    float    bleach_bypass   = 0.0f;
+    float    base_density[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+};
+static_assert(sizeof(PipelineStageParamsGPU) == 32, "PipelineStageParamsGPU must match PipelineStage.slang");
+
 inline MediumMtf2DParamsGPU buildMediumMtf2DParams(uint32_t src_width,
                                                    uint32_t src_height,
                                                    uint32_t dst_width,

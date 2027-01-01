@@ -136,18 +136,49 @@ bool FilmLensPipeline::initPipelines(bool fail_on_archive_miss) {
     return pso_lens_.valid() && pso_blur_.valid() && pso_downsample_.valid();
 }
 
-bool FilmLensPipeline::apply(GpuTextureHandle scene_in,
-                             const FilmLensConfig& cfg,
-                             GpuTextureHandle scene_out,
-                             double* out_gpu_ms,
-                             uint32_t reference_width_px)
-{
-    if (!scene_in.valid() || !scene_out.valid() || scene_in.id == scene_out.id) return false;
-    if ((!pso_lens_.valid() || !pso_downsample_.valid()) && !initPipelines(false)) return false;
+FilmLensPipeline::Pass::~Pass() {
+    for (auto& b : ubos) device->destroyBuffer(b);
+}
 
-    TextureDesc sd = device_.textureDesc(scene_in);
-    TextureDesc od = device_.textureDesc(scene_out);
-    if (sd.width == 0 || sd.height == 0 || sd.width != od.width || sd.height != od.height) return false;
+std::unique_ptr<FilmLensPipeline::Pass> FilmLensPipeline::prepare(GpuTextureHandle scene_in,
+                                                                  const FilmLensConfig& cfg,
+                                                                  GpuTextureHandle scene_out,
+                                                                  uint32_t reference_width_px)
+{
+    if (!scene_in.valid() || !scene_out.valid() || scene_in.id == scene_out.id) return nullptr;
+    if ((!pso_lens_.valid() || !pso_downsample_.valid()) && !initPipelines(false)) return nullptr;
+
+    const TextureDesc sd = device_.textureDesc(scene_in);
+    const TextureDesc od = device_.textureDesc(scene_out);
+    if (sd.width == 0 || sd.height == 0 || sd.width != od.width || sd.height != od.height) return nullptr;
+
+    auto pass = std::make_unique<Pass>();
+    pass->device = &device_;
+    bool ok = true;
+    auto ubo = [&](const auto& pod, const char* label) {
+        auto b = uploadPod(device_, pod, label);
+        if (b.valid()) pass->ubos.push_back(b); else ok = false;
+        return b;
+    };
+    auto texture = [&](uint32_t w, uint32_t h, const char* label) {
+        auto lease = pool_.acquire({w, h, 1, PixelFormat::RGBA32Float, TextureDim::Tex2D,
+                                    TextureUsage::Sampled | TextureUsage::Storage, label});
+        const GpuTextureHandle handle = lease.handle();
+        if (handle.valid()) pass->textures.push_back(std::move(lease)); else ok = false;
+        return handle;
+    };
+    struct Blur {
+        GpuBufferHandle  h{}, v{};
+        GpuTextureHandle in{}, tmp{}, out{};
+        uint32_t width = 0, height = 0;
+        bool on = false;
+    };
+    auto blur = [&](GpuTextureHandle in, GpuTextureHandle tmp, GpuTextureHandle out,
+                    uint32_t w, uint32_t h, float sigma, int32_t radius) {
+        const BlurParamsGPU bh{w, h, 1, 0, {sigma, sigma, sigma, 0.0f}, radius, 0, 0, 0};
+        const BlurParamsGPU bv{w, h, 0, 1, {sigma, sigma, sigma, 0.0f}, radius, 0, 0, 0};
+        return Blur{ubo(bh, "LensBlurH"), ubo(bv, "LensBlurV"), in, tmp, out, w, h, true};
+    };
 
     // Physical film-plane mm -> active texture pixels (automatically resolution-invariant across preview & export!)
     const float gateW = (std::isfinite(cfg.gate_width_mm) && cfg.gate_width_mm > 0.5f) ? cfg.gate_width_mm : 36.0f;
@@ -157,24 +188,14 @@ bool FilmLensPipeline::apply(GpuTextureHandle scene_in,
     const float safeLensMtfMM = (std::isfinite(cfg.lens_mtf_sigma_mm) && cfg.lens_mtf_sigma_mm > 0.0f)
         ? std::min(cfg.lens_mtf_sigma_mm, 0.25f) : 0.0f;
     const float lensMtfSigPx = safeLensMtfMM * pxPerMM;
-    const bool doLensMtf = (lensMtfSigPx > 0.05f);
-
-    TransientTexturePool::Lease fullTmpLease;
-    TransientTexturePool::Lease mtfLease;
     GpuTextureHandle sharpTex = scene_in;
-    GpuBufferHandle uboMtfH{}, uboMtfV{};
-    if (doLensMtf) {
-        fullTmpLease = pool_.acquire({sd.width, sd.height, 1, PixelFormat::RGBA32Float, TextureDim::Tex2D,
-                                      TextureUsage::Sampled | TextureUsage::Storage, "LensFullTmp"});
-        mtfLease = pool_.acquire({sd.width, sd.height, 1, PixelFormat::RGBA32Float, TextureDim::Tex2D,
-                                  TextureUsage::Sampled | TextureUsage::Storage, "LensMtfOut"});
-        if (!fullTmpLease.valid() || !mtfLease.valid()) return false;
-        sharpTex = mtfLease.handle();
-        const int32_t mtfRad = clampCeilToInt(lensMtfSigPx * 3.0f, 1, 48);
-        BlurParamsGPU bh{sd.width, sd.height, 1, 0, {lensMtfSigPx, lensMtfSigPx, lensMtfSigPx, 0.0f}, mtfRad, 0, 0, 0};
-        BlurParamsGPU bv{sd.width, sd.height, 0, 1, {lensMtfSigPx, lensMtfSigPx, lensMtfSigPx, 0.0f}, mtfRad, 0, 0, 0};
-        uboMtfH = uploadPod(device_, bh, "LensMtfBlurH");
-        uboMtfV = uploadPod(device_, bv, "LensMtfBlurV");
+    GpuTextureHandle fullTmp{};
+    Blur mtfBlur{};
+    if (lensMtfSigPx > 0.05f) {
+        fullTmp  = texture(sd.width, sd.height, "LensFullTmp");
+        sharpTex = texture(sd.width, sd.height, "LensMtfOut");
+        mtfBlur  = blur(scene_in, fullTmp, sharpTex, sd.width, sd.height, lensMtfSigPx,
+                        clampCeilToInt(lensMtfSigPx * 3.0f, 1, 48));
     }
 
     // 2. Optional taking-lens local highlight glare (bounded <= 1024 px downsampled pyramid + Gaussian PSF)
@@ -186,61 +207,33 @@ bool FilmLensPipeline::apply(GpuTextureHandle scene_in,
     const bool doGlare = (safeGlareStr > 1e-6f && glareSigFullPx > 0.25f);
 
     struct GlareDsStep {
-        uint32_t src_w = 0, src_h = 0, dst_w = 0, dst_h = 0;
-        TransientTexturePool::Lease dst_lease;
-        GpuBufferHandle ubo{};
+        GpuBufferHandle  ubo{};
+        GpuTextureHandle in{}, out{};
+        uint32_t width = 0, height = 0;
     };
     std::vector<GlareDsStep> glareDsSteps;
-    TransientTexturePool::Lease glareTmpLease;
-    TransientTexturePool::Lease glareOutLease;
-    GpuBufferHandle uboGlareH{}, uboGlareV{};
+    Blur glareBlur{};
     GpuTextureHandle glareTex = sharpTex;
     uint32_t glareW = sd.width, glareH = sd.height;
-    int32_t glareRad = 0;
     if (doGlare) {
-        uint32_t curW = sd.width, curH = sd.height, stride = 1u;
-        while (std::max(curW, curH) > 1024u) {
-            uint32_t nw = std::max(1u, (curW + 1u) / 2u);
-            uint32_t nh = std::max(1u, (curH + 1u) / 2u);
-            GlareDsStep step{};
-            step.src_w = curW; step.src_h = curH; step.dst_w = nw; step.dst_h = nh;
-            step.dst_lease = pool_.acquire({nw, nh, 1, PixelFormat::RGBA32Float, TextureDim::Tex2D,
-                                            TextureUsage::Sampled | TextureUsage::Storage, "LensGlareDs"});
-            PyramidDownsampleParamsGPU dp{curW, curH, nw, nh};
-            step.ubo = uploadPod(device_, dp, "LensGlareDsUBO");
-            if (!step.dst_lease.valid() || !step.ubo.valid()) {
-                for (auto& s : glareDsSteps) if (s.ubo.valid()) device_.destroyBuffer(s.ubo);
-                if (step.ubo.valid()) device_.destroyBuffer(step.ubo);
-                if (uboMtfH.valid()) device_.destroyBuffer(uboMtfH);
-                if (uboMtfV.valid()) device_.destroyBuffer(uboMtfV);
-                return false;
-            }
-            glareDsSteps.push_back(std::move(step));
-            curW = nw; curH = nh; stride *= 2u;
+        uint32_t stride = 1u;
+        while (ok && std::max(glareW, glareH) > 1024u) {
+            const uint32_t nw = std::max(1u, (glareW + 1u) / 2u);
+            const uint32_t nh = std::max(1u, (glareH + 1u) / 2u);
+            const PyramidDownsampleParamsGPU dp{glareW, glareH, nw, nh};
+            const GpuTextureHandle half = texture(nw, nh, "LensGlareDs");
+            glareDsSteps.push_back({ubo(dp, "LensGlareDsUBO"), glareTex, half, nw, nh});
+            glareTex = half;
+            glareW = nw; glareH = nh; stride *= 2u;
         }
-        glareW = curW;
-        glareH = curH;
         // The glare is blurred on the downsampled copy, so its sigma is in that copy's pixels.
         const float glareSigDs = compensateBoxDownsampleSigma(glareSigFullPx / static_cast<float>(stride), stride);
-        glareRad = (glareSigDs > 0.05f) ? clampCeilToInt(glareSigDs * 3.0f, 1, 64) : 0;
-        if (glareRad > 0) {
-            glareTmpLease = pool_.acquire({glareW, glareH, 1, PixelFormat::RGBA32Float, TextureDim::Tex2D,
-                                           TextureUsage::Sampled | TextureUsage::Storage, "LensGlareTmp"});
-            glareOutLease = pool_.acquire({glareW, glareH, 1, PixelFormat::RGBA32Float, TextureDim::Tex2D,
-                                           TextureUsage::Sampled | TextureUsage::Storage, "LensGlareOut"});
-            if (!glareTmpLease.valid() || !glareOutLease.valid()) {
-                for (auto& s : glareDsSteps) if (s.ubo.valid()) device_.destroyBuffer(s.ubo);
-                if (uboMtfH.valid()) device_.destroyBuffer(uboMtfH);
-                if (uboMtfV.valid()) device_.destroyBuffer(uboMtfV);
-                return false;
-            }
-            glareTex = glareOutLease.handle();
-            BlurParamsGPU bh{glareW, glareH, 1, 0, {glareSigDs, glareSigDs, glareSigDs, 0.0f}, glareRad, 0, 0, 0};
-            BlurParamsGPU bv{glareW, glareH, 0, 1, {glareSigDs, glareSigDs, glareSigDs, 0.0f}, glareRad, 0, 0, 0};
-            uboGlareH = uploadPod(device_, bh, "LensGlareBlurH");
-            uboGlareV = uploadPod(device_, bv, "LensGlareBlurV");
-        } else if (!glareDsSteps.empty()) {
-            glareTex = glareDsSteps.back().dst_lease.handle();
+        if (glareSigDs > 0.05f) {
+            const GpuTextureHandle tmp = texture(glareW, glareH, "LensGlareTmp");
+            const GpuTextureHandle out = texture(glareW, glareH, "LensGlareOut");
+            glareBlur = blur(glareTex, tmp, out, glareW, glareH, glareSigDs,
+                             clampCeilToInt(glareSigDs * 3.0f, 1, 64));
+            glareTex = out;
         }
     }
 
@@ -255,31 +248,13 @@ bool FilmLensPipeline::apply(GpuTextureHandle scene_in,
 
     const float safeBloomStr = std::isfinite(cfg.bloom_strength) ? cfg.bloom_strength : 0.0f;
     const bool doBloom = (safeBloomStr > 1e-6f && effBloomSigma > 0.25f);
-    TransientTexturePool::Lease bloomLease;
     GpuTextureHandle bloomTex = sharpTex;
-
-    GpuBufferHandle uboBlurH{}, uboBlurV{};
+    Blur bloomBlur{};
     if (doBloom) {
-        if (!fullTmpLease.valid()) {
-            fullTmpLease = pool_.acquire({sd.width, sd.height, 1, PixelFormat::RGBA32Float, TextureDim::Tex2D,
-                                          TextureUsage::Sampled | TextureUsage::Storage, "LensBloomTmp"});
-        }
-        bloomLease = pool_.acquire({sd.width, sd.height, 1, PixelFormat::RGBA32Float, TextureDim::Tex2D,
-                                    TextureUsage::Sampled | TextureUsage::Storage, "LensBloomOut"});
-        if (!fullTmpLease.valid() || !bloomLease.valid()) {
-            for (auto& s : glareDsSteps) if (s.ubo.valid()) device_.destroyBuffer(s.ubo);
-            if (uboMtfH.valid()) device_.destroyBuffer(uboMtfH);
-            if (uboMtfV.valid()) device_.destroyBuffer(uboMtfV);
-            if (uboGlareH.valid()) device_.destroyBuffer(uboGlareH);
-            if (uboGlareV.valid()) device_.destroyBuffer(uboGlareV);
-            return false;
-        }
-        bloomTex = bloomLease.handle();
-        int32_t rad = clampCeilToInt(effBloomSigma * 3.0f, 1, 64);
-        BlurParamsGPU bh{sd.width, sd.height, 1, 0, {effBloomSigma, effBloomSigma, effBloomSigma, 0.0f}, rad, 0, 0, 0};
-        BlurParamsGPU bv{sd.width, sd.height, 0, 1, {effBloomSigma, effBloomSigma, effBloomSigma, 0.0f}, rad, 0, 0, 0};
-        uboBlurH = uploadPod(device_, bh, "LensBlurH");
-        uboBlurV = uploadPod(device_, bv, "LensBlurV");
+        if (!fullTmp.valid()) fullTmp = texture(sd.width, sd.height, "LensBloomTmp");
+        bloomTex  = texture(sd.width, sd.height, "LensBloomOut");
+        bloomBlur = blur(sharpTex, fullTmp, bloomTex, sd.width, sd.height, effBloomSigma,
+                         clampCeilToInt(effBloomSigma * 3.0f, 1, 64));
     }
 
     LensPreGateParamsGPU lp{};
@@ -297,60 +272,46 @@ bool FilmLensPipeline::apply(GpuTextureHandle scene_in,
     lp.mean_scene_rgb[1]   = std::isfinite(cfg.mean_scene_rgb[1]) ? std::max(cfg.mean_scene_rgb[1], 0.0f) : 0.18f;
     lp.mean_scene_rgb[2]   = std::isfinite(cfg.mean_scene_rgb[2]) ? std::max(cfg.mean_scene_rgb[2], 0.0f) : 0.18f;
     lp.mean_scene_rgb[3]   = 1.0f;
-    auto uboLens = uploadPod(device_, lp, "LensPreGateUBO");
+    const GpuBufferHandle uboLens = ubo(lp, "LensPreGateUBO");
+    if (!ok) return nullptr;
 
-    DispatchStats st{};
-    bool ok = uboLens.valid() && device_.submitAndWait([&](IGpuCommandEncoder& enc) {
-        if (doLensMtf) {
-            BufferBinding mhBuf[1] = {{uboMtfH, 0}};
-            TextureBinding mhTex[2] = {{scene_in}, {fullTmpLease.handle()}};
-            enc.dispatchCompute(pso_blur_, {mhBuf, mhTex, {}}, sd.width, sd.height, 1, 16, 16, 1);
-
-            BufferBinding mvBuf[1] = {{uboMtfV, 0}};
-            TextureBinding mvTex[2] = {{fullTmpLease.handle()}, {sharpTex}};
-            enc.dispatchCompute(pso_blur_, {mvBuf, mvTex, {}}, sd.width, sd.height, 1, 16, 16, 1);
+    pass->encode = [this, sd, scene_out, sharpTex, bloomTex, glareTex, uboLens,
+                    mtfBlur, glareDsSteps, glareBlur, bloomBlur](IGpuCommandEncoder& enc) {
+        auto runBlur = [&](const Blur& b) {
+            if (!b.on) return;
+            BufferBinding hBuf[1] = {{b.h, 0}};
+            TextureBinding hTex[2] = {{b.in}, {b.tmp}};
+            enc.dispatchCompute(pso_blur_, {hBuf, hTex, {}}, b.width, b.height, 1, 16, 16, 1);
+            BufferBinding vBuf[1] = {{b.v, 0}};
+            TextureBinding vTex[2] = {{b.tmp}, {b.out}};
+            enc.dispatchCompute(pso_blur_, {vBuf, vTex, {}}, b.width, b.height, 1, 16, 16, 1);
+        };
+        runBlur(mtfBlur);
+        for (const auto& step : glareDsSteps) {
+            BufferBinding dBuf[1] = {{step.ubo, 0}};
+            TextureBinding dTex[2] = {{step.in}, {step.out}};
+            enc.dispatchCompute(pso_downsample_, {dBuf, dTex, {}}, step.width, step.height, 1, 16, 16, 1);
         }
-        if (doGlare) {
-            GpuTextureHandle cur = sharpTex;
-            for (const auto& step : glareDsSteps) {
-                BufferBinding dBuf[1] = {{step.ubo, 0}};
-                TextureBinding dTex[2] = {{cur}, {step.dst_lease.handle()}};
-                enc.dispatchCompute(pso_downsample_, {dBuf, dTex, {}}, step.dst_w, step.dst_h, 1, 16, 16, 1);
-                cur = step.dst_lease.handle();
-            }
-            if (glareRad > 0) {
-                BufferBinding ghBuf[1] = {{uboGlareH, 0}};
-                TextureBinding ghTex[2] = {{cur}, {glareTmpLease.handle()}};
-                enc.dispatchCompute(pso_blur_, {ghBuf, ghTex, {}}, glareW, glareH, 1, 16, 16, 1);
-
-                BufferBinding gvBuf[1] = {{uboGlareV, 0}};
-                TextureBinding gvTex[2] = {{glareTmpLease.handle()}, {glareTex}};
-                enc.dispatchCompute(pso_blur_, {gvBuf, gvTex, {}}, glareW, glareH, 1, 16, 16, 1);
-            }
-        }
-        if (doBloom) {
-            BufferBinding bhBuf[1] = {{uboBlurH, 0}};
-            TextureBinding bhTex[2] = {{sharpTex}, {fullTmpLease.handle()}};
-            enc.dispatchCompute(pso_blur_, {bhBuf, bhTex, {}}, sd.width, sd.height, 1, 16, 16, 1);
-
-            BufferBinding bvBuf[1] = {{uboBlurV, 0}};
-            TextureBinding bvTex[2] = {{fullTmpLease.handle()}, {bloomTex}};
-            enc.dispatchCompute(pso_blur_, {bvBuf, bvTex, {}}, sd.width, sd.height, 1, 16, 16, 1);
-        }
+        runBlur(glareBlur);
+        runBlur(bloomBlur);
         BufferBinding lBuf[1] = {{uboLens, 0}};
         TextureBinding lTex[4] = {{sharpTex}, {bloomTex}, {glareTex}, {scene_out}};
         enc.dispatchCompute(pso_lens_, {lBuf, lTex, {}}, sd.width, sd.height, 1, 16, 16, 1);
-    }, &st);
+    };
+    return pass;
+}
 
+bool FilmLensPipeline::apply(GpuTextureHandle scene_in,
+                             const FilmLensConfig& cfg,
+                             GpuTextureHandle scene_out,
+                             double* out_gpu_ms,
+                             uint32_t reference_width_px)
+{
+    auto pass = prepare(scene_in, cfg, scene_out, reference_width_px);
+    if (!pass) return false;
+    DispatchStats st{};
+    const bool ok = device_.submitAndWait(pass->encode, &st);
     if (out_gpu_ms) *out_gpu_ms = st.gpu_ms;
-    device_.destroyBuffer(uboLens);
-    if (uboMtfH.valid()) device_.destroyBuffer(uboMtfH);
-    if (uboMtfV.valid()) device_.destroyBuffer(uboMtfV);
-    for (auto& s : glareDsSteps) if (s.ubo.valid()) device_.destroyBuffer(s.ubo);
-    if (uboGlareH.valid()) device_.destroyBuffer(uboGlareH);
-    if (uboGlareV.valid()) device_.destroyBuffer(uboGlareV);
-    if (uboBlurH.valid()) device_.destroyBuffer(uboBlurH);
-    if (uboBlurV.valid()) device_.destroyBuffer(uboBlurV);
     return ok;
 }
 

@@ -719,7 +719,7 @@ final class HostLiveNegative {
             VogelDeveloper.finite(options.printerLights.green, fallback: 25),
             VogelDeveloper.finite(options.printerLights.blue, fallback: 25)
         )
-        let scanDigitalStyle = VogelDeveloper.digitalReferenceStyle(paper: paper, style: options.digitalReference)
+        let scanDigitalStyle = VogelFilm.digitalReferenceStyle(paper: paper, style: options.digitalReference)
 
         if paper == .labScan && !stock.isReversal && !stock.isReflectionPrint {
             let setup = LabScanTiming.setup(
@@ -765,7 +765,7 @@ final class HostLiveNegative {
             ? ((options.negativeViewing ?? .lightBox) == .scanner ? 2 : 1) : 0
 
         let hasPrintFinish = !isCineonLog && !options.printFinish.isNeutral
-        let scanGrade = VogelDeveloper.packedColorGrade(options.grade, space: options.gradeSpace)
+        let scanGrade = VogelFilm.packedColorGrade(options.grade, space: options.gradeSpace)
         if !isCineonLog {
             if hasPrintFinish {
                 let pf = options.printFinish
@@ -867,7 +867,7 @@ final class HostLiveNegative {
             gdesc.print_user_trim_ev = min(max(
                 VogelDeveloper.finite(options.printUserTrimEV) + (options.printToneMode != .off ? (safeScreenEV + scanPrinterTrimEV) : 0.0),
                 -6.0), 6.0)
-            let (scanMeterPx, scanMeterExplicit) = VogelDeveloper.resolvedMeterRectPx(
+            let (scanMeterPx, scanMeterExplicit) = VogelFilm.resolvedMeterRectPx(
                 options: options, width: width, height: height)
             gdesc.meter_rect_px = scanMeterPx
             gdesc.meter_rect_explicit = scanMeterExplicit

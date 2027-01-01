@@ -186,7 +186,7 @@ public enum EditorControlCatalogue {
 
     public static let retiredFxplugIDs: [Int] = [33]
     public static let fxplugTextureStageIDs: ClosedRange<Int> = 40...71
-    public static let bridgeSlotCount = 78
+    public static let bridgeSlotCount = 81
 
     static let hostOnly: [EditorSurface: String] = [
         .app: "a plugin host's own setting, with no meaning on a photograph",
@@ -206,12 +206,12 @@ public enum EditorControlCatalogue {
     static let webBaked: String = "reshapes the sealed pack rather than a configuration slot"
     static let hdrInputOmission: String = "the host hands over its own scene-referred range"
     static let noCurveFlag: String = "no flag carries a curve"
-    /// The Vogel glow and softness controls: the Flutter editor's hosts and the iPhone pass them on so far.
+    /// The Vogel glow and softness controls: the Flutter editor's hosts, the iPhone and the Resolve plugin pass
+    /// them on so far.
     static let vogelGlowOmissions: [EditorSurface: String] = [
         .desktop: "not yet offered in the iPad editor",
         .android: "not yet offered in the Android editor",
-        .resolve: "not yet offered in plugin hosts",
-        .finalcut: "not yet offered in plugin hosts",
+        .finalcut: "the Final Cut plugin does not render with Vogel",
         .cli: "the command line does not render with Vogel",
     ]
     static let filmModelSetting: String = "Film Model settings choose it for every photograph"
@@ -610,8 +610,14 @@ public enum EditorControlCatalogue {
             kind: .slider(EditorControlScale(0...2, neutral: 1, unit: .multiplier)),
             availability: .film,
             binding: .emulsionGlowScale,
-            surfaces: [.app, .web],
+            surfaces: [.app, .resolve, .web],
             omitted: vogelGlowOmissions,
+            host: HostParameter(
+                slot: 78, slotSymbol: "EMULSION_GLOW", ofxName: "emulsionGlow", group: .halation,
+                label: "Emulsion Glow",
+                hint: "Multiplier on the light the emulsion scatters sideways before it is developed. 1 is "
+                    + "the film's own figure, 0 leaves halation as the only glow. Vogel only.",
+                kind: .double(min: 0, max: 2, value: 1), clamp: 0...2, order: 25),
             web: .profile,
             documentation: "Vogel only. Scales the light the emulsion scatters sideways before it is developed, which melts a bright edge into the darker area beside it over a few hundredths of a millimetre. 1 is the film's own figure, a higher value scatters more light and carries it farther, and 0 switches the scatter off and leaves halation as the only glow."),
         EditorControl(
@@ -825,8 +831,18 @@ public enum EditorControlCatalogue {
             ])),
             availability: .film,
             binding: .lensSoftness,
-            surfaces: [.app, .web],
+            surfaces: [.app, .resolve, .web],
             omitted: vogelGlowOmissions,
+            host: HostParameter(
+                slot: 79, slotSymbol: "LENS_SOFTNESS", ofxName: "lensSoftness", group: .lens,
+                label: "Lens Softness",
+                hint: "The blur and highlight glare of a taking lens in front of the film. None suits a clip "
+                    + "already shot through a lens. Vogel only.",
+                kind: .choice(.fixed([EditorMenuChoice(0, "None", id: "none"),
+                                      EditorMenuChoice(1, "Modern", id: "modern"),
+                                      EditorMenuChoice(2, "Classic", id: "classic"),
+                                      EditorMenuChoice(3, "Vintage", id: "vintage")]), value: 0),
+                order: 90),
             web: .profile,
             documentation: "Vogel only. Lays a taking lens in front of the film: a slight blur and a local glare round bright areas, sized on the film frame. None leaves the photograph's own lens as the only one, which suits a picture already taken through a lens; Classic brings a digital original close to the sharpness of a 35 mm lab scan."),
         EditorControl(
@@ -1094,8 +1110,8 @@ public enum EditorControlCatalogue {
                     + "different filter on a different stock — an 85B is a correction on tungsten film "
                     + "and a heavy warm cast on daylight film. It also adds the veiling glare of two more "
                     + "air-glass faces, whatever the Veiling Glare slider says — and that added glare is "
-                    + "why this control is live only on the Full stage: no kernel this build carries can "
-                    + "measure it in a span that ends at the developed negative.",
+                    + "why the Halide engine offers this control on the Full stage alone: it has no kernel "
+                    + "that can measure it in a span that ends at the developed negative.",
                 kind: .choice(.dynamic(.lensFilters), value: 0), composed: true, order: 10),
             commandLine: CommandLineFlag("--filter", placeholder: "<ids>",
                                          help: "Absorbing filters on the front of the lens, comma separated "
@@ -1158,7 +1174,7 @@ public enum EditorControlCatalogue {
                     + "worked out against the emulsion, which restores the luminance record without "
                     + "cancelling the colour change. None is a fixed manual exposure, so the light "
                     + "the filter took lands on the film as underexposure. Ignored with no filter "
-                    + "fitted, and live only on the Full stage, which is the only span a filter is live in.",
+                    + "fitted, and live only where a filter is.",
                 kind: .choice(.dynamic(.meterings), value: 1), paramOffset: 1, bridge: .indexPlusOne,
                 order: 40),
             web: .runtime,
@@ -2260,8 +2276,14 @@ public enum EditorControlCatalogue {
             kind: .slider(EditorControlScale(0...2, neutral: 1, unit: .multiplier)),
             availability: .film,
             binding: .outputSoftnessScale,
-            surfaces: [.app, .web],
+            surfaces: [.app, .resolve, .web],
             omitted: vogelGlowOmissions,
+            host: HostParameter(
+                slot: 80, slotSymbol: "OUTPUT_SOFTNESS", ofxName: "outputSoftness", group: .output,
+                label: "Output Softness",
+                hint: "Multiplier on the blur of the print, paper or scanner. 1 is the medium's own figure, "
+                    + "0 switches it off. Vogel only.",
+                kind: .double(min: 0, max: 2, value: 1), clamp: 0...2, order: 39),
             web: .profile,
             documentation: "Vogel only. Scales the blur of the output medium: a release print's and a paper's optics, or a scanner's optics together with its sharpening. 1 is the medium's own figure and 0 switches it off. Digital Reference and a viewed negative add no blur, so the control is not offered there."),
         EditorControl(

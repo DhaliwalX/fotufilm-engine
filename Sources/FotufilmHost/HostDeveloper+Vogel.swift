@@ -303,15 +303,6 @@ final class VogelDeveloper: HostDeveloper {
 
         let stockID = try resolveStockIDLocked(for: stock, ctx: ctx)
         let (medium, printOrPaperID) = try resolveMediumLocked(paper: paper, stock: stock, ctx: ctx)
-        let printToneEligible = !isCineonLog && (
-            medium == FF_MEDIUM_TRANSMISSION_PRINT
-            || medium == FF_MEDIUM_REFLECTION_PAPER_COLOR
-            || (medium == FF_MEDIUM_DIGITAL_OUTPUT && !stock.isReversal && !stock.isReflectionPrint)
-        )
-        // The print's own exposure rides what times this medium's print, as Halide carries it;
-        // where Stage 1 print tone times the print it is a trim on the solved print instead.
-        let options = printToneEligible && options.printToneMode != .off
-            ? options.printTrimmed(for: stock) : options.printTimed(for: stock)
         let contentHash: UInt64
         let inSurf: ff_surface_t
         switch input {
@@ -331,32 +322,8 @@ final class VogelDeveloper: HostDeveloper {
             throw HostEngine.Failure(description: "Cancelled.", cancelled: true)
         }
 
-        let safeExposureEV = Self.finite(options.exposureEV)
-        let safeDevEV = Self.finite(options.developmentEV)
-        let developedStock: FilmStock = (abs(safeDevEV) > 1e-4)
-            ? ((try? stock.pushed(stops: safeDevEV)) ?? stock)
-            : stock
-        let safeScreenEV = Self.finite(options.screenExposureEV)
-        let safeLights = (Self.finite(options.printerLights.red, fallback: 25),
-                          Self.finite(options.printerLights.green, fallback: 25),
-                          Self.finite(options.printerLights.blue, fallback: 25))
-        let safeBleach = Self.finite(options.bleachBypass)
-        let safeGrain = max(Self.finite(options.grainScale, fallback: 1.0), 0)
-        let safeHalation = max(Self.finite(options.halationScale, fallback: 1.0), 0)
-        let safeCoupler = max(Self.finite(options.couplerScale, fallback: 1.0), 0)
-        let safeFlare = max(Self.finite(options.flareScale), 0)
-        let safeCameraPreflash = min(max(Self.finite(options.cameraPreflash), 0), 0.25)
-        let safeHdrHeadroom = max(Self.finite(options.sceneHeadroom, fallback: 1.0), 1.0)
-        let safeHdrRange = min(max(Self.finite(options.hdrRange, fallback: 1.0), 0), 1.0)
-        let safeHdrRollOff = min(max(Self.finite(options.hdrRollOff, fallback: 1.0), 0), 2.0)
-
-        let emulsionGlowScale = min(max(Self.finite(options.emulsionGlowScale, fallback: 1.0), 0), 2)
-        let outputSoftnessScale = min(max(Self.finite(options.outputSoftnessScale, fallback: 1.0), 0), 4)
-        let lensOpticsPreset = UInt32(options.lensSoftness.rawValue)
-
         // A taking lens is laid in front of the film by the still path's lens stage.
-        let hasLensPass = !options.lensFilters.isEmpty || options.diffusionFilter != nil || safeFlare > 0
-            || options.lensSoftness != .none
+        let hasLensPass = VogelFilm.hasLens(options)
         // W10: Use StreamSession strictly for realtime playback so non-realtime video exports
         // use the identical StillSession path across frame 0 and frames 1..N.
         let useStream = pace.realtime
@@ -371,383 +338,15 @@ final class VogelDeveloper: HostDeveloper {
             : tone != nil ? try ensureMovieLightLocked(ctx: ctx, width: width, height: height)
             : try ensureOutputSurface8Locked(ctx: ctx, width: width, height: height, format: targetFormat)
 
-        // Scene light & white balance relative to the stock's calibrated reference illuminant.
-        var wb = Self.sceneLightGains(for: stock, options: options)
-
-        // Lens filter stack + optional diffusion glass transmittance & glare.
-        let effectiveFilters = options.lensFilters.filters + (options.diffusionFilter.map { [$0.glass] } ?? [])
-        let effectiveStack = LensFilterStack(
-            effectiveFilters,
-            compensation: options.lensFilters.compensation,
-            lensFrontReflectance: options.lensFilters.lensFrontReflectance
-        )
-        // The exposure given back for the light the filters take. The scene meter leaves it out: it reads
-        // the frame before the lens stage takes that light.
-
         let frameSeed = UInt32(truncatingIfNeeded: options.seed &+ pace.frameIndex &* 0x9E3779B97F4A7C15)
-        // Compute physical pixel pitch from the camera aperture (frameShortEdgePixels), NOT the
-        // border-expanded strip, so the overall input frame's physical mm dimensions increase
-        // proportionally with any unexposed film border while keeping exact square pixels.
-        let pxPerMM = max(Self.finite(options.pixelsPerMM(width: width, height: height),
-                                      fallback: Float(min(width, height)) / 24.0), 1e-4)
-        let gateWidthMM = max(Float(width) / pxPerMM, 1.0)
-        let gateHeightMM = max(Float(height) / pxPerMM, 1.0)
-
-        var gateRectPx: (Float, Float, Float, Float) = (0, 0, 0, 0)
-        var gateRadiusPx: Float = -1.0
-        var gateCornerPx: Float = 0.0
-        var carrierRectPx: (Float, Float, Float, Float) = (0, 0, 0, 0)
-        var carrierCornerPx: Float = 0.0
-        var carrierShadowPx: Float = -1.0
-        var carrierFilingPx: Float = 0.0
-        var carrierCellPx: Float = 1.0
-        if let edge = options.unexposedEdge {
-            let m = edge.margins
-            gateRectPx = (Float(m.left), Float(m.top), Float(width - m.right), Float(height - m.bottom))
-            gateRadiusPx = UnexposedEdge.gateRadiusMM(fNumber: edge.fNumber) * pxPerMM
-            gateCornerPx = min(UnexposedEdge.gateCornerRadiusMM * pxPerMM,
-                               Float(options.frameShortEdgePixels(width: width, height: height)) / 2.0)
-            if m.carrier > 0 {
-                let reach = Float(m.carrier)
-                let narrowest = Float(min(m.left, m.right, m.top, m.bottom)) - reach
-                carrierRectPx = (reach, reach, Float(width) - reach, Float(height) - reach)
-                carrierCornerPx = min(UnexposedEdge.carrierCornerRadiusMM * pxPerMM, max(narrowest, 0))
-                carrierShadowPx = UnexposedEdge.carrierShadowRadiusMM * pxPerMM
-                carrierFilingPx = min(UnexposedEdge.carrierFilingMM * pxPerMM, max(narrowest, 0) / 4.0)
-                carrierCellPx = max(UnexposedEdge.carrierFilingCellMM * pxPerMM, 1.0)
+        // The frame as the engine takes it, whichever session draws it.
+        let film = try VogelFilm.describe(stock: stock, paper: paper, options: options,
+                                          width: width, height: height, seed: frameSeed, encode: encode) {
+            switch input {
+            case .scene(let light): return (light, width, height)
+            case .movie: return (try readMovieSceneLocked(ctx: ctx, width: width, height: height), width, height)
             }
         }
-
-        var diffusionBloomStrength: Float = 0.0
-        var diffusionBloomSigmaPx: Float = 8.0
-        if let diff = options.diffusionFilter {
-            let focal = Self.finite(options.focalLengthMM ?? options.format.normalFocalLengthMM, fallback: 43.3)
-            let halo = diff.halo(
-                stock: stock,
-                focalLengthMM: max(focal, 1.0),
-                pixelPitchMM: 1.0 / max(pxPerMM, 1e-4),
-                maximumSigmaPixels: max(Float(options.frameShortEdgePixels(width: width, height: height)) / 8.0, 4.0)
-            )
-            if !halo.isIdentity {
-                var sumSigma: Float = 0
-                var count = 0
-                for row in halo.weights {
-                    var ws: Float = 0
-                    for (i, w) in row.enumerated() where i < halo.sigmasPixels.count {
-                        ws += w * halo.sigmasPixels[i]
-                    }
-                    sumSigma += ws
-                    count += 1
-                }
-                diffusionBloomStrength = min(max(Self.finite(diff.scatteredShare), 0), 1)
-                diffusionBloomSigmaPx = max(count > 0 ? (sumSigma / Float(count)) : 8.0, 0.5)
-            }
-            let absorbMult = max(Self.finite(diff.directShare + diff.scatteredShare, fallback: 1.0), 0.1)
-            wb = (wb.r * absorbMult, wb.g * absorbMult, wb.b * absorbMult)
-        }
-        let totalVeilingGlare = min(max(Self.finite(effectiveStack.addedVeilingGlare) + safeFlare * 0.02, 0), 0.5)
-
-        // Ageing (expiredYears) & long-exposure reciprocity failure (shutterSeconds) curve shifts/fog.
-        let (curveShift, curveFog, expiredGrainMult) = Self.curveShiftsAndFog(stock: developedStock, options: options)
-        let safePrintCorrection: Float = isCineonLog ? 0.0 : min(max(Self.finite(options.printCorrection), 0), 1)
-
-        // Extended grain, mottle, and physical micro-emulsion controls (Vogel always runs the physical emulsion model).
-        let mottleShareOverride: Float = options.grainMottleShare.map { min(max(Self.finite($0), 0), 0.9) } ?? -1.0
-        let mottleRatioOverride: Float = options.grainMottleSizeRatio.map { min(max(Self.finite($0), 1), 8) } ?? 0.0
-        let effGrainScale = safeGrain * expiredGrainMult
-        let grainSizeScale = min(max(Self.finite(options.filmGrain.size, fallback: 1.0), 0.25), 4.0)
-        let grainSoftness = min(max(Self.finite(options.filmGrain.softness, fallback: 1.0), 0.0), 3.0)
-        let grainColourScale = min(max(Self.finite(options.filmGrain.colour, fallback: 1.0), 0.0), 1.0)
-        let grainLumaCorrOverride: Float = -1.0
-        let grainLayerWeightsScale: (Float, Float, Float) = (
-            max(Self.finite(options.filmGrain.layers.x, fallback: 1.0), 0),
-            max(Self.finite(options.filmGrain.layers.y, fallback: 1.0), 0),
-            max(Self.finite(options.filmGrain.layers.z, fallback: 1.0), 0)
-        )
-
-        // Extended halation controls.
-        let halationReturnRatio: Float = options.halationReturnRatio.map { min(max(Self.finite($0), 0), 1) } ?? -1.0
-        let halationSourceColour = min(max(Self.finite(options.halationSourceColour), 0), 1)
-        let halationHazeMM: Float = options.halationHazeMM.map { max(Self.finite($0), 0) } ?? 0.0
-        let halationRgbGain = Self.halationRgbGain(stock: stock, spectrumGain: options.halationReturnGain)
-        let antiHalationScale = min(max(Self.finite(options.antiHalationScale, fallback: 1.0), 0), 4)
-        let baseThicknessScale = min(max(Self.finite(options.baseThicknessScale, fallback: 1.0), 0.25), 4)
-        let pressurePlateRefl = min(max(Self.finite(options.pressurePlateReflectance), 0), 1)
-        let supportOverrides = options.format.vogelSupportOverrides(for: stock, stockID: stockID)
-
-        // Extended DIR coupler & chromatic fringe controls.
-        let couplerSelfScale = min(max(Self.finite(options.couplerSelfScale, fallback: 1.0), 0), 3)
-        let couplerReachScale: Float
-        let couplerRgScale: Float
-        let couplerGbScale: Float
-        if let gaps = options.couplerGapReachScales, gaps.count >= 2 {
-            couplerReachScale = 1.0
-            couplerRgScale = min(max(Self.finite(gaps[0], fallback: 1.0), 0), 3)
-            couplerGbScale = min(max(Self.finite(gaps[1], fallback: 1.0), 0), 3)
-        } else {
-            couplerReachScale = min(max(Self.finite(options.couplerRangeScale, fallback: 1.0), 0), 3)
-            couplerRgScale = 1.0
-            couplerGbScale = 1.0
-        }
-        let fringeAmount = min(max(Self.finite(options.chromaticFringeAmount ?? stock.chromaticFringeAmount), 0), 1)
-        let fringeRadiusMM = max(Self.finite(options.chromaticFringeRadiusMM ?? stock.chromaticFringeRadiusMM), 0)
-
-        // Enlarger, optical printer, viewing illuminant, print preflash, print surface, print detail, negative viewing.
-        let enlarged = Enlarger.illuminates(stock: stock, paper: paper)
-        let callierBlend: Float = (options.enlarger == .condenser && enlarged) ? 1.0 : 0.0
-        let activePrinter: PrinterProfile? = enlarged ? options.printer?.normalized : nil
-        let enlargerKelvin: Float = activePrinter?.lampKelvin ?? 3200.0
-        // A simulated printer's exposure, or without one the paper's own (`paperExposureEV`).
-        let effPrintExposureEV: Float = safeScreenEV + (activePrinter?.exposureEV
-            ?? options.resolvedPaperExposureEV(stock: stock, paper: paper))
-        let effectiveCMY: (Float, Float, Float) = (medium == FF_MEDIUM_REFLECTION_PAPER_COLOR)
-            ? (0.0, 0.0, 0.0)
-            : (Self.finite(options.screenCMY.x), Self.finite(options.screenCMY.y), Self.finite(options.screenCMY.z))
-        var vcMagenta: Float = 0.0
-        var vcYellow: Float = 0.0
-        var printerEnabled: Int32 = 0
-        var printerMagenta: Float = 0.4
-        var printerYellow: Float = 0.5
-        if let pr = activePrinter {
-            if medium == FF_MEDIUM_REFLECTION_PAPER_COLOR {
-                printerEnabled = 1
-                printerMagenta = pr.magenta
-                printerYellow = pr.yellow
-            } else if medium == FF_MEDIUM_REFLECTION_PAPER_VC {
-                vcMagenta = pr.magenta
-                vcYellow = pr.yellow
-            }
-        }
-        let printViewingKelvin: Float = options.printViewingKelvin.flatMap {
-            ($0.isFinite && $0 > 0) ? min(max($0, 1000), 25000) : nil
-        } ?? 0.0
-        let printPreflash: Float = (medium == FF_MEDIUM_TRANSMISSION_PRINT
-                                    || medium == FF_MEDIUM_REFLECTION_PAPER_COLOR
-                                    || medium == FF_MEDIUM_REFLECTION_PAPER_VC)
-            ? min(max(Self.finite(options.printerPreflash), 0), 0.10) : 0.0
-        // W11: Resolve print surface strictly on reflection sheets (clean elsewhere).
-        let resolvedSurface = options.printSurface.resolved(for: stock, paper: paper)
-        let viewingFlare: Float = resolvedSurface.surfaceReflectance
-        let paperUseSubstrate: Int32 = (resolvedSurface != .clean) ? 1 : 0
-        let shadowDetail = min(max(Self.finite(options.shadowDetail), 0), 1)
-        let highlightDetail = min(max(Self.finite(options.highlightDetail), 0), 1)
-        let labScanLook: Float = (paper == .labScan) ? min(max(Self.finite(options.labScanLook, fallback: 1.0), 0), 1) : 1.0
-        var labScanScale: (Float, Float, Float) = (1.0, 1.0, 1.0)
-        var labScanShift: (Float, Float, Float) = (0.0, 0.0, 0.0)
-        var effCurveShift = curveShift
-        let negViewingMode: UInt32 = (paper == .negative)
-            ? ((options.negativeViewing ?? .lightBox) == .scanner ? 2 : 1)
-            : 0
-
-        // W14: Highlights, shadows, saturation, and vibrance shape the scene BEFORE emulsion exposure
-        // (matching Halide's creative_exposure), while ColorGrade acts post-print.
-        var sceneHighlights = min(max(Self.finite(options.highlights), -1.0), 1.0)
-        var sceneShadows = min(max(Self.finite(options.shadows), -1.0), 1.0)
-        let sceneSatOffset = min(max(Self.finite(options.saturation - 1.0), -1.0), 1.0)
-        let sceneVibrance = min(max(Self.finite(options.vibrance), -1.0), 1.0)
-        var sceneToneKey: Float = 0.0
-        var effExposureEV: Float = safeExposureEV
-
-        let digitalStyle: UInt32 = Self.digitalReferenceStyle(paper: paper, style: options.digitalReference)
-        let safeScreenGrade = Self.finite(options.screenGrade, fallback: 2.0)
-        let digitalPaperGrade: Float = (digitalStyle == UInt32(FF_DIGITAL_STYLE_LEGACY.rawValue))
-            ? max(0.25, safeScreenGrade / 2.0)
-            : min(max(safeScreenGrade, 0.0), 5.0)
-        let isAutoLevels = (digitalStyle == UInt32(FF_DIGITAL_STYLE_AUTO_LEVELS.rawValue))
-
-        let digitalBaseRead: Float = {
-            guard paper == .screen, !stock.isReversal, !stock.isReflectionPrint else { return 0.0 }
-            if stock.isMonochrome {
-                let dMin = stock.curves.map(\.dMin).reduce(0, +) / Float(max(stock.curves.count, 1))
-                let mid = stock.curves.map { $0.density(logExposure: 0) }.reduce(0, +) / Float(max(stock.curves.count, 1))
-                return max(mid - dMin, 0.05)
-            }
-            guard stock.curves.count >= 2 else { return 0.0 }
-            return max(stock.curves[1].density(logExposure: 0) - stock.curves[1].dMin, 0.05)
-        }()
-        let receiverBandsNm: (Float, Float, Float) = {
-            guard paper == .screen, !stock.isReversal, !stock.isMonochrome else { return (0, 0, 0) }
-            let clamped = options.receiverBands.clamped
-            guard clamped != .paper else { return (0, 0, 0) }
-            return (clamped.red, clamped.green, clamped.blue)
-        }()
-        // 8-bit SDR targets (`encode == true`) cannot represent values > 1.0, so never run
-        // extended-linear HDR delivery into `FF_TRANSFER_SRGB` (which would hard-clamp at 1.0).
-        let printHDRActive = !encode && !isCineonLog && options.printHDREnabled && paper.supportsPrintHDR
-        let requestedIntent: UInt32 = (encode && options.deliveryIntent == .hdr)
-            ? UInt32(FF_DELIVERY_SDR_BOUNDED.rawValue)
-            : options.deliveryIntent.rawValue
-        let deliveryIntent: UInt32 = isCineonLog
-            ? UInt32(FF_DELIVERY_LEGACY.rawValue)
-            : (printHDRActive ? UInt32(FF_DELIVERY_HDR.rawValue) : requestedIntent)
-        let deliveryLimitGamut: UInt32 = options.deliveryLimitGamut.rawValue
-        let printHDRHeadroomStops: Float = printHDRActive
-            ? min(max(Self.finite(options.printHDRHeadroom, fallback: 3.0), 0.5), 4.0) : 0.0
-        let printHDRShoulder: Float = min(max(Self.finite(options.printHDRShoulder, fallback: 0.5), 0.0), 1.0)
-        let printHDRSpecularExpand: Float = min(max(Self.finite(options.printHDRSpecularExpansion, fallback: 0.0), -1.0), 2.0)
-        let printHDRHighlightChroma: Float = min(max(Self.finite(options.printHDRHighlightChroma, fallback: 0.65), 0.0), 1.0)
-        let isSDRBounded = (deliveryIntent == UInt32(FF_DELIVERY_SDR_BOUNDED.rawValue))
-        let displayShoulderKnee: Float = (encode && !isSDRBounded && !printHDRActive && paper.supportsHDRDelivery(for: stock))
-            ? FilmSDRDelivery.transparencyShoulderKnee : 0.0
-        let printToneMode: UInt32 = printToneEligible
-            ? options.printToneMode.rawValue : UInt32(FF_PRINT_TONE_OFF.rawValue)
-        let printToneMidtoneBias: Float = min(max(Self.finite(options.printToneMidtoneBiasEV), -2.0), 2.0)
-        let printToneShoulderProtect: Float = min(max(Self.finite(options.printToneShoulderProtect, fallback: 1.0), 0.0), 1.0)
-        let printToneShadowOpen: Float = min(max(Self.finite(options.printToneShadowOpen, fallback: 1.0), 0.0), 1.0)
-        let printToneBpcMode: Int32 = options.printToneBPCMode.rawValue
-        // Timing authority: when Stage 1 print tone is active, drop static printer timing and carry only
-        // explicit user trim (printUserTrimEV + manual screenExposureEV + manual Paper Exposure slider).
-        let isPrintToneActive = (printToneMode != UInt32(FF_PRINT_TONE_OFF.rawValue))
-        let paperLightEV: Float = activePrinter?.exposureEV
-            ?? options.resolvedPaperExposureEV(stock: stock, paper: paper)
-        let printerTrimEV: Float = (isPrintToneActive && enlarged)
-            ? ((paper.isPositivePaper ? 1.0 : -1.0) * paperLightEV) : 0.0
-        let printUserTrimEV: Float = min(max(
-            Self.finite(options.printUserTrimEV) + (isPrintToneActive ? (safeScreenEV + printerTrimEV) : 0.0),
-            -6.0), 6.0)
-        let (meterRectPx, meterRectExplicit) = Self.resolvedMeterRectPx(
-            options: options, width: width, height: height)
-
-        var digitalAutoShift: (Float, Float, Float) = (0.0, 0.0, 0.0)
-        var digitalHasExternalAuto: Int32 = 0
-
-        let wantsLabScanMeter = (paper == .labScan && !stock.isReversal && !stock.isReflectionPrint)
-        let wantsAutoLevelsMeter = (paper == .screen && options.digitalReference == .autoLevels
-                                    && !isPrintToneActive
-                                    && !stock.isReversal && !stock.isReflectionPrint)
-        if wantsLabScanMeter || wantsAutoLevelsMeter {
-            var measuredScene: AutoAdjustment.SceneStops? = nil
-            var measuredChMedians: SIMD3<Float>? = nil
-            let needMeasure = (options.sceneHighlightStops == nil)
-                || (options.sceneToneStops == nil)
-                || (wantsAutoLevelsMeter && !stock.isMonochrome && options.sceneChannelMedians == nil)
-            if needMeasure {
-                let scene: [Float]
-                switch input {
-                case .scene(let light): scene = light
-                case .movie: scene = try readMovieSceneLocked(ctx: ctx, width: width, height: height)
-                }
-                let mLeft = options.unexposedEdge?.margins.left ?? 0
-                let mRight = options.unexposedEdge?.margins.right ?? 0
-                let mTop = options.unexposedEdge?.margins.top ?? 0
-                let mBottom = options.unexposedEdge?.margins.bottom ?? 0
-                let hasInnerCrop = (mLeft > 0 || mRight > 0 || mTop > 0 || mBottom > 0)
-                    && (mLeft + mRight < width) && (mTop + mBottom < height)
-                let meterW = hasInnerCrop ? (width - mLeft - mRight) : width
-                let meterH = hasInnerCrop ? (height - mTop - mBottom) : height
-                var tb = ToneBaseMeasurement(
-                    frameWidth: meterW, frameHeight: meterH,
-                    balance: SIMD3(wb.r, wb.g, wb.b),
-                    exposureGain: exp2(safeExposureEV),
-                    metersColour: wantsAutoLevelsMeter && DigitalReferenceStyle.AutoLevelsRule.metersColour(stock))
-                if hasInnerCrop {
-                    var inner = [Float](repeating: 0, count: meterW * meterH * 4)
-                    for y in 0..<meterH {
-                        let srcRow = ((y + mTop) * width + mLeft) * 4
-                        let dstRow = y * meterW * 4
-                        inner.replaceSubrange(dstRow..<(dstRow + meterW * 4),
-                                              with: scene[srcRow..<(srcRow + meterW * 4)])
-                    }
-                    inner.withUnsafeBufferPointer { rows in
-                        if let base = rows.baseAddress {
-                            tb.add(linearRGBA: base, rows: 0..<meterH)
-                        }
-                    }
-                } else {
-                    scene.withUnsafeBufferPointer { rows in
-                        if let base = rows.baseAddress {
-                            tb.add(linearRGBA: base, rows: 0..<height)
-                        }
-                    }
-                }
-                measuredScene = AutoAdjustment.SceneStops(regionStops: tb.regionStops())
-                measuredChMedians = tb.channelMedians()
-            }
-
-            if wantsLabScanMeter {
-                let toneStops: AutoAdjustment.SceneStops? = options.sceneToneStops.map {
-                    AutoAdjustment.SceneStops(median: $0.x, bright: $0.z, dark: $0.y)
-                } ?? measuredScene
-                let effHighlight: Float? = options.sceneHighlightStops ?? toneStops.map(LabScanTiming.highlight)
-                let effMedian: Float? = toneStops?.median
-                let setup = LabScanTiming.setup(
-                    for: developedStock,
-                    sceneHighlightStops: effHighlight,
-                    sceneMedianStops: effMedian,
-                    exposureEV: safeExposureEV,
-                    scanExposure: safeScreenEV,
-                    keys: options.screenCMY,
-                    reexposesFilm: true)
-                labScanScale = (setup.scale.x, setup.scale.y, setup.scale.z)
-                labScanShift = (setup.print.x, setup.print.y, setup.print.z)
-                effCurveShift = (
-                    curveShift.0 - (setup.shift + setup.keys.x),
-                    curveShift.1 - (setup.shift + setup.keys.y),
-                    curveShift.2 - (setup.shift + setup.keys.z)
-                )
-                if effHighlight != nil, let tone = toneStops {
-                    let dodge = LabScanTiming.dodge(
-                        tone,
-                        strength: Self.finite(options.labScanDodging, fallback: 1.0))
-                    let shLift = min(dodge.lift, max(1.0 - sceneShadows, 0.0))
-                    sceneHighlights = max(sceneHighlights - dodge.hold, -1.0)
-                    sceneShadows = min(sceneShadows + shLift, 1.0)
-                    sceneToneKey = dodge.key
-                }
-            } else if wantsAutoLevelsMeter {
-                let rule = DigitalReferenceStyle.AutoLevelsRule.self
-                let toneStops: AutoAdjustment.SceneStops? = options.sceneToneStops.map {
-                    AutoAdjustment.SceneStops(median: $0.x, bright: $0.z, dark: $0.y)
-                } ?? measuredScene
-                let white: Float? = options.sceneHighlightStops ?? toneStops.map { sc in
-                    let clamped = min(max(sc.bright, sc.median + rule.whiteSpan.lowerBound),
-                                      sc.median + rule.whiteSpan.upperBound)
-                    return max(clamped, safeExposureEV + rule.printWhiteOverGrey - rule.liftLimit)
-                }
-                if let w = white, w.isFinite {
-                    let toneKey = w - rule.printWhiteOverGrey
-                    let boost = rule.placesFilm(stock) ? (safeExposureEV - toneKey) : 0.0
-                    effExposureEV = safeExposureEV + boost
-                    let lv = DigitalReferenceStyle.autoLevels.receiverLevels(
-                        for: developedStock, sceneHighlightStops: w + boost, exposureEV: safeExposureEV)
-                    var autoCol = SIMD3<Float>.zero
-                    if rule.metersColour(developedStock), let meds = options.sceneChannelMedians ?? measuredChMedians,
-                       meds.x.isFinite, meds.y.isFinite, meds.z.isFinite {
-                        let boostedMeds = meds + SIMD3(repeating: boost)
-                        let green = boostedMeds.y - safeExposureEV
-                        func colShift(_ ch: Int, _ med: Float) -> Float {
-                            let cast = min(max(med - safeExposureEV - green, -rule.colourReach), rule.colourReach)
-                            let r0 = DigitalReferenceStyle.autoLevelsColourRead(for: developedStock, channel: ch, stops: green) ?? 0
-                            let r1 = DigitalReferenceStyle.autoLevelsColourRead(for: developedStock, channel: ch, stops: green + cast) ?? 0
-                            return r0 - r1
-                        }
-                        autoCol = rule.colourShare * SIMD3(colShift(0, boostedMeds.x), 0, colShift(2, boostedMeds.z))
-                    }
-                    digitalAutoShift = (lv.shift + autoCol.x, lv.shift + autoCol.y, lv.shift + autoCol.z)
-                    digitalHasExternalAuto = 1
-                    sceneToneKey = toneKey + boost
-                    if let sc = toneStops, rule.placesFilm(stock) {
-                        func compAmount(overflow: Float, room: Float) -> Float {
-                            guard overflow > 0 else { return 0 }
-                            let t = min((room + overflow) / 6.0, 1.0)
-                            return min(overflow / (3.0 * t * t * (3.0 - 2.0 * t)), 1.0)
-                        }
-                        let hold = compAmount(overflow: sc.bright - w, room: rule.printWhiteOverGrey)
-                        let lift = rule.shadowLiftShare * compAmount(
-                            overflow: w - rule.printRange - sc.dark,
-                            room: rule.printRange - rule.printWhiteOverGrey)
-                        let shLift = min(lift, max(1.0 - sceneShadows, 0.0))
-                        sceneHighlights = max(sceneHighlights - hold, -1.0)
-                        sceneShadows = min(sceneShadows + shLift, 1.0)
-                    }
-                }
-            }
-        }
-
-        let packedGrade = Self.packedColorGrade(options.grade, space: options.gradeSpace)
-        let enableGrade: Int32 = isCineonLog ? 0 : (packedGrade.mode != 0 ? 1 : 0)
-        let displayGamut: ff_display_gamut_t = isCineonLog ? FF_GAMUT_REC2020 : FF_GAMUT_DISPLAY_P3
-        let transfer: ff_display_transfer_t = (encode && !isCineonLog && !targetEncodes) ? FF_TRANSFER_SRGB : FF_TRANSFER_LINEAR
 
         // Tier 1B camera-native Bayesian spectral upsampling: when the frame carries a measured
         // CameraSensorObservation (and FOTUFILM_PROFILE_OFF is not set), pass its 3x81 camera SSFs,
@@ -790,131 +389,12 @@ final class VogelDeveloper: HostDeveloper {
         }
 
         if useStream {
-            var sdesc = ff_stream_desc_t()
-            ff_stream_desc_init_default(&sdesc)
-            sdesc.medium = medium
-            sdesc.exposure_ev = effExposureEV
-            sdesc.push_pull_stops = safeDevEV
-            sdesc.print_exposure_ev = isPrintToneActive ? 0.0 : effPrintExposureEV
-            sdesc.printer_lights_rgb = safeLights
-            sdesc.dichroic_cmy = effectiveCMY
-            sdesc.digital_paper_grade = digitalPaperGrade
-            sdesc.digital_reference_style = digitalStyle
-            sdesc.enable_mtf = 1
-            sdesc.emulsion_glow_scale = emulsionGlowScale
-            sdesc.output_softness_scale = outputSoftnessScale
-            sdesc.enable_halation = safeHalation > 0 ? 1 : 0
-            sdesc.enable_dir = safeCoupler > 0 ? 1 : 0
-            sdesc.enable_grain = effGrainScale > 0 ? 1 : 0
-            sdesc.bleach_bypass = safeBleach
-            sdesc.ring_depth = 2
+            var sdesc = film
             sdesc.realtime = 1
-            sdesc.base_frame_seed = frameSeed
-            // W3: Host computes per-frame seed from options.seed + pace.frameIndex; keep engine
-            // from advancing its internal counter so paused frames never reshuffle grain on edits.
-            sdesc.freeze_grain = 1
-            sdesc.enable_temporal_stats = (isAutoLevels && digitalHasExternalAuto == 0 && !isCineonLog) ? 1 : 0
-            sdesc.apply_ema_auto_exposure = (isAutoLevels && stock.isReversal && !isCineonLog) ? 1 : 0
-            sdesc.display_gamut = displayGamut
-            sdesc.display_transfer = transfer
-            sdesc.gate_width_mm = gateWidthMM
-            sdesc.gate_height_mm = gateHeightMM
-            sdesc.wb_gains = (wb.r, wb.g, wb.b)
-            sdesc.grain_scale = effGrainScale
-            sdesc.halation_scale = safeHalation
-            sdesc.dir_scale = safeCoupler
-            sdesc.camera_preflash = safeCameraPreflash
-            sdesc.hdr_headroom = safeHdrHeadroom
-            sdesc.hdr_range = safeHdrRange
-            sdesc.hdr_rolloff = safeHdrRollOff
-            sdesc.grain_mottle_share_override = mottleShareOverride
-            sdesc.grain_mottle_ratio_override = mottleRatioOverride
-            sdesc.grain_size_scale = grainSizeScale
-            sdesc.grain_luma_corr_override = grainLumaCorrOverride
-            sdesc.grain_layer_weights_scale = grainLayerWeightsScale
-            sdesc.grain_softness = grainSoftness
-            sdesc.grain_colour_scale = grainColourScale
-            sdesc.halation_return_ratio = halationReturnRatio
-            sdesc.halation_source_colour = halationSourceColour
-            sdesc.halation_haze_mm = halationHazeMM
-            sdesc.halation_rgb_gain = halationRgbGain
-            sdesc.anti_halation_scale = antiHalationScale
-            sdesc.base_thickness_scale = baseThicknessScale
-            sdesc.base_thickness_um_override = supportOverrides.thicknessUM
-            sdesc.base_refractive_index_override = supportOverrides.refractiveIndex
-            sdesc.base_support_mode = supportOverrides.supportMode
-            sdesc.pressure_plate_reflectance = pressurePlateRefl
-            sdesc.coupler_self_scale = couplerSelfScale
-            sdesc.coupler_reach_scale = couplerReachScale
-            sdesc.coupler_rg_scale = couplerRgScale
-            sdesc.coupler_gb_scale = couplerGbScale
-            sdesc.chromatic_fringe_amount = fringeAmount
-            sdesc.chromatic_fringe_radius_mm = fringeRadiusMM
-            sdesc.curve_logh_shift = effCurveShift
-            sdesc.curve_fog_d = curveFog
-            sdesc.print_correction = safePrintCorrection
-            sdesc.callier_blend = callierBlend
-            sdesc.enlarger_kelvin = enlargerKelvin
-            sdesc.print_viewing_kelvin = printViewingKelvin
-            sdesc.print_preflash = printPreflash
-            sdesc.viewing_flare = viewingFlare
-            sdesc.printer_profile_enabled = printerEnabled
-            sdesc.printer_magenta = printerMagenta
-            sdesc.printer_yellow = printerYellow
-            sdesc.paper_use_substrate = paperUseSubstrate
-            sdesc.lab_scan_look = labScanLook
-            sdesc.lab_scan_scale = labScanScale
-            sdesc.lab_scan_shift = labScanShift
-            sdesc.scene_tone_key = sceneToneKey
-            sdesc.digital_base_read = digitalBaseRead
-            sdesc.digital_auto_shift = digitalAutoShift
-            sdesc.digital_has_external_auto = digitalHasExternalAuto
-            sdesc.receiver_bands_nm = receiverBandsNm
-            sdesc.display_shoulder_knee = displayShoulderKnee
-            sdesc.shadow_detail = shadowDetail
-            sdesc.highlight_detail = highlightDetail
-            sdesc.negative_viewing_mode = negViewingMode
-            sdesc.enable_output_grade = enableGrade
-            sdesc.grade_exposure_ev = 0.0
-            sdesc.grade_contrast = 0.0
-            sdesc.grade_highlights = 0.0
-            sdesc.grade_shadows = 0.0
-            sdesc.grade_saturation = 0.0
-            sdesc.grade_vibrance = 0.0
-            sdesc.grade_mode = packedGrade.mode
-            sdesc.grade_lift_rgb = packedGrade.lift
-            sdesc.grade_gamma_rgb = packedGrade.gamma
-            sdesc.grade_gain_rgb = packedGrade.gain
-            sdesc.scene_highlights = sceneHighlights
-            sdesc.scene_shadows = sceneShadows
-            sdesc.scene_saturation_offset = sceneSatOffset
-            sdesc.scene_vibrance = sceneVibrance
-            sdesc.gate_rect_px = gateRectPx
-            sdesc.gate_radius_px = gateRadiusPx
-            sdesc.gate_corner_px = gateCornerPx
-            sdesc.carrier_rect_px = carrierRectPx
-            sdesc.carrier_corner_px = carrierCornerPx
-            sdesc.carrier_shadow_radius_px = carrierShadowPx
-            sdesc.carrier_filing_depth_px = carrierFilingPx
-            sdesc.carrier_filing_cell_px = carrierCellPx
-            sdesc.print_tone_mode = printToneMode
-            sdesc.print_tone_midtone_bias_ev = printToneMidtoneBias
-            sdesc.print_tone_shoulder_protect = printToneShoulderProtect
-            sdesc.print_tone_shadow_open = printToneShadowOpen
-            sdesc.print_tone_bpc_mode = printToneBpcMode
-            sdesc.print_user_trim_ev = printUserTrimEV
-            sdesc.meter_rect_px = meterRectPx
-            sdesc.meter_rect_explicit = meterRectExplicit
-            sdesc.delivery_intent = deliveryIntent
-            sdesc.delivery_limit_gamut = deliveryLimitGamut
-            sdesc.print_hdr_headroom_stops = printHDRHeadroomStops
-            sdesc.print_hdr_shoulder = printHDRShoulder
-            sdesc.print_hdr_specular_expand = printHDRSpecularExpand
-            sdesc.print_hdr_highlight_chroma = printHDRHighlightChroma
+            if targetEncodes { sdesc.display_transfer = FF_TRANSFER_LINEAR }
 
             let streamSession = try ensureStreamSessionLocked(ctx: ctx)
-            let mediumMtfCapable = outputSoftnessScale > 0 ? 1 : 0
-            let prepKey = "\(targetFormat.rawValue)|\(stockID)|\(medium.rawValue)|\(printOrPaperID ?? "")|\(safeDevEV)|\(transfer.rawValue)|\(digitalStyle)|\(callierBlend)|\(enlargerKelvin)|\(printViewingKelvin)|\(negViewingMode)|\(effCurveShift.0),\(effCurveShift.1),\(effCurveShift.2)|\(curveFog.0),\(curveFog.1),\(curveFog.2)|\(safePrintCorrection)|\(printerEnabled),\(printerMagenta),\(printerYellow)|\(paperUseSubstrate),\(viewingFlare)|\(labScanLook),\(labScanScale.0),\(labScanScale.1),\(labScanScale.2)|\(receiverBandsNm.0),\(receiverBandsNm.1),\(receiverBandsNm.2)|\(printToneMode),\(deliveryIntent),\(deliveryLimitGamut),\(printHDRHeadroomStops)|\(mediumMtfCapable)|\(sensorKey)"
+            let prepKey = "\(targetFormat.rawValue)|\(VogelFilm.prepareKey(sdesc, stockID: stockID, printID: printOrPaperID))|\(sensorKey)"
             var streamRes = ff_stream_frame_result_t()
             let renderStatus: ff_status_t = stockID.withCString { stockCStr in
                 withOptionalCString(printOrPaperID) { printCStr in
@@ -952,140 +432,126 @@ final class VogelDeveloper: HostDeveloper {
             var gdesc = ff_graph_desc_t()
             ff_graph_desc_init_default(&gdesc)
             gdesc.producer = FF_PRODUCER_SIMULATE
-            gdesc.exposure_ev = effExposureEV
-            gdesc.push_pull_stops = safeDevEV
-            gdesc.enable_mtf = 1
-            gdesc.emulsion_glow_scale = emulsionGlowScale
-            gdesc.output_softness_scale = outputSoftnessScale
-            gdesc.lens_optics_preset = lensOpticsPreset
-            gdesc.enable_halation = safeHalation > 0 ? 1 : 0
-            gdesc.enable_dir = safeCoupler > 0 ? 1 : 0
-            gdesc.enable_grain = effGrainScale > 0 ? 1 : 0
-            gdesc.bleach_bypass = safeBleach
-            gdesc.frame_seed = frameSeed
-            gdesc.medium = medium
-            gdesc.print_exposure_ev = isPrintToneActive ? 0.0 : effPrintExposureEV
-            gdesc.printer_lights_rgb = safeLights
-            gdesc.dichroic_cmy = effectiveCMY
-            gdesc.digital_paper_grade = digitalPaperGrade
-            gdesc.digital_reference_style = digitalStyle
-            gdesc.auto_expose = (isAutoLevels && digitalHasExternalAuto == 0 && !isCineonLog) ? 1 : 0
-            gdesc.enable_output_grade = enableGrade
-            gdesc.grade_exposure_ev = 0.0
-            gdesc.grade_contrast = 0.0
-            gdesc.grade_highlights = 0.0
-            gdesc.grade_shadows = 0.0
-            gdesc.grade_saturation = 0.0
-            gdesc.grade_vibrance = 0.0
-            gdesc.grade_mode = packedGrade.mode
-            gdesc.grade_lift_rgb = packedGrade.lift
-            gdesc.grade_gamma_rgb = packedGrade.gamma
-            gdesc.grade_gain_rgb = packedGrade.gain
-            gdesc.scene_highlights = sceneHighlights
-            gdesc.scene_shadows = sceneShadows
-            gdesc.scene_saturation_offset = sceneSatOffset
-            gdesc.scene_vibrance = sceneVibrance
-            gdesc.display_gamut = displayGamut
-            gdesc.display_transfer = transfer
-            gdesc.display_dither_bits = 0
-            gdesc.gate_width_mm = gateWidthMM
-            gdesc.gate_height_mm = gateHeightMM
-            gdesc.wb_gains = (wb.r, wb.g, wb.b)
-            gdesc.grain_scale = effGrainScale
-            gdesc.halation_scale = safeHalation
-            gdesc.dir_scale = safeCoupler
-            gdesc.camera_preflash = safeCameraPreflash
-            gdesc.hdr_headroom = safeHdrHeadroom
-            gdesc.hdr_range = safeHdrRange
-            gdesc.hdr_rolloff = safeHdrRollOff
-            gdesc.grain_mottle_share_override = mottleShareOverride
-            gdesc.grain_mottle_ratio_override = mottleRatioOverride
-            gdesc.grain_size_scale = grainSizeScale
-            gdesc.grain_luma_corr_override = grainLumaCorrOverride
-            gdesc.grain_layer_weights_scale = grainLayerWeightsScale
-            gdesc.grain_softness = grainSoftness
-            gdesc.grain_colour_scale = grainColourScale
-            gdesc.halation_return_ratio = halationReturnRatio
-            gdesc.halation_source_colour = halationSourceColour
-            gdesc.halation_haze_mm = halationHazeMM
-            gdesc.halation_rgb_gain = halationRgbGain
-            gdesc.anti_halation_scale = antiHalationScale
-            gdesc.base_thickness_scale = baseThicknessScale
-            gdesc.base_thickness_um_override = supportOverrides.thicknessUM
-            gdesc.base_refractive_index_override = supportOverrides.refractiveIndex
-            gdesc.base_support_mode = supportOverrides.supportMode
-            gdesc.pressure_plate_reflectance = pressurePlateRefl
-            gdesc.coupler_self_scale = couplerSelfScale
-            gdesc.coupler_reach_scale = couplerReachScale
-            gdesc.coupler_rg_scale = couplerRgScale
-            gdesc.coupler_gb_scale = couplerGbScale
-            gdesc.chromatic_fringe_amount = fringeAmount
-            gdesc.chromatic_fringe_radius_mm = fringeRadiusMM
-            gdesc.curve_logh_shift = effCurveShift
-            gdesc.curve_fog_d = curveFog
-            gdesc.print_correction = safePrintCorrection
-            gdesc.callier_blend = callierBlend
-            gdesc.enlarger_kelvin = enlargerKelvin
-            gdesc.print_viewing_kelvin = printViewingKelvin
-            gdesc.print_preflash = printPreflash
-            gdesc.viewing_flare = viewingFlare
-            gdesc.printer_profile_enabled = printerEnabled
-            gdesc.printer_magenta = printerMagenta
-            gdesc.printer_yellow = printerYellow
-            gdesc.paper_use_substrate = paperUseSubstrate
-            gdesc.lab_scan_look = labScanLook
-            gdesc.lab_scan_scale = labScanScale
-            gdesc.lab_scan_shift = labScanShift
-            gdesc.scene_tone_key = sceneToneKey
-            gdesc.digital_base_read = digitalBaseRead
-            gdesc.digital_auto_shift = digitalAutoShift
-            gdesc.digital_has_external_auto = digitalHasExternalAuto
-            gdesc.receiver_bands_nm = receiverBandsNm
-            gdesc.display_shoulder_knee = displayShoulderKnee
-            gdesc.shadow_detail = shadowDetail
-            gdesc.highlight_detail = highlightDetail
-            gdesc.negative_viewing_mode = negViewingMode
-            gdesc.vc_magenta = vcMagenta
-            gdesc.vc_yellow = vcYellow
-            gdesc.gate_rect_px = gateRectPx
-            gdesc.gate_radius_px = gateRadiusPx
-            gdesc.gate_corner_px = gateCornerPx
-            gdesc.carrier_rect_px = carrierRectPx
-            gdesc.carrier_corner_px = carrierCornerPx
-            gdesc.carrier_shadow_radius_px = carrierShadowPx
-            gdesc.carrier_filing_depth_px = carrierFilingPx
-            gdesc.carrier_filing_cell_px = carrierCellPx
-            gdesc.print_tone_mode = printToneMode
-            gdesc.print_tone_midtone_bias_ev = printToneMidtoneBias
-            gdesc.print_tone_shoulder_protect = printToneShoulderProtect
-            gdesc.print_tone_shadow_open = printToneShadowOpen
-            gdesc.print_tone_bpc_mode = printToneBpcMode
-            gdesc.print_user_trim_ev = printUserTrimEV
-            gdesc.meter_rect_px = meterRectPx
-            gdesc.meter_rect_explicit = meterRectExplicit
-            gdesc.delivery_intent = deliveryIntent
-            gdesc.delivery_limit_gamut = deliveryLimitGamut
-            gdesc.print_hdr_headroom_stops = printHDRHeadroomStops
-            gdesc.print_hdr_shoulder = printHDRShoulder
-            gdesc.print_hdr_specular_expand = printHDRSpecularExpand
-            gdesc.print_hdr_highlight_chroma = printHDRHighlightChroma
-            gdesc.lens_veiling_glare = totalVeilingGlare
-            gdesc.lens_bloom_strength = diffusionBloomStrength
-            gdesc.lens_bloom_sigma_px = diffusionBloomSigmaPx
-            if !effectiveStack.isEmpty {
-                gdesc.lens_use_custom_filter = 1
-                // Diffusion glass on its own is not metered for.
-                gdesc.lens_filter_metering = options.lensFilters.isEmpty ? 0 : effectiveStack.compensation.vogelMetering
-                let trans = effectiveStack.transmittance
-                withUnsafeMutablePointer(to: &gdesc.lens_custom_filter_trans) { ptr in
-                    ptr.withMemoryRebound(to: Float.self, capacity: 81) { buf in
-                        for i in 0..<min(trans.count, 81) {
-                            buf[i] = min(max(Self.finite(trans[i], fallback: 1.0), 0), 1)
-                        }
-                    }
-                }
-            }
-            switch resolvedSurface {
+            gdesc.exposure_ev = film.exposure_ev
+            gdesc.push_pull_stops = film.push_pull_stops
+            gdesc.enable_mtf = film.enable_mtf
+            gdesc.emulsion_glow_scale = film.emulsion_glow_scale
+            gdesc.output_softness_scale = film.output_softness_scale
+            gdesc.lens_optics_preset = film.lens_optics_preset
+            gdesc.enable_halation = film.enable_halation
+            gdesc.enable_dir = film.enable_dir
+            gdesc.enable_grain = film.enable_grain
+            gdesc.bleach_bypass = film.bleach_bypass
+            gdesc.frame_seed = film.base_frame_seed
+            gdesc.medium = film.medium
+            gdesc.print_exposure_ev = film.print_exposure_ev
+            gdesc.printer_lights_rgb = film.printer_lights_rgb
+            gdesc.dichroic_cmy = film.dichroic_cmy
+            gdesc.digital_paper_grade = film.digital_paper_grade
+            gdesc.digital_reference_style = film.digital_reference_style
+            gdesc.auto_expose = film.enable_temporal_stats
+            gdesc.enable_output_grade = film.enable_output_grade
+            gdesc.grade_exposure_ev = film.grade_exposure_ev
+            gdesc.grade_contrast = film.grade_contrast
+            gdesc.grade_highlights = film.grade_highlights
+            gdesc.grade_shadows = film.grade_shadows
+            gdesc.grade_saturation = film.grade_saturation
+            gdesc.grade_vibrance = film.grade_vibrance
+            gdesc.grade_mode = film.grade_mode
+            gdesc.grade_lift_rgb = film.grade_lift_rgb
+            gdesc.grade_gamma_rgb = film.grade_gamma_rgb
+            gdesc.grade_gain_rgb = film.grade_gain_rgb
+            gdesc.scene_highlights = film.scene_highlights
+            gdesc.scene_shadows = film.scene_shadows
+            gdesc.scene_saturation_offset = film.scene_saturation_offset
+            gdesc.scene_vibrance = film.scene_vibrance
+            gdesc.display_gamut = film.display_gamut
+            gdesc.display_transfer = film.display_transfer
+            gdesc.gate_width_mm = film.gate_width_mm
+            gdesc.gate_height_mm = film.gate_height_mm
+            gdesc.wb_gains = film.wb_gains
+            gdesc.grain_scale = film.grain_scale
+            gdesc.halation_scale = film.halation_scale
+            gdesc.dir_scale = film.dir_scale
+            gdesc.camera_preflash = film.camera_preflash
+            gdesc.hdr_headroom = film.hdr_headroom
+            gdesc.hdr_range = film.hdr_range
+            gdesc.hdr_rolloff = film.hdr_rolloff
+            gdesc.grain_mottle_share_override = film.grain_mottle_share_override
+            gdesc.grain_mottle_ratio_override = film.grain_mottle_ratio_override
+            gdesc.grain_size_scale = film.grain_size_scale
+            gdesc.grain_luma_corr_override = film.grain_luma_corr_override
+            gdesc.grain_layer_weights_scale = film.grain_layer_weights_scale
+            gdesc.grain_softness = film.grain_softness
+            gdesc.grain_colour_scale = film.grain_colour_scale
+            gdesc.halation_return_ratio = film.halation_return_ratio
+            gdesc.halation_source_colour = film.halation_source_colour
+            gdesc.halation_haze_mm = film.halation_haze_mm
+            gdesc.halation_rgb_gain = film.halation_rgb_gain
+            gdesc.anti_halation_scale = film.anti_halation_scale
+            gdesc.base_thickness_scale = film.base_thickness_scale
+            gdesc.pressure_plate_reflectance = film.pressure_plate_reflectance
+            gdesc.coupler_self_scale = film.coupler_self_scale
+            gdesc.coupler_reach_scale = film.coupler_reach_scale
+            gdesc.coupler_rg_scale = film.coupler_rg_scale
+            gdesc.coupler_gb_scale = film.coupler_gb_scale
+            gdesc.chromatic_fringe_amount = film.chromatic_fringe_amount
+            gdesc.chromatic_fringe_radius_mm = film.chromatic_fringe_radius_mm
+            gdesc.curve_logh_shift = film.curve_logh_shift
+            gdesc.curve_fog_d = film.curve_fog_d
+            gdesc.print_correction = film.print_correction
+            gdesc.callier_blend = film.callier_blend
+            gdesc.enlarger_kelvin = film.enlarger_kelvin
+            gdesc.print_viewing_kelvin = film.print_viewing_kelvin
+            gdesc.print_preflash = film.print_preflash
+            gdesc.viewing_flare = film.viewing_flare
+            gdesc.printer_profile_enabled = film.printer_profile_enabled
+            gdesc.printer_magenta = film.printer_magenta
+            gdesc.printer_yellow = film.printer_yellow
+            gdesc.paper_use_substrate = film.paper_use_substrate
+            gdesc.lab_scan_look = film.lab_scan_look
+            gdesc.lab_scan_scale = film.lab_scan_scale
+            gdesc.lab_scan_shift = film.lab_scan_shift
+            gdesc.scene_tone_key = film.scene_tone_key
+            gdesc.digital_base_read = film.digital_base_read
+            gdesc.digital_auto_shift = film.digital_auto_shift
+            gdesc.digital_has_external_auto = film.digital_has_external_auto
+            gdesc.receiver_bands_nm = film.receiver_bands_nm
+            gdesc.display_shoulder_knee = film.display_shoulder_knee
+            gdesc.shadow_detail = film.shadow_detail
+            gdesc.highlight_detail = film.highlight_detail
+            gdesc.negative_viewing_mode = film.negative_viewing_mode
+            gdesc.vc_magenta = film.vc_magenta
+            gdesc.vc_yellow = film.vc_yellow
+            gdesc.gate_rect_px = film.gate_rect_px
+            gdesc.gate_radius_px = film.gate_radius_px
+            gdesc.gate_corner_px = film.gate_corner_px
+            gdesc.carrier_rect_px = film.carrier_rect_px
+            gdesc.carrier_corner_px = film.carrier_corner_px
+            gdesc.carrier_shadow_radius_px = film.carrier_shadow_radius_px
+            gdesc.carrier_filing_depth_px = film.carrier_filing_depth_px
+            gdesc.carrier_filing_cell_px = film.carrier_filing_cell_px
+            gdesc.print_tone_mode = film.print_tone_mode
+            gdesc.print_tone_midtone_bias_ev = film.print_tone_midtone_bias_ev
+            gdesc.print_tone_shoulder_protect = film.print_tone_shoulder_protect
+            gdesc.print_tone_shadow_open = film.print_tone_shadow_open
+            gdesc.print_tone_bpc_mode = film.print_tone_bpc_mode
+            gdesc.print_user_trim_ev = film.print_user_trim_ev
+            gdesc.meter_rect_px = film.meter_rect_px
+            gdesc.meter_rect_explicit = film.meter_rect_explicit
+            gdesc.delivery_intent = film.delivery_intent
+            gdesc.delivery_limit_gamut = film.delivery_limit_gamut
+            gdesc.print_hdr_headroom_stops = film.print_hdr_headroom_stops
+            gdesc.print_hdr_shoulder = film.print_hdr_shoulder
+            gdesc.print_hdr_specular_expand = film.print_hdr_specular_expand
+            gdesc.print_hdr_highlight_chroma = film.print_hdr_highlight_chroma
+            gdesc.lens_veiling_glare = film.lens_veiling_glare
+            gdesc.lens_bloom_strength = film.lens_bloom_strength
+            gdesc.lens_bloom_sigma_px = film.lens_bloom_sigma_px
+            gdesc.lens_use_custom_filter = film.lens_use_custom_filter
+            gdesc.lens_custom_filter_trans = film.lens_custom_filter_trans
+            gdesc.lens_filter_metering = film.lens_filter_metering
+            switch options.printSurface.resolved(for: stock, paper: paper) {
             case .clean, .glossy: gdesc.finishing_surface = FF_FINISH_GLOSSY
             case .lustre:         gdesc.finishing_surface = FF_FINISH_LUSTRE
             case .matte:          gdesc.finishing_surface = FF_FINISH_MATTE_RAG
@@ -1418,7 +884,7 @@ final class VogelDeveloper: HostDeveloper {
         gdesc.printer_lights_rgb = (Self.finite(options.printerLights.red, fallback: 25),
                                     Self.finite(options.printerLights.green, fallback: 25),
                                     Self.finite(options.printerLights.blue, fallback: 25))
-        let scanDigitalStyle = Self.digitalReferenceStyle(paper: paper, style: options.digitalReference)
+        let scanDigitalStyle = VogelFilm.digitalReferenceStyle(paper: paper, style: options.digitalReference)
 
         if paper == .labScan && !developedStock.isReversal && !developedStock.isReflectionPrint {
             let setup = LabScanTiming.setup(
@@ -1474,7 +940,7 @@ final class VogelDeveloper: HostDeveloper {
         // Move scanned-negative PrintFinish + ColorGrade onto Vogel GPU strictly BEFORE Stage 2 delivery!
         // Cineon Log delivers ungraded code values, so printFinish and grade must never touch it.
         let hasPrintFinish = !isCineonLog && !options.printFinish.isNeutral
-        let scanGrade = Self.packedColorGrade(options.grade, space: options.gradeSpace)
+        let scanGrade = VogelFilm.packedColorGrade(options.grade, space: options.gradeSpace)
         if !isCineonLog {
             if hasPrintFinish {
                 let pf = options.printFinish
@@ -1567,7 +1033,7 @@ final class VogelDeveloper: HostDeveloper {
             gdesc.print_user_trim_ev = min(max(
                 Self.finite(options.printUserTrimEV) + (options.printToneMode != .off ? (safeScreenEV + scanPrinterTrimEV) : 0.0),
                 -6.0), 6.0)
-            let (scanMeterPx, scanMeterExplicit) = Self.resolvedMeterRectPx(
+            let (scanMeterPx, scanMeterExplicit) = VogelFilm.resolvedMeterRectPx(
                 options: options, width: width, height: height)
             gdesc.meter_rect_px = scanMeterPx
             gdesc.meter_rect_explicit = scanMeterExplicit
@@ -1733,153 +1199,7 @@ final class VogelDeveloper: HostDeveloper {
     // MARK: - Internals
 
     static func finite(_ value: Float, fallback: Float = 0) -> Float {
-        value.isFinite ? value : fallback
-    }
-
-    private static func xyzToLinearRec2020(_ xy: SIMD2<Float>) -> SIMD3<Float> {
-        guard xy.y > 1e-6 else { return SIMD3<Float>(1, 1, 1) }
-        let x = xy.x / xy.y
-        let y: Float = 1.0
-        let z = (1.0 - xy.x - xy.y) / xy.y
-        return SIMD3<Float>(
-             1.7166511880 * x - 0.3556707838 * y - 0.2533662814 * z,
-            -0.6666843518 * x + 1.6164812366 * y + 0.0157685458 * z,
-             0.0176398574 * x - 0.0427706133 * y + 0.9421031212 * z
-        )
-    }
-
-    /// Relative linear Rec.2020 scene-light multipliers for the user's Source Illuminant + Warmth/Tint
-    /// relative to the film stock's calibrated reference illuminant.
-    private static func sceneLightGains(for stock: FilmStock,
-                                        options: FotufilmEngine.Options) -> (r: Float, g: Float, b: Float) {
-        if options.sceneIlluminantSpectrum.isEmpty
-            && options.sceneIlluminantChromaticity == nil
-            && options.sceneIlluminantKelvin == nil
-            && options.whiteBalance.isNeutral {
-            return (1, 1, 1)
-        }
-        let refK = finite(stock.referenceIlluminantKelvin, fallback: WhiteBalance.neutralKelvin)
-        let sceneSpec = options.resolvedSceneSpectrum(referenceKelvin: refK)
-        let refSpec = Illuminant.atLocus(kelvin: refK)
-        let srcRGB = xyzToLinearRec2020(Illuminant.chromaticity(sceneSpec))
-        let refRGB = xyzToLinearRec2020(Illuminant.chromaticity(refSpec))
-        let gR = srcRGB.x / max(refRGB.x, 1e-6)
-        let gG = srcRGB.y / max(refRGB.y, 1e-6)
-        let gB = srcRGB.z / max(refRGB.z, 1e-6)
-        return (finite(gR, fallback: 1), finite(gG, fallback: 1), finite(gB, fallback: 1))
-    }
-
-    /// Reduces an 81-band halation return gain spectrum into per-layer RGB multipliers weighted by the
-    /// stock's own spectral sensitivities under D65.
-    private static func halationRgbGain(stock: FilmStock,
-                                        spectrumGain: [Float]) -> (Float, Float, Float) {
-        guard spectrumGain.count == SpectralGrid.count,
-              stock.spectralProfile.layerSensitivity.count >= 3 else {
-            return (1, 1, 1)
-        }
-        var out: [Float] = [1, 1, 1]
-        for c in 0..<3 {
-            let sens = stock.spectralProfile.layerSensitivity[c]
-            guard sens.count == SpectralGrid.count else { continue }
-            var num: Float = 0
-            var den: Float = 0
-            for i in 0..<SpectralGrid.count {
-                let w = sens[i] * SpectralGrid.d65[i]
-                let g = max(finite(spectrumGain[i], fallback: 1), 0)
-                num += w * g
-                den += w
-            }
-            if den > 1e-9 { out[c] = min(max(num / den, 0), 4) }
-        }
-        return (out[0], out[1], out[2])
-    }
-
-    /// Computes exact per-layer log10(H) shift, fog density, and grain multiplier for expired film
-    /// (`ExpiredFilm.swift`) and long-exposure reciprocity failure (`Reciprocity.swift`).
-    private static func curveShiftsAndFog(stock: FilmStock,
-                                          options: FotufilmEngine.Options)
-        -> (shift: (Float, Float, Float), fog: (Float, Float, Float), grainMult: Float) {
-        var shift: [Float] = [0, 0, 0]
-        var fog: [Float] = [0, 0, 0]
-        var grainMult: Float = 1.0
-        let perStop = Float(log10(2.0))
-
-        let years = min(max(finite(options.expiredYears), 0), 100)
-        if years > 0 {
-            let decades = years / 10.0
-            let weights: [Float] = [0.7, 1.0, 1.3]
-            var fogSum: Float = 0
-            for c in 0..<3 {
-                let lostStops = decades * weights[c]
-                let f = 0.08 * lostStops
-                shift[c] += lostStops * perStop
-                fog[c] += f
-                fogSum += f
-            }
-            grainMult *= 1.0 + fogSum / 3.0
-        }
-
-        if let shutter = options.shutterSeconds, shutter.isFinite,
-           let rec = stock.reciprocityFailure,
-           shutter > rec.thresholdSeconds,
-           rec.lostStopsPerDecade > 0 {
-            let covered = min(shutter, rec.statedThroughSeconds ?? shutter)
-            let decades = log10(covered / max(rec.thresholdSeconds, 1e-6))
-            let defW: [Float] = stock.isMonochrome ? [1, 1, 1] : [1.2, 0.8, 1.0]
-            for c in 0..<3 {
-                let w = (rec.layerWeights != nil && c < rec.layerWeights!.count) ? rec.layerWeights![c] : defW[c]
-                shift[c] += rec.lostStopsPerDecade * decades * w * perStop
-            }
-        }
-
-        return ((shift[0], shift[1], shift[2]), (fog[0], fog[1], fog[2]), grainMult)
-    }
-
-    /// Packs `ColorGrade` + `ColorGrade.Space` into the exact levelled `(lift, gain, inverseGamma)`
-    /// payload consumed by `applyPointwiseOutputGrade` when `grade_mode` is 1 (linear) or 2 (encoded).
-    static func packedColorGrade(_ grade: ColorGrade, space: ColorGrade.Space)
-        -> (mode: UInt32, lift: (Float, Float, Float), gamma: (Float, Float, Float), gain: (Float, Float, Float)) {
-        if grade.isNeutral {
-            return (0, (0, 0, 0), (0, 0, 0), (0, 0, 0))
-        }
-        var lift = grade.lift
-        var gain = grade.gain
-        let invGamma = grade.inverseGamma
-        let blackPt = min(max(finite(grade.blackPoint, fallback: 0), 0), 0.5)
-        let whitePt = min(max(finite(grade.whitePoint, fallback: 1), 0.5), 1.0)
-        if blackPt != 0 || whitePt != 1 {
-            let bW = (space == .encoded) ? blackPt : ColorScience.gradingDecode(blackPt)
-            let wW = (space == .encoded) ? whitePt : ColorScience.gradingDecode(whitePt)
-            for c in 0..<3 {
-                let root = 1.0 / max(invGamma[c], 1e-4)
-                let lo = pow(max(bW, 0), root)
-                let hi = pow(max(wW, 0), root)
-                lift[c] = lo + (hi - lo) * lift[c]
-                gain[c] = lo + (hi - lo) * gain[c]
-            }
-        }
-        let mode: UInt32 = (space == .encoded) ? 2 : 1
-        return (mode,
-                (finite(lift.x), finite(lift.y), finite(lift.z)),
-                (finite(invGamma.x, fallback: 1), finite(invGamma.y, fallback: 1), finite(invGamma.z, fallback: 1)),
-                (finite(gain.x, fallback: 1), finite(gain.y, fallback: 1), finite(gain.z, fallback: 1)))
-    }
-
-    static func digitalReferenceStyle(paper: PrintPaper, style: DigitalReferenceStyle) -> UInt32 {
-        switch paper {
-        case .screen:
-            switch style {
-            case .referenceExposure: return UInt32(FF_DIGITAL_STYLE_REFERENCE_EXPOSURE.rawValue)
-            case .gradedPrint:       return UInt32(FF_DIGITAL_STYLE_GRADED_PRINT.rawValue)
-            case .autoLevels:        return UInt32(FF_DIGITAL_STYLE_AUTO_LEVELS.rawValue)
-            }
-        case .cineonLog:
-            return UInt32(FF_DIGITAL_STYLE_CINEON_LOG.rawValue)
-        case .labScan, .telecine:
-            return UInt32(FF_DIGITAL_STYLE_LEGACY.rawValue)
-        default:
-            return UInt32(FF_DIGITAL_STYLE_LEGACY.rawValue)
-        }
+        VogelFilm.finite(value, fallback: fallback)
     }
 
     private func ensureReadyLocked() throws {
@@ -2683,95 +2003,15 @@ final class VogelDeveloper: HostDeveloper {
 
     private func resolveMediumLocked(paper: PrintPaper, stock: FilmStock,
                                      ctx: ff_context_t) throws -> (ff_medium_kind_t, String?) {
-        if optionsIndicatesNegative(paper: paper) {
-            return (FF_MEDIUM_DIRECT_VIEW, nil)
+        let (kind, id) = VogelFilm.medium(paper: paper, stock: stock)
+        if let id {
+            let isPrint = kind == FF_MEDIUM_TRANSMISSION_PRINT
+            guard id.withCString({ isPrint ? ff_pack_has_print(ctx, $0) : ff_pack_has_paper(ctx, $0) }) != 0 else {
+                throw HostEngine.Failure(
+                    description: "\(isPrint ? "Print stock" : "Paper") '\(id)' is not present in the Vogel film pack.")
+            }
         }
-        switch paper {
-        case .vision2383:
-            return try requirePrint("vision2383", ctx: ctx)
-        case .vision2393:
-            return try requirePrint("vision2393", ctx: ctx)
-        case .eternaCP:
-            return try requirePrint("eterna-cp", ctx: ctx)
-        case .eternaCP3521XD:
-            return try requirePrint("eterna-cp-3521xd", ctx: ctx)
-        case .exr5386:
-            return try requirePrint("exr-5386", ctx: ctx)
-        case .agfaCP30:
-            return try requirePrint("agfa-cp30", ctx: ctx)
-        case .kodak2302:
-            return try requirePrint("kodak-2302", ctx: ctx)
-        case .ektacolorEdge:
-            if stock.isMonochrome {
-                return try requireVCPaper("vc_bw_multigrade", ctx: ctx)
-            }
-            return try requireColorPaper("ektacolor-edge", ctx: ctx)
-        case .enduraPremier:
-            if stock.isMonochrome {
-                return try requireVCPaper("vc_bw_multigrade", ctx: ctx)
-            }
-            return try requireColorPaper("endura-premier", ctx: ctx)
-        case .crystalArchive:
-            if stock.isMonochrome {
-                return try requireVCPaper("vc_bw_multigrade", ctx: ctx)
-            }
-            return try requireColorPaper("crystal-archive", ctx: ctx)
-        case .ilfochromeCPS1K:
-            return try requireColorPaper("ilfochrome-cps-1k", ctx: ctx)
-        case .ilfochromeCLM1K:
-            return try requireColorPaper("ilfochrome-clm-1k", ctx: ctx)
-        case .screen, .cineonLog:
-            if stock.isReversal {
-                return (FF_MEDIUM_DIRECT_VIEW, nil)
-            }
-            return (FF_MEDIUM_DIGITAL_OUTPUT, nil)
-        case .labScan:
-            if stock.isReversal {
-                return (FF_MEDIUM_DIRECT_VIEW, nil)
-            }
-            return (FF_MEDIUM_LAB_SCAN, nil)
-        case .telecine:
-            if stock.isReversal {
-                return (FF_MEDIUM_DIRECT_VIEW, nil)
-            }
-            return (FF_MEDIUM_TELECINE, nil)
-        case .negative:
-            return (FF_MEDIUM_DIRECT_VIEW, nil)
-        }
-    }
-
-    private func optionsIndicatesNegative(paper: PrintPaper) -> Bool {
-        paper == .negative
-    }
-
-    private func requirePrint(_ id: String, ctx: ff_context_t) throws -> (ff_medium_kind_t, String?) {
-        let ok = id.withCString { ff_pack_has_print(ctx, $0) }
-        guard ok != 0 else {
-            throw HostEngine.Failure(
-                description: "Print stock '\(id)' is not present in the Vogel film pack."
-            )
-        }
-        return (FF_MEDIUM_TRANSMISSION_PRINT, id)
-    }
-
-    private func requireColorPaper(_ id: String, ctx: ff_context_t) throws -> (ff_medium_kind_t, String?) {
-        let ok = id.withCString { ff_pack_has_paper(ctx, $0) }
-        guard ok != 0 else {
-            throw HostEngine.Failure(
-                description: "Paper '\(id)' is not present in the Vogel film pack."
-            )
-        }
-        return (FF_MEDIUM_REFLECTION_PAPER_COLOR, id)
-    }
-
-    private func requireVCPaper(_ id: String, ctx: ff_context_t) throws -> (ff_medium_kind_t, String?) {
-        let ok = id.withCString { ff_pack_has_paper(ctx, $0) }
-        guard ok != 0 else {
-            throw HostEngine.Failure(
-                description: "Monochrome paper '\(id)' is not present in the Vogel film pack."
-            )
-        }
-        return (FF_MEDIUM_REFLECTION_PAPER_VC, id)
+        return (kind, id)
     }
 
     /// Reads a movie's frame into the scene surface; the GPU's work runs ahead of the develop's.
@@ -3178,41 +2418,6 @@ final class VogelDeveloper: HostDeveloper {
         return nil
     }
 
-    /// Resolves `options.meterRegion` (normalized `[x, y, w, h]` inside the framed picture, excluding
-    /// any `unexposedEdge` border margins) or falls back to explicit pixel `options.meterRectPx`.
-    static func resolvedMeterRectPx(options: FotufilmEngine.Options,
-                                            width: Int,
-                                            height: Int)
-        -> ((Float, Float, Float, Float), Int32)
-    {
-        if let r = options.meterRegion,
-           r.x.isFinite, r.y.isFinite, r.z.isFinite, r.w.isFinite,
-           r.z >= 0.01, r.w >= 0.01 {
-            let mLeft = options.unexposedEdge?.margins.left ?? 0
-            let mRight = options.unexposedEdge?.margins.right ?? 0
-            let mTop = options.unexposedEdge?.margins.top ?? 0
-            let mBottom = options.unexposedEdge?.margins.bottom ?? 0
-            let hasInner = (mLeft > 0 || mRight > 0 || mTop > 0 || mBottom > 0)
-                && (mLeft + mRight < width) && (mTop + mBottom < height)
-            let baseX = Float(hasInner ? mLeft : 0)
-            let baseY = Float(hasInner ? mTop : 0)
-            let spanW = Float(max(hasInner ? (width - mLeft - mRight) : width, 1))
-            let spanH = Float(max(hasInner ? (height - mTop - mBottom) : height, 1))
-            let nx = min(max(r.x, 0), 1)
-            let ny = min(max(r.y, 0), 1)
-            let nw = min(max(r.z, 0.01), 1 - nx)
-            let nh = min(max(r.w, 0.01), 1 - ny)
-            return ((baseX + nx * spanW, baseY + ny * spanH, nw * spanW, nh * spanH),
-                    options.meterRectExplicit ? 1 : 0)
-        }
-        let px = (
-            Self.finite(options.meterRectPx.x), Self.finite(options.meterRectPx.y),
-            Self.finite(options.meterRectPx.z), Self.finite(options.meterRectPx.w)
-        )
-        let hasPx = px.2 > 1.0 && px.3 > 1.0
-        return (px, (hasPx && options.meterRectExplicit) ? 1 : 0)
-    }
-
     /// Runs Vogel's GPU Lightroom-style 384-bin SDR+HDR float histogram directly on the GPU.
     func computeHdrHistogram(
         linearDisplayP3: [Float],
@@ -3300,15 +2505,4 @@ final class VogelDeveloper: HostDeveloper {
         return nil
     }
 }
-extension LensFilterCompensation {
-    /// The same rule as `ff_lens_filter_metering_t` names it.
-    var vogelMetering: UInt32 {
-        switch self {
-        case .none: return FF_FILTER_METERING_NONE.rawValue
-        case .throughTheLens: return FF_FILTER_METERING_THROUGH_THE_LENS.rawValue
-        case .filmSpeed: return FF_FILTER_METERING_FILM_SPEED.rawValue
-        }
-    }
-}
-
 #endif

@@ -77,5 +77,8 @@ enum BridgeSlot {
     static let printCyan = 75
     static let printMagenta = 76
     static let printYellow = 77
-    static let count = 78
+    static let emulsionGlow = 78
+    static let lensSoftness = 79
+    static let outputSoftness = 80
+    static let count = 81
 }
