@@ -9,7 +9,7 @@ Open-source engine, cross-platform darkroom, browser editor, and plug-ins for Da
 <p>
   <a href="https://fotufilm.com/demo/"><strong>Try in Browser (WebGPU)</strong></a> ·
   <a href="https://github.com/DhaliwalX/fotufilm-engine/releases/latest/download/Fotufilm-macOS.pkg"><strong>Download for Mac</strong></a> ·
-  <a href="https://github.com/DhaliwalX/fotufilm-engine/releases/download/v2.0-beta.4/Fotufilm-Windows-x86_64.zip"><strong>Windows (alpha)</strong></a> ·
+  <a href="https://github.com/DhaliwalX/fotufilm-engine/releases/download/v2.0-beta.7/Fotufilm-Windows-x86_64.zip"><strong>Windows (alpha)</strong></a> ·
   <a href="https://github.com/DhaliwalX/fotufilm-engine/releases/latest"><strong>Linux AppImage</strong></a> ·
   <a href="https://fotufilm.com/how-to-use.html">How to Use</a> ·
   <a href="https://fotufilm.com/documentation.html">Documentation</a>
@@ -40,7 +40,7 @@ The same physically modelled engine runs in real time on GPU across Metal, WebGP
 | --- | --- | --- |
 | **Browser (WebGPU)** | Full darkroom for stills (up to 120 MP), video, and scanned negatives — runs locally on your GPU | [fotufilm.com/demo](https://fotufilm.com/demo/) |
 | **macOS** (Apple silicon, macOS 14+) | Fotufilm Desktop app plus DaVinci Resolve, Final Cut Pro, and Lightroom Classic plug-ins | [Fotufilm-macOS.pkg](https://github.com/DhaliwalX/fotufilm-engine/releases/latest/download/Fotufilm-macOS.pkg) |
-| **Windows** (alpha; 64-bit Intel or AMD, Windows 10+, Vulkan 1.1) | Early version of Fotufilm Desktop for photos, from the 2.0 beta. No movies or plug-ins yet. Unzip it and open `fotufilm.exe`; it isn't signed, so Windows may show a warning | [Fotufilm-Windows-x86_64.zip](https://github.com/DhaliwalX/fotufilm-engine/releases/download/v2.0-beta.4/Fotufilm-Windows-x86_64.zip) |
+| **Windows** (alpha; 64-bit Intel or AMD, Windows 10+, Vulkan 1.1) | Early version of Fotufilm Desktop for photos, from the 2.0 beta. No movies or plug-ins yet. Unzip it and open `fotufilm.exe`; it isn't signed, so Windows may show a warning | [Fotufilm-Windows-x86_64.zip](https://github.com/DhaliwalX/fotufilm-engine/releases/download/v2.0-beta.7/Fotufilm-Windows-x86_64.zip) |
 | **Linux** (x86-64, CUDA & Vulkan) | Fotufilm Desktop AppImage plus DaVinci Resolve OpenFX plug-in (`--install-ofx-plugin`) | [GitHub Releases](https://github.com/DhaliwalX/fotufilm-engine/releases/latest) |
 | **iPhone & iPad** (iOS / iPadOS 18+) | Live film viewfinder, RAW capture, photo and video darkroom | [App Store](https://apps.apple.com/app/id6792911908) |
 
