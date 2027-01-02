@@ -7,6 +7,7 @@ import 'package:fotufilm_flutter/engine/engine.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/film_packs.dart';
 import 'package:fotufilm_flutter/model/histogram.dart';
+import 'package:fotufilm_flutter/model/print_frame.dart';
 import 'package:fotufilm_flutter/model/catalogue.dart';
 import 'package:fotufilm_flutter/model/new_photo.dart';
 import 'package:fotufilm_flutter/model/panel_layout.dart';
@@ -104,6 +105,30 @@ void main() {
       expect(data.channels[4][128], 1);
       expect(data.channels[7][128], 1);
       expect(data.channels[6].reduce((a, b) => a + b), 2);
+    });
+
+    test('a framed picture counts the photograph alone', () {
+      // A 2 × 1 photograph, black and grey, in a white mount with a deeper foot.
+      const width = 4, height = 5;
+      final rgba = Uint8List(width * height * 4)..fillRange(0, width * height * 4, 255);
+      for (final (x, v) in [(1, 0), (2, 128)]) {
+        final i = (1 * width + x) * 4;
+        rgba.fillRange(i, i + 3, v);
+      }
+      // The engine's placement runs from the bottom.
+      final part = photographInFrame({
+        'configuration': {'frame': 'mount'},
+        'placement': {
+          'size': {'width': 4, 'height': 5},
+          'image': {'x': 1, 'y': 3, 'width': 2, 'height': 1},
+        },
+      });
+      final data = HistogramData.measureRgba(rgba, width, height, part: part);
+      expect(data.count, 2);
+      expect(data.red[0], 1);
+      expect(data.red[128], 1);
+      expect(data.red[255], 0);
+      expect(photographInFrame(null), isNull);
     });
 
     test('smoothing conserves the counts', () {

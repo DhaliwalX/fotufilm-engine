@@ -201,6 +201,7 @@ void main() {
     test('a film border\'s settings and RAW Corrections are kept, and older edits take the defaults', () {
       final edit = defaultEdit(catalogue, 'gold200')
         ..['rawCorrections'] = false
+        ..['printFrameMargin'] = 2.5
         ..['printFrameNumber'] = 12
         ..['printFrameEdgePrinting'] = false
         ..['printFrameFraming'] = [0.5, -1]
@@ -209,11 +210,13 @@ void main() {
       expect(sameEdit(restoreEdit(editText(edit), catalogue, stocks), edit), isTrue);
       final older = defaultEdit(catalogue, 'gold200')
         ..remove('rawCorrections')
+        ..remove('printFrameMargin')
         ..remove('printFrameFraming')
         ..remove('printFrameCount')
         ..remove('printFrameCamera');
       final restored = restoreEdit(editText(older), catalogue, stocks);
       expect(restored['rawCorrections'], isTrue);
+      expect(restored['printFrameMargin'], 1);
       expect(restored['printFrameFraming'], [0, 0]);
       expect(restored['printFrameCount'], 1);
       expect(restored['printFrameCamera'], 'panoramic');
@@ -221,6 +224,8 @@ void main() {
         {'rawCorrections': 'no'},
         {'cameraBrightness': 1},
         {'printFrameFraming': [0, 2]},
+        {'printFrameMargin': 3.5},
+        {'printFrameMargin': 'wide'},
         {'printFrameNumber': 99},
         {'printFrameCount': 5},
         {'printFrameCamera': 'box'},

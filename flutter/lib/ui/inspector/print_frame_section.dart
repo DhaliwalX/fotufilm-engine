@@ -19,11 +19,14 @@ class PrintFrameSection extends StatelessWidget {
     final frames = editor.printFrame..follow();
     final control = editor.catalogue.control('printFrame');
     final value = editor.edit['printFrame'] as String? ?? 'none';
-    final plan = frames.plan;
+    final plan = frames.offers;
     final available = ((plan?['available'] as List?) ?? const []).cast<String>();
     final error = frames.error;
+    final pending = plan == null && error == null;
     final shown = (plan?['configuration'] as Map?)?['frame'];
     final renderMedium = plan?['renderMedium'] as String?;
+    final margin = editor.catalogue.control('printFrameMargin');
+    final margins = margin['scale'] as Map;
     final edgePrinting = editor.catalogue.control('printFrameEdgePrinting');
     final frameNumber = editor.catalogue.control('printFrameNumber');
     final frameCount = editor.catalogue.control('printFrameCount');
@@ -39,7 +42,7 @@ class PrintFrameSection extends StatelessWidget {
         label: control['title'] as String,
         detail: control['detail'] as String?,
         value: value,
-        enabled: !frames.pending && error == null,
+        enabled: !pending && error == null,
         options: [
           for (final c in (control['choices'] as List).cast<Json>())
             if (c['id'] == value || available.contains(c['id']))
@@ -53,13 +56,32 @@ class PrintFrameSection extends StatelessWidget {
           if (frame == 'film' || frame == 'filmPositive') 'rawCorrections': false,
         }),
       ),
+      if (frames.adjustsMargin)
+        AdjustmentRow(
+          key: const ValueKey('printFrameMargin'),
+          label: margin['title'] as String,
+          detail: margin['detail'] as String?,
+          value: (editor.edit['printFrameMargin'] as num? ?? 1) * 100,
+          range: SliderRange(
+            min: (margins['min'] as num) * 100,
+            max: (margins['max'] as num) * 100,
+            step: 1,
+            def: (margins['neutral'] as num) * 100,
+          ),
+          ends: editor.catalogue.sliderEnds('printFrameMargin'),
+          unit: '%',
+          displayUnitOnDesktop: true,
+          onChanged: (v) =>
+              editor.patch({'printFrameMargin': v / 100}, group: 'printFrameMargin'),
+          onEnd: editor.endEdit,
+        ),
       // The stock's edge printing on a film border, and the frame of the roll it is cut from.
       if (plan?['edgePrinting'] == true && (shown == 'film' || shown == 'filmPositive')) ...[
         SwitchRow(
           label: edgePrinting['title'] as String,
           detail: edgePrinting['detail'] as String?,
           value: printsEdge,
-          enabled: !frames.pending,
+          enabled: !pending,
           onChanged: (on) => editor.change({'printFrameEdgePrinting': on}),
         ),
         if (printsEdge && plan?['frameNumber'] == true)
@@ -67,7 +89,7 @@ class PrintFrameSection extends StatelessWidget {
             label: frameNumber['title'] as String,
             detail: frameNumber['detail'] as String?,
             value: (editor.edit['printFrameNumber'] as num? ?? 1).toInt(),
-            enabled: !frames.pending,
+            enabled: !pending,
             options: [
               for (final c in (frameNumber['choices'] as List).cast<Json>())
                 PickerOption((c['value'] as num).toInt(), c['label'] as String),
@@ -81,7 +103,7 @@ class PrintFrameSection extends StatelessWidget {
           label: frameCount['title'] as String,
           detail: frameCount['detail'] as String?,
           value: (editor.edit['printFrameCount'] as num? ?? 1).toInt(),
-          enabled: !frames.pending,
+          enabled: !pending,
           options: [
             for (final c in (frameCount['choices'] as List).cast<Json>())
               PickerOption((c['value'] as num).toInt(), c['label'] as String),
@@ -94,7 +116,7 @@ class PrintFrameSection extends StatelessWidget {
           label: camera['title'] as String,
           detail: camera['detail'] as String?,
           value: editor.edit['printFrameCamera'] as String? ?? 'panoramic',
-          enabled: !frames.pending,
+          enabled: !pending,
           options: [
             for (final c in (camera['choices'] as List).cast<Json>())
               PickerOption(c['id'] as String, c['label'] as String),
@@ -102,7 +124,7 @@ class PrintFrameSection extends StatelessWidget {
           onChanged: (choice) => editor.change({'printFrameCamera': choice}),
         ),
       if (frames.framable) const Note('Drag the picture to choose the part the film shows.'),
-      if (error != null || frames.pending) Note(error ?? 'Loading frame options…'),
+      if (error != null || pending) Note(error ?? 'Loading frame options…'),
       if (plan != null && shown != value) const Note('Shown once the film and medium support it.'),
       if (renderMedium != null)
         Note(switch (renderMedium) {

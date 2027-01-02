@@ -21,6 +21,7 @@ Json frameRequest(Json edit, List<Json> printLights, {int width = 1, int height 
     'frame': edit['printFrame'] ?? 'none',
     'format': edit['format'],
     'medium': edit['medium'],
+    'margin': edit['printFrameMargin'] ?? 1,
     'frameNumber': edit['printFrameNumber'] ?? 1,
     'edgePrinting': edit['printFrameEdgePrinting'] ?? true,
     'framing': edit['printFrameFraming'] ?? const [0, 0],
@@ -51,6 +52,20 @@ List<double> framingAfterDrag(List<double> start, ui.Offset drag, Map plan, doub
     moved(start[0], pixels.dx, n(crop, 'width'), n(fraction, 'width')),
     moved(start[1], pixels.dy, n(crop, 'height'), n(fraction, 'height')),
   ];
+}
+
+/// The photograph's part of a picture framed as `framePlan` says, in fractions of it from the top
+/// left. Null when unframed.
+ui.Rect? photographInFrame(Map? framePlan) {
+  final placement = framePlan?['placement'] as Map?;
+  if (placement == null || (framePlan?['configuration'] as Map?)?['frame'] == 'none') return null;
+  double n(String of, String key) => ((placement[of] as Map)[key] as num).toDouble();
+  final width = n('size', 'width'), height = n('size', 'height');
+  return ui.Rect.fromLTWH(
+      n('image', 'x') / width,
+      (height - n('image', 'y') - n('image', 'height')) / height,
+      n('image', 'width') / width,
+      n('image', 'height') / height);
 }
 
 /// Whether an edit asks for a frame around its picture.
@@ -120,6 +135,23 @@ class PrintFrame extends ChangeNotifier {
   Json? get plan => _current ? _plan : null;
   String? get error => _current ? _error : null;
   bool get pending => _requestKey != null && !_current;
+
+  /// The plan the Print Frame section reads its choices from: `plan`, or while Border Width is
+  /// dragged the one before it, since the width moves the placement and not what is offered.
+  Json? get offers => _widthless(_key) == _widthless(_requestKey) ? _plan : null;
+
+  static String? _widthless(String? key) =>
+      key == null ? null : jsonEncode((jsonDecode(key) as Json)..remove('margin'));
+
+  /// Whether the chosen frame has a Border Width. It is known from the frame's last plan, so a
+  /// width too large to frame can still be drawn back in.
+  bool get adjustsMargin {
+    final frame = editor.edit['printFrame'] ?? 'none';
+    return frame != 'none' &&
+        (frame == _marginFrame || (_error != null && (editor.edit['printFrameMargin'] ?? 1) != 1));
+  }
+
+  String? _marginFrame;
   bool get _current => _key != null && _key == _requestKey;
 
   /// The request the shown photograph's frame is planned with, at the finished picture's size, so
@@ -154,6 +186,9 @@ class PrintFrame extends ChangeNotifier {
     _key = key;
     _plan = plan;
     _error = error;
+    if (plan?['configuration'] case final Map configuration) {
+      _marginFrame = configuration['margin'] == null ? null : configuration['frame'] as String?;
+    }
     _pendingKey = null;
     notifyListeners();
     // The framed picture is a different shape: the viewer lays it out again.

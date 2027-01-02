@@ -96,6 +96,12 @@ Json parseEdit(String text, Catalogue catalogue, Iterable<String?> stocks) {
   if (edit['mediumFollowsFilm'] != null && edit['mediumFollowsFilm'] is! bool) {
     throw const EditProblem('Invalid output medium.');
   }
+  final margin = edit['printFrameMargin'];
+  final margins = catalogue.control('printFrameMargin')['scale'] as Map;
+  if (margin != null &&
+      (!_finite(margin) || margin < margins['min'] || margin > margins['max'])) {
+    throw const EditProblem('Invalid print frame border width.');
+  }
   final frameNumbers = (catalogue.control('printFrameNumber')['choices'] as List).cast<Json>();
   final frameCounts = (catalogue.control('printFrameCount')['choices'] as List).cast<Json>();
   if ((edit['printFrameEdgePrinting'] != null && edit['printFrameEdgePrinting'] is! bool) ||

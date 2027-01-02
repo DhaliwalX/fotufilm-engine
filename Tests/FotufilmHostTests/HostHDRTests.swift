@@ -247,6 +247,58 @@ final class HostHDRTests: XCTestCase {
         XCTAssertGreaterThan(Int(clipBytes[3 * 4]) - Int(clipBytes[3 * 4 + 2]), 100)
     }
 
+    func testAPrintFrameLeavesTheHistogramOfThePhotograph() throws {
+        #if !FOTUFILM_VOGEL_ENABLED
+        throw XCTSkip("Vogel is not linked into this build")
+        #else
+        guard HostPlatform.current.frames != nil else { throw XCTSkip("This platform draws no frames.") }
+        let engine: HostEngine
+        do { engine = try HostEngine() } catch { throw XCTSkip("\(error)") }
+        let service = engine.service
+
+        // Dark at the left and the top, so a histogram cut from the wrong place would show.
+        let w = 60, h = 40
+        var scene = [Float](repeating: 1, count: w * h * 4)
+        for y in 0..<h {
+            for x in 0..<w {
+                let i = (y * w + x) * 4
+                let v = 0.3 * Float(x + 2 * y + 1) / Float(w + 2 * h)
+                scene[i] = v; scene[i + 1] = v; scene[i + 2] = v
+            }
+        }
+        let handle = service.register(HostImage(rgba: scene, width: w, height: h,
+                                                contentHeadroom: 1, alreadyOpaque: true))
+        func histogram(_ frame: String, margin: Double = 1, hdr: Bool) throws -> (json: [String: Any], bins: [UInt8]) {
+            let profile: [String: Any] = hdr ? ["printHdrEnabled": true, "printHdrHeadroom": 3.0] : [:]
+            let request: [String: Any] = [
+                "handle": handle, "renderEngine": "vogel",
+                "edit": ["stock": "gold200", "profile": profile],
+                "profileRequest": ["medium": "endura-premier", "controls": profile],
+                "printFrame": ["kind": "print-frame", "stock": "gold200", "frame": frame, "margin": margin,
+                               "medium": "endura-premier", "width": 1, "height": 1],
+            ]
+            let render = try service.call("render", params: JSONSerialization.data(withJSONObject: request), payload: nil)
+            let rendered = try XCTUnwrap(JSONSerialization.jsonObject(with: render.json) as? [String: Any])
+            if frame != "none" {
+                XCTAssertGreaterThan(try XCTUnwrap(rendered["width"] as? Int), w, frame)
+            }
+            let answer = try service.call("hdrHistogram", params: Data("{}".utf8), payload: nil)
+            return (try XCTUnwrap(JSONSerialization.jsonObject(with: answer.json) as? [String: Any]), answer.payload)
+        }
+        for hdr in [false, true] {
+            let plain = try histogram("none", hdr: hdr)
+            XCTAssertEqual(plain.json["count"] as? Int, w * h)
+            for (frame, margin) in [("mount", 1.0), ("mount", 2.5), ("darkMount", 1), ("socialPortrait", 1), ("paper", 1)] {
+                let framed = try histogram(frame, margin: margin, hdr: hdr)
+                XCTAssertEqual(framed.json["count"] as? Int, w * h, "\(frame) \(margin), HDR \(hdr)")
+                XCTAssertEqual(framed.bins, plain.bins, "\(frame) \(margin), HDR \(hdr)")
+            }
+            // A film border develops its rebate with the photograph, and leaves it out all the same.
+            XCTAssertEqual(try histogram("filmPositive", hdr: hdr).json["count"] as? Int, w * h)
+        }
+        #endif
+    }
+
     func testHostServicePrintHDRRenderHistogramAndExports() throws {
         #if !FOTUFILM_VOGEL_ENABLED
         throw XCTSkip("Vogel is not linked into this build")

@@ -96,6 +96,7 @@ void main() {
       'frame': 'mount',
       'format': null,
       'medium': 'screen',
+      'margin': 1,
       'frameNumber': 1,
       'edgePrinting': true,
       'framing': [0, 0],
@@ -106,6 +107,7 @@ void main() {
       'height': 200,
     });
     expect(framesPicture(edit), isTrue);
+    expect(frameRequest({...edit, 'printFrameMargin': 2.5}, lights)['margin'], 2.5);
     // A film border's frame number and edge printing travel with it.
     final film = {...edit, 'printFrame': 'film', 'printFrameNumber': 23, 'printFrameEdgePrinting': false};
     final request = frameRequest(film, lights);
