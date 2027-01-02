@@ -55,6 +55,15 @@ class IconLibrary {
         '<path d="M12 7.5L13.15 10.85L16.5 12L13.15 13.15L12 16.5L10.85 13.15L7.5 12L10.85 10.85Z" '
         'fill="currentColor"/>'
         '</svg>',
+    // Portrait: a sitter sharp before two soft lights.
+    'portrait':
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'
+        '<circle cx="5.75" cy="8" r="2.75" fill="currentColor" opacity="0.28"/>'
+        '<circle cx="18.75" cy="6.75" r="2.25" fill="currentColor" opacity="0.28"/>'
+        '<circle cx="12" cy="9" r="3.5" stroke="currentColor" stroke-width="1.7"/>'
+        '<path d="M5.25 20C5.6 16.7 8.3 14.75 12 14.75S18.4 16.7 18.75 20" '
+        'stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>'
+        '</svg>',
     // A photo kept: a flag on its pole, outlined until it is set.
     'flag':
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'

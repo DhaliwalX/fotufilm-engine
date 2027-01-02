@@ -1,0 +1,61 @@
+{
+ "name": "Carl Zeiss Planar T* 50mm f/1.4 (Contax/Yashica)",
+ "source": "US patent 3,874,771 (Behrens, Glatzel; Zeiss), Example 5; tied to this lens by the Optical Bench Hub at photonstophotos.net",
+ "scale": 50,
+ "max_aperture": 1.4,
+ "frame": [36, 24],
+ "surface_reflectance": 0.004,
+ "surfaces": [
+  { "r": 0.88904, "t": 0.101821, "glass": { "nd": 1.717, "vd": 47.99 }, "clear": 0.3692 },
+  { "r": 5.77321, "t": 0.001177, "glass": null, "clear": 0.3624 },
+  { "r": 0.43607, "t": 0.097113, "glass": { "nd": 1.78831, "vd": 47.37 }, "clear": 0.3284 },
+  { "r": 0.68124, "t": 0.031782, "glass": null, "clear": 0.3114 },
+  { "r": 0.94172, "t": 0.023739, "glass": { "nd": 1.68893, "vd": 31.17 }, "clear": 0.3054 },
+  { "r": 0.30648, "t": 0.285453, "glass": null, "clear": 0.2564 },
+  { "r": -0.34637, "t": 0.022954, "glass": { "nd": 1.7283, "vd": 28.68 }, "clear": 0.2516 },
+  { "r": 7.48043, "t": 0.102998, "glass": { "nd": 1.78831, "vd": 47.37 }, "clear": 0.2928 },
+  { "r": -0.60714, "t": 0.005689, "glass": null, "clear": 0.3006 },
+  { "r": -1.74852, "t": 0.087696, "glass": { "nd": 1.78831, "vd": 47.37 }, "clear": 0.309 },
+  { "r": -0.565, "t": 0.00255, "glass": null, "clear": 0.3132 },
+  { "r": 3.29359, "t": 0.056698, "glass": { "nd": 1.744, "vd": 44.77 }, "clear": 0.2918 },
+  { "r": -2.61616, "t": 0, "glass": null, "clear": 0.29 }
+ ],
+ "stop": {
+  "after": 6,
+  "fraction": 0.5
+ },
+ "diaphragm": {
+  "default": "AE",
+  "versions": {
+   "AE": {
+    "blades": 6,
+    "rounding": 0.15,
+    "saw": [
+     [1.45, 0],
+     [2, 0.16],
+     [2.8, 0.06],
+     [4, 0]
+    ]
+   },
+   "MM": {
+    "blades": 6,
+    "rounding": 0.15
+   }
+  }
+ },
+ "published": {
+  "focal_length": 50,
+  "back_focus": 35.4965,
+  "corner_loss_stops": {
+   "1.4": 2.2,
+   "2": 1.3,
+   "2.8": 0.5
+  }
+ },
+ "assumptions": [
+  "clear diameters fitted to the published corner loss",
+  "stop in the middle of its air space",
+  "saw-tooth depth and blade rounding",
+  "surface reflectance of T* coating"
+ ]
+}

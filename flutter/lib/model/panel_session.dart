@@ -74,7 +74,7 @@ class PanelSession {
   /// photograph its own.
   static const _framing = [
     'rotation', 'flip', 'straighten', 'perspectiveV', 'perspectiveH', 'cropShape', 'crop', //
-    'ratio', 'selective',
+    'ratio', 'selective', 'portrait',
   ];
 
   /// Allowed capture metadata policies for streaming export commands.

@@ -84,6 +84,10 @@ Json parseEdit(String text, Catalogue catalogue, Iterable<String?> stocks) {
           selective['params'] is! Map)) {
     throw const EditProblem('Invalid selective adjustments.');
   }
+  final portrait = edit['portrait'];
+  if (portrait != null && (portrait is! Map || portrait['enabled'] is! bool)) {
+    throw const EditProblem('Invalid portrait settings.');
+  }
   if (edit['digitalReference'] != null &&
       !const ['reference-exposure', 'graded-print', 'auto-levels']
           .contains(edit['digitalReference'])) {

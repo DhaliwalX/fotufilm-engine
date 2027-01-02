@@ -149,6 +149,9 @@ class ExportJob {
   /// What it is doing now, and how far it is (0 to 1; null while unknown).
   String? detail;
   double? progress;
+
+  /// The step that is taking its time, where there is one to name.
+  String? step;
 }
 
 /// What an export just saved, for the notice: one file, or `count` files in `directory`.
@@ -585,12 +588,21 @@ class ExportTool {
     _pumping = false;
   }
 
+  /// What the engine says of a portrait's lens blur while an export renders it.
+  static String? _lensBlurStep(Object? finish) => switch (finish) {
+        'detail' => 'Rendering the lens blur in more detail than the preview',
+        'smooth' => 'Rendering the lens blur more smoothly than the preview',
+        'plain' => 'Rendering the lens blur',
+        _ => null,
+      };
+
   /// A queued or running export's progress, in the editor's status where it waits.
-  void _report(ExportJob job, String detail, [double? progress]) {
+  void _report(ExportJob job, String detail, {double? progress, Object? lensBlur}) {
     job
       ..detail = detail
-      ..progress = progress;
-    if (!(_engine?.exportsInBackground ?? false)) editor.status = detail;
+      ..progress = progress
+      ..step = _lensBlurStep(lensBlur);
+    if (!(_engine?.exportsInBackground ?? false)) editor.status = job.step ?? detail;
     editor.notify();
   }
 
@@ -671,7 +683,8 @@ class ExportTool {
     return _queue(filename, [doc.handle], (engine, job) async {
       _report(job, 'Exporting $filename');
       final (answer, name) =
-          await _written(destination, () => engine.callInBackground('export', request));
+          await _written(destination, () => engine.callInBackground('export', request,
+              (progress) => _report(job, 'Exporting $filename', lensBlur: progress['lensBlur'])));
       editor.library.noteExported(doc.path);
       return SavedExport(
           filename: name ?? answer.json['filename'] as String? ?? filename,
@@ -714,7 +727,8 @@ class ExportTool {
     try {
       final saved = await _queue(title, [doc.handle], (engine, job) async {
         _report(job, title);
-        await engine.callInBackground('export', request);
+        await engine.callInBackground('export', request,
+            (progress) => _report(job, title, lensBlur: progress['lensBlur']));
         final kept = await finish?.call() ?? path;
         finished = true;
         return SavedExport(filename: kept.split('/').last, path: kept, to: to, sent: true);
@@ -799,7 +813,7 @@ class ExportTool {
     };
     _remember(batch: true);
     return _queue(photoCount(items.length), [for (final d in docs) d.handle], (engine, job) async {
-      _report(job, 'Preparing export', 0);
+      _report(job, 'Preparing export', progress: 0);
       final (answer, folder) = await _written(destination, partial: true,
           () => engine.callInBackground('exportBatch', request, (progress) {
         final total = progress['total'], name = progress['name'], current = progress['current'];
@@ -813,7 +827,8 @@ class ExportTool {
             name is String
                 ? 'Exporting $name · $current of $total'
                 : 'Exported ${progress['done']} of $total',
-            written > developing ? written : developing);
+            progress: written > developing ? written : developing,
+            lensBlur: progress['lensBlur']);
       }));
       final written = ((answer.json['written'] as List?) ?? const []).cast<Json>();
       final failed = ((answer.json['failed'] as List?) ?? const []).cast<Json>();

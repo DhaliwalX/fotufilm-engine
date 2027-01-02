@@ -20,6 +20,8 @@ enum Glyph {
     static let lamp = "fotu.tab.lamp"
     static let source = "fotu.tab.source"
     static let geometry = "fotu.tab.geometry"
+    /// Portrait mode.
+    static let portrait = "camera.aperture"
     static let eyedropper = "fotu.tab.balance"
     static let sun = "fotu.slider.exposure.high"
 

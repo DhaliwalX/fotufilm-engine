@@ -359,6 +359,8 @@ public struct ControlsExport {
                 withJSONObject: EditorControlCatalogue.webLegalMenu, options: [.sortedKeys]), as: UTF8.self) + "\n"
             + "export const SELECTION = " + String(decoding: try! JSONSerialization.data(
                 withJSONObject: EditorControlCatalogue.webSelection, options: [.sortedKeys]), as: UTF8.self) + "\n"
+            + "export const PORTRAIT = " + String(decoding: try! JSONSerialization.data(
+                withJSONObject: EditorControlCatalogue.webPortrait, options: [.sortedKeys]), as: UTF8.self) + "\n"
             + "export const HISTOGRAM = " + String(decoding: try! JSONSerialization.data(
                 withJSONObject: EditorControlCatalogue.webHistogram, options: [.sortedKeys]), as: UTF8.self) + "\n"
             + "export const SETTINGS_SECTIONS = " + String(decoding: try! JSONSerialization.data(

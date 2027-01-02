@@ -1,0 +1,44 @@
+{
+ "name": "Cooke Speed Panchro 50mm f/2 (T2.3)",
+ "source": "US patent 1,955,591 (H. W. Lee, 1934), the patent Cooke names for the Speed Panchro; scaled from 1 inch to 50 mm",
+ "scale": 50,
+ "max_aperture": 2.0,
+ "frame": [24.9, 16.6],
+ "surface_reflectance": 0.055,
+ "surfaces": [
+  { "r": 0.766, "t": 0.08, "glass": { "nd": 1.61, "vd": 53.3 }, "clear": 0.265 },
+  { "r": 3.948, "t": 0.005, "glass": null, "clear": 0.262 },
+  { "r": 0.401, "t": 0.15, "glass": { "nd": 1.615, "vd": 56.1 }, "clear": 0.232 },
+  { "r": 1.035, "t": 0.044, "glass": { "nd": 1.6134, "vd": 36.9 }, "clear": 0.232 },
+  { "r": 0.257, "t": 0.22, "glass": null, "clear": 0.171 },
+  { "r": -0.31, "t": 0.045, "glass": { "nd": 1.6469, "vd": 33.7 }, "clear": 0.168 },
+  { "r": 0.5, "t": 0.157, "glass": { "nd": 1.6437, "vd": 48.3 }, "clear": 0.215 },
+  { "r": -0.415, "t": 0.005, "glass": null, "clear": 0.23 },
+  { "r": 1.4, "t": 0.081, "glass": { "nd": 1.6234, "vd": 56.3 }, "clear": 0.238 },
+  { "r": -1.01, "t": 0, "glass": null, "clear": 0.238 }
+ ],
+ "stop": {
+  "after": 5,
+  "fraction": 0.5
+ },
+ "diaphragm": {
+  "default": "round",
+  "versions": {
+   "round": {
+    "blades": 12,
+    "rounding": 0.6
+   }
+  }
+ },
+ "published": {
+  "focal_length": 50,
+  "petzval": 0.2
+ },
+ "assumptions": [
+  "clear diameters measured off the patent drawing, opened to pass the f/2 cone at the two surfaces beside the stop",
+  "stop in the middle of its air space",
+  "number and rounding of blades",
+  "uncoated glass, as in the 1930s",
+  "frame is a 3:2 crop of Super 35, the format it was made for"
+ ]
+}

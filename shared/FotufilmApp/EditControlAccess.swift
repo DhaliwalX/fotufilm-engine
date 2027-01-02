@@ -211,6 +211,8 @@ extension EditorControlField {
         case .flip: return .flag(\.flipH)
         case .selective:
             return .bespoke { $0.selective != nil }
+        case .portrait:
+            return .bespoke { $0.portrait?.enabled == true }
 
         case .colorManagement, .inputColorSpace, .outputColorSpace,
              .colorSpace, .stage, .textureStages, .renderMode:

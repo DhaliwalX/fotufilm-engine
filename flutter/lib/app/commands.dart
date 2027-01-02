@@ -140,12 +140,13 @@ class NativeNode extends MenuNode {
 const _separator = SeparatorNode();
 
 /// The panels the View menu lists after the inspector's three stages, which ⌘1 to ⌘3 choose by
-/// their place (`stage:1`…): the roll's tab and the canvas tools, ⌘4 to ⌘6, with their
+/// their place (`stage:1`…): the roll's tab and the canvas tools, ⌘4 to ⌘7, with their
 /// titles.
 const menuPanels = [
   ('roll', 'Roll'),
   ('selective', 'Selective'),
   ('crop', 'Crop'),
+  ('portrait', 'Portrait'),
 ];
 
 /// The menu bar (main_menu.mm `FotufilmMainMenu`): `plugins` are the engine's {id, name}.
@@ -462,7 +463,7 @@ class EditorCommands {
         'stage:$i': !e.library.open,
       for (final (id, _) in menuPanels)
         'panel:$id': offersPanel(e.edit, id) &&
-            (id == 'selective' ? still : id == 'crop' ? photo : !e.library.open),
+            (id == 'selective' ? still : id == 'portrait' ? still && e.portrait.canUse : id == 'crop' ? photo : !e.library.open),
     };
     final checked = <String>{
       if (suggestion.available && settings.get<bool>('autoFilm') == true) 'autoFilm',

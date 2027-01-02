@@ -1,0 +1,20 @@
+{
+ "models": [
+  {
+   "id": "da3",
+   "name": "DA3 Large",
+   "file": "DA3Metric-Large.mlmodelc",
+   "neuralEngine": true,
+   "download": {
+    "url": "https://github.com/DhaliwalX/fotufilm-engine/releases/download/depth-models/DA3Metric-Large.aar",
+    "bytes": 296491923,
+    "sha256": "5c1d065077fb54dfcdf0b7bc3abed0da344be232d035e5cd42c9a74b5cda0ffa"
+   }
+  },
+  {
+   "id": "fotudepth",
+   "name": "fotudepth",
+   "file": "fotudepth.mlmodelc"
+  }
+ ]
+}

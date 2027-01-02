@@ -232,6 +232,15 @@ if(APPLE OR EMSCRIPTEN OR FILM_ENABLE_VULKAN)
         src/finishing/film_finishing.cpp
         src/session/sessions.cpp
     )
+    # Portrait mode: a photograph and its depth taken again through a real lens, before the film.
+    if(NOT EMSCRIPTEN)
+        target_sources(FilmSession PRIVATE
+            src/portrait/taking_lens.cpp
+            src/portrait/depth_layers.cpp
+            src/portrait/depth_picture.cpp
+            src/portrait/portrait_renderer.cpp
+        )
+    endif()
     target_include_directories(FilmSession PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_link_libraries(FilmSession PUBLIC FilmGraph)
     target_compile_options(FilmSession PRIVATE -Wall -Wextra -Wpedantic)
@@ -239,6 +248,9 @@ if(APPLE OR EMSCRIPTEN OR FILM_ENABLE_VULKAN)
     add_library(FilmCAPI STATIC
         src/capi/film_capi.cpp
     )
+    if(NOT EMSCRIPTEN)
+        target_sources(FilmCAPI PRIVATE src/capi/portrait_capi.cpp)
+    endif()
     target_include_directories(FilmCAPI PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_link_libraries(FilmCAPI PUBLIC FilmSession)
     target_compile_options(FilmCAPI PRIVATE -Wall -Wextra -Wpedantic)
@@ -504,6 +516,11 @@ if(TARGET FilmGraph AND SLANGC_EXECUTABLE AND NOT EMSCRIPTEN)
     )
 
     # A movie decoder's planes read on the GPU, against a CPU reading of the same planes
+    add_executable(test_portrait tests/test_portrait.cpp)
+    target_link_libraries(test_portrait PRIVATE FilmCAPI)
+    target_compile_options(test_portrait PRIVATE -Wall -Wextra -Wpedantic)
+    film_gpu_test(portrait test_portrait "@SHADERS@" "${CMAKE_CURRENT_SOURCE_DIR}/lenses")
+
     add_executable(test_movie_input tests/test_movie_input.cpp)
     target_link_libraries(test_movie_input PRIVATE FilmGraph)
     target_compile_options(test_movie_input PRIVATE -Wall -Wextra -Wpedantic)

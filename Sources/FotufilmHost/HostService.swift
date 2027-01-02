@@ -207,6 +207,7 @@ public final class HostService {
                 if developed?.key.hasPrefix(prefix) == true { developed = nil }
                 developedByEngine = developedByEngine.filter { !$0.value.key.hasPrefix(prefix) }
                 if lastLinearMaster?.key.hasPrefix(prefix) == true { lastLinearMaster = nil }
+                trimPortraits(all: isEmpty)
                 if isEmpty {
                     scenes.removeAll(keepingCapacity: false)
                     originals.removeAll(keepingCapacity: false)
@@ -225,6 +226,8 @@ public final class HostService {
             return try render(params)
         case "presentedImage":
             return try presentedImage()
+        case "portraitPoint", "depthModels", "installDepthModel", "cancelDepthModel", "removeDepthModel":
+            return try portrait(method, parameters)
         case "hdrHistogram":
             return try hdrHistogram(parameters)
         case "beginVideo", "appendVideo", "importVideo", "exportVideo":
@@ -509,6 +512,12 @@ public final class HostService {
         var cropMode: Bool?
         var renderEngine: String?
         var viewport: Viewport?
+        /// A moving edit's preview, soon replaced.
+        var draft: Bool?
+        /// Shows the distances portrait mode reads instead of the picture.
+        var portraitDepth: Bool?
+        /// The colours it shows them in, one of the catalogue's `depthColors`; nil is the first.
+        var portraitDepthColors: String?
         var edit: SceneGeometry
     }
 
@@ -521,6 +530,10 @@ public final class HostService {
         var geometry: SceneGeometry
         var maxEdge: Int?
         var sizes: (frame: (Int, Int), output: (Int, Int))
+        /// The photograph a portrait is taken of, in whose unit points its focus is kept, where
+        /// `image` is the portrait or its distances.
+        var portraitOf: HostImage?
+        var showsDepth = false
         /// A scanned negative's measurement for its roll (`readNegative`): its clear film and its
         /// own densest end, nil for a photograph.
         var negativeMeasure: [String: Any]?
@@ -552,8 +565,10 @@ public final class HostService {
     /// `image` stands in for the request's handle: a photograph the call opened itself.
     /// A negative — the handle's, or `negative` for a scan the call opened itself — reads its
     /// scan (`readNegative`) unless `readsNegative` is false, for a call that looks at the scan.
+    /// `finished` is a picture to keep, for which a portrait takes its time.
     func prepare(_ params: Data, image source: HostImage? = nil,
-                 negative: HostNegativeScan? = nil, readsNegative: Bool = true) throws -> Prepared {
+                 negative: HostNegativeScan? = nil, readsNegative: Bool = true,
+                 finished: Bool = false) throws -> Prepared {
         let request: RenderRequest, decoded: WebNativeEdit
         do {
             request = try JSONDecoder().decode(RenderRequest.self, from: params)
@@ -566,8 +581,17 @@ public final class HostService {
             touchResident(handle)
         }
         // RAW Corrections off develops the capture as the sensor recorded it.
-        let image = request.edit.rawCorrections ? opened : try opened.uncorrected() ?? opened
+        var image = request.edit.rawCorrections ? opened : try opened.uncorrected() ?? opened
         image.video?.select(params)
+        var portraitOf: HostImage?, showsDepth = false
+        if let portrait = request.edit.portrait, image.video == nil, decoded.edit.negative == nil,
+           finished || canTake(portrait) {
+            portraitOf = image
+            showsDepth = request.portraitDepth == true
+            image = try takePortrait(image, portrait, turns: request.edit.rotation, depth: showsDepth,
+                                     colors: request.portraitDepthColors,
+                                     draft: request.draft == true, finished: finished)
+        }
         var geometry = (request.cropMode == true ? request.edit.uncropped() : request.edit)
             .snapped(width: image.width, height: image.height)
         if decoded.edit.negative != nil { geometry.cameraBrightness = false }
@@ -586,6 +610,7 @@ public final class HostService {
         let sizes = geometry.sizes(width: image.width, height: image.height, maxEdge: maxEdge)
         var prepared = Prepared(request: request, edit: decoded, image: image, geometry: geometry,
                                 maxEdge: maxEdge, sizes: sizes)
+        (prepared.portraitOf, prepared.showsDepth) = (portraitOf, showsDepth)
         prepared.edit = prepared.developing(decoded)
         if let scan = negative ?? (source == nil ? negativeScans.scan(request.handle) : nil) {
             let evened = decoded.edit.negative?.lightFrame.flatMap(scan.lightFrame) != nil
@@ -636,7 +661,7 @@ public final class HostService {
         let activeEngine = engineOverride ?? engine.renderEngine
 
         // A frame surrounds the whole picture, never a tile of it, and changes how it develops.
-        let plan = request.viewport == nil
+        let plan = request.viewport == nil && !prepared.showsDepth
             ? try (body["printFrame"] as? [String: Any]).flatMap {
                 try HostFrames.plan($0, width: width, height: height)
             }
@@ -667,14 +692,14 @@ public final class HostService {
         let cachedHeadroomStops = (log2(rawDisplayHeadroom) * 20).rounded() / 20
         let displayHeadroomStops = log2(rawDisplayHeadroom)
         let displayHeadroom = rawDisplayHeadroom
-        let hdrActive = hdrSpec.deliversHDR && body["stage"] as? Int == nil && !hasSelection(body)
+        let hdrActive = hdrSpec.deliversHDR && !prepared.showsDepth && body["stage"] as? Int == nil && !hasSelection(body)
         let wantsExtendedSurface = presentation != nil && displayHeadroom > 1.01
             && hdrActive && !inspect.previewSDR
         let ceiling: Float? = wantsExtendedSurface ? displayHeadroom : nil
         // Use the extended-linear + ISO 21496-1 adaptive composite path whenever Print HDR is
         // active (even on an SDR display, so SDR Trim/Roll-Off and overlays match!) OR whenever
         // extended EDR presentation or shadow/highlight clipping overlays are enabled.
-        let useHdrCompositePath = (body["stage"] as? Int == nil && !hasSelection(body))
+        let useHdrCompositePath = !prepared.showsDepth && (body["stage"] as? Int == nil && !hasSelection(body))
             && (wantsExtendedSurface || hdrSpec.enabled || inspect.hasAnyOverlay)
 
         // Cache keys: `linearKey` omits view-only inspection flags and live display headroom so
@@ -897,7 +922,9 @@ public final class HostService {
                 var developedEdge: UnexposedEdge.Margins?
                 let cameraRollOff = geometry.cameraBrightness && image.cameraBrightnessEV != nil
                     && edit.edit.stock == nil && edit.edit.negative == nil
-                if let stage = body["stage"] as? Int {
+                if prepared.showsDepth {
+                    pixels = image.display(scene, width: width, height: height)
+                } else if let stage = body["stage"] as? Int {
                     pixels = try developStage(stage, difference: body["difference"] as? Bool ?? false,
                                               scene: scene, width: width, height: height,
                                               image: image, edit: edit, engineOverride: engineOverride)
@@ -1047,6 +1074,7 @@ public final class HostService {
             if let plan { presented["framePlan"] = plan.json }
             if let detailBounds { presented["detailBounds"] = detailBounds }
             if let measure = negativeMeasure { presented["negativeMeasure"] = measure }
+            if let portrait = try portraitReport(prepared) { presented["portrait"] = portrait }
             if let subjects = subjectCount(body, cropMode: request.cropMode == true) {
                 presented["subjects"] = subjects
             }
@@ -1092,6 +1120,7 @@ public final class HostService {
             answerBody["subjects"] = subjects
         }
         if let measure = negativeMeasure { answerBody["negativeMeasure"] = measure }
+        if let portrait = try portraitReport(prepared) { answerBody["portrait"] = portrait }
         // The undeveloped picture changes only with the photograph, geometry and region: the
         // page names the one it holds and it crosses again only when it differs.
         var images = ["preview": picture((developedFrame.key, developedFrame.width,
@@ -2053,7 +2082,7 @@ public final class HostService {
         var body = parameters
         body["viewport"] = nil
         body["printFrame"] = nil
-        let prepared = try prepare(JSONSerialization.data(withJSONObject: body))
+        let prepared = try prepare(JSONSerialization.data(withJSONObject: body), finished: true)
         guard deliversCodeValues(prepared.edit), let stock = engine.stock(prepared.edit.edit.stock)
         else {
             throw HostEngine.Failure(
@@ -2182,7 +2211,7 @@ public final class HostService {
         -> HostStill {
         var body = parameters
         body["viewport"] = nil
-        let prepared = try prepare(JSONSerialization.data(withJSONObject: body))
+        let prepared = try prepare(JSONSerialization.data(withJSONObject: body), finished: true)
         let scene = try sceneFor(prepared.image, geometry: prepared.geometry, sizes: prepared.sizes)
         let engineOverride = (parameters["renderEngine"] as? String)
             .flatMap { $0.isEmpty ? nil : HostRenderEngine(rawValue: $0) }
@@ -2551,6 +2580,7 @@ public final class HostService {
                                  orientedSize: oriented, output: sizes.output, lensTable: table,
                                  draft: draft)
         }
+        if let failure = image.takeFailure?() { throw failure }
         // Camera Brightness is a pure linear gain (verified identical to CIRAWFilter.exposure and
         // LibRaw baseline gain across all cameras), so toggling it requires zero RAW re-decode.
         if geometry.cameraBrightness, let stops = image.cameraBrightnessEV, stops != 0 {

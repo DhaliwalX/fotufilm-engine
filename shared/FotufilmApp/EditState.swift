@@ -259,6 +259,8 @@ struct FilmMediumChoice: Identifiable, Hashable, StripChoice {
 /// The complete, value-typed description of an edit.
 struct EditState: Equatable {
     var selective: SelectiveState?
+    /// The photograph taken again through another lens; nil until portrait mode is first used.
+    var portrait: PortraitEdit?
     /// Set on a scanned negative opened as a document: how the scan is read. The film is the
     /// edit's own (`stockID`); Normal reads the scan as a plain positive. Nil for a photograph.
     var negative: WebNativeEdit.Negative?

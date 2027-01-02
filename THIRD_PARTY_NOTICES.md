@@ -121,6 +121,18 @@ the same licence, which is reproduced in full at
 It ships with the desktop editor alone (macOS, Windows and Linux), as a readable file in its
 resources with the notice and licence beside it. No Lensfun code is used.
 
+## Portrait mode's depth model
+
+Portrait mode in the Mac editor downloads Depth Anything 3 Metric Large by ByteDance
+(<https://huggingface.co/depth-anything/DA3METRIC-LARGE>, Apache 2.0) when a person asks for it. It was
+converted to run on this platform: its weights are kept in 8 bits and its sky is taken to infinity. No
+weights are in this repository. The licence is reproduced in full at
+[licenses/DEPTH-ANYTHING-3-APACHE-2.0.txt](licenses/DEPTH-ANYTHING-3-APACHE-2.0.txt) and ships with the editor.
+
+`film-engine/lenses/` holds optical prescriptions transcribed from US patents 1,955,591 and 3,874,771 and from
+the published Helios-44 formula. Lens names say which design a prescription describes and are the trademarks
+of their respective owners.
+
 ## Film profiles and print receivers
 
 `Sources/FotufilmCore/Stocks/` holds the released film profiles and the

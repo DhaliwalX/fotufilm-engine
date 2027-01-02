@@ -14,7 +14,8 @@ import FotufilmImaging
 /// its previews.
 extension HostService {
     /// `call` for hosts that show progress: a movie export reports `{progress, frames,
-    /// finalizing}`, Export All `{progress, done, total, name?, current?}`, Merge Trichromatic
+    /// finalizing}`, Export All `{progress, done, total, name?, current?, lensBlur?}`, a still
+    /// `{lensBlur}` as its portrait is rendered (`HostPortraits.Finish`, empty once done), Merge Trichromatic
     /// Scans `{progress, status}`, a capture that is a pixel shift series `{stage, frames,
     /// progress?}`.
     public func call(_ method: String, params: Data, payload: UnsafeRawBufferPointer?,
@@ -28,6 +29,10 @@ extension HostService {
             }
         }
         switch method {
+        case "export":
+            return try Self.hearingLensBlur({ progress(["lensBlur": $0 ?? ""]) }) {
+                try call(method, params: params, payload: payload)
+            }
         case "exportVideo":
             return try video(method, params: params, payload: payload, progress: progress)
         case "exportBatch":

@@ -37,6 +37,8 @@ public final class HostImage {
     var allowsFullZoom = false
     /// A video's pixels: the frame the current request selected, decoded at the size asked for.
     private let frames: ((_ width: Int, _ height: Int) -> [Float])?
+    /// Why `frames` could not deliver, asked for once after it was (`HostService.makeScene`).
+    var takeFailure: (() -> Error?)?
     /// Names the pixels `frames` delivers now, so caches keyed on the image see a new frame.
     var frameKey = ""
     /// How the selected frame develops: its number, which moves the grain, and whether
@@ -229,6 +231,30 @@ public final class HostImage {
         sceneHeight = height
         self.contentHeadroom = contentHeadroom
         self.frames = frames
+    }
+
+    /// A photograph rendered on demand at whatever size is asked for, as a portrait is, whose previews
+    /// are worth `working` pixels.
+    init(width: Int, height: Int, working: (width: Int, height: Int), contentHeadroom: Float,
+         frames: @escaping (_ width: Int, _ height: Int) -> [Float]) {
+        scene = []
+        self.width = width
+        self.height = height
+        (sceneWidth, sceneHeight) = working
+        self.contentHeadroom = contentHeadroom
+        self.frames = frames
+    }
+
+    /// Takes over what another image knows of the file, for a picture made from it.
+    func describe(as source: HostImage) {
+        lensShot = source.lensShot
+        captureMetadata = source.captureMetadata
+        captureSummary = source.captureSummary
+        isRAW = source.isRAW
+        originalFile = source.originalFile
+        sensorFrame = source.sensorFrame
+        cameraSensor = source.cameraSensor
+        cameraBrightnessEV = source.cameraBrightnessEV
     }
 
     public func renderSize(maxEdge: Int) -> (width: Int, height: Int) {

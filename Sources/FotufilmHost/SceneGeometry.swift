@@ -128,12 +128,14 @@ struct SceneGeometry: Decodable, Equatable {
     /// Camera Brightness: true raises a camera RAW's scene to the level the camera showed the
     /// picture at (`HostImage.cameraBrightnessEV`). Omitted in legacy wire requests -> false.
     var cameraBrightness = false
+    /// Portrait mode, taken into the picture before the rest of this applies (`HostPortraits`).
+    var portrait: Portrait?
 
     static let fullCrop: [[Double]] = [[0, 0], [1, 0], [1, 1], [0, 1]]
 
     private enum CodingKeys: String, CodingKey {
         case rotation, flip, straighten, perspectiveV, perspectiveH, crop, lens, rawCorrections
-        case cameraBrightness
+        case cameraBrightness, portrait
     }
 
     init() {}
@@ -149,6 +151,7 @@ struct SceneGeometry: Decodable, Equatable {
         lens = try values.decodeIfPresent(Lens.self, forKey: .lens).flatMap { $0.enabled ? $0 : nil }
         rawCorrections = try values.decodeIfPresent(Bool.self, forKey: .rawCorrections) ?? true
         cameraBrightness = try values.decodeIfPresent(Bool.self, forKey: .cameraBrightness) ?? false
+        portrait = try values.decodeIfPresent(Portrait.self, forKey: .portrait).flatMap { $0.enabled ? $0 : nil }
         guard (0...3).contains(rotation), abs(straighten) <= 15, crop.count == 4,
               crop.allSatisfy({ $0.count == 2 && $0.allSatisfy(\.isFinite) }) else {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,

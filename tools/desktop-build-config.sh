@@ -98,3 +98,25 @@ if too_new:
 PY
   fi
 }
+
+# Portrait mode's lenses and its list of depth models, with the models that come with the app: each one
+# without a download address is taken, compiled, from the folder FOTUFILM_DEPTH_MODELS_DIR names.
+# Without it the app lists them grayed out and offers the models a person downloads.
+#   fotufilm_copy_portrait_resources <destination>
+fotufilm_copy_portrait_resources() {
+  local destination="$1" models="${FOTUFILM_DEPTH_MODELS_DIR:-}" file
+  rm -rf "$destination"
+  mkdir -p "$destination/lenses" "$destination/models"
+  cp film-engine/lenses/*.json "$destination/lenses/"
+  cp film-engine/depth-models.json licenses/DEPTH-ANYTHING-3-APACHE-2.0.txt "$destination/"
+  while read -r file; do
+    if [[ -n "$models" && -d "$models/$file" ]]; then
+      ditto "$models/$file" "$destination/models/$file"
+    elif [[ -n "$models" ]]; then
+      echo "error: $file is not in FOTUFILM_DEPTH_MODELS_DIR" >&2
+      return 1
+    else
+      echo "note: built without the depth model $file (set FOTUFILM_DEPTH_MODELS_DIR)" >&2
+    fi
+  done < <(python3 -c 'import json; print("\n".join(m["file"] for m in json.load(open("film-engine/depth-models.json"))["models"] if "download" not in m))')
+}

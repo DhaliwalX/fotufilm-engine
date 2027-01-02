@@ -36,6 +36,7 @@ Json defaultEdit(Catalogue catalogue, [String? stock, String? filmMedium]) => {
       'halationModel': 'legacy',
       'sceneLight': 'unspecified',
       'selective': null,
+      'portrait': null,
       'params': {for (final s in catalogue.sliders) s.key: s.def},
       'gradeSpace': false,
       'localTone': true,
@@ -73,6 +74,7 @@ Json thumbnailEdit(Json edit, String? stock) {
   final next = copyEdit(edit);
   next['stock'] = stock;
   next['halationModel'] = 'legacy';
+  next['portrait'] = null;
   (next['profile'] as Map)['halation'] = 0;
   (next['params'] as Map)['grain'] = 0;
   return next;

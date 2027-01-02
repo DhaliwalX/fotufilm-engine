@@ -13,12 +13,12 @@ import FotufilmCore
 final class VogelDeveloper: HostDeveloper {
     #if canImport(Metal)
     static let gpuAPI = "Metal"
-    private static let gpuBackend = FF_GPU_METAL
+    static let gpuBackend = FF_GPU_METAL
     private static let shaderFolder = "metal"
     private static let shaderExtension = "metallib"
     #else
     static let gpuAPI = "Vulkan"
-    private static let gpuBackend = FF_GPU_VULKAN
+    static let gpuBackend = FF_GPU_VULKAN
     private static let shaderFolder = "spirv"
     private static let shaderExtension = "spv"
     #endif
@@ -2302,7 +2302,7 @@ final class VogelDeveloper: HostDeveloper {
 
     // MARK: - Resource Discovery (zero hardcoded absolute paths)
 
-    private static func candidateSearchRoots() -> [URL] {
+    static func candidateSearchRoots() -> [URL] {
         var roots: [URL] = []
         // Where the Linux and Android apps keep the engine's resources.
         if let configured = ProcessInfo.processInfo.environment["FOTUFILM_RESOURCES"],

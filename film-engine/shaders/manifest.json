@@ -108,6 +108,11 @@
     { "file": "StreamDevelopPrintFrag.slang",          "entry": "streamDevelopPrintFrag",          "stage": "fragment", "stem": "stream_develop_print_frag" },
     { "file": "StreamDevelopPrintFrag.slang",          "entry": "streamDevelopPrintFastFrag",      "stage": "fragment", "stem": "stream_develop_print_fast_frag", "defines": ["FILM_STREAM_FAST_ONLY"] },
     { "file": "StreamDevelopPrintFrag.slang",          "entry": "streamDevelopPrintGrainFrag",     "stage": "fragment", "stem": "stream_develop_print_grain_frag", "defines": ["FILM_STREAM_FAST_GRAIN"] },
-    { "file": "StreamDevelopPrintMonoFrag.slang",      "entry": "streamDevelopPrintMonoFrag",      "stage": "fragment", "stem": "stream_develop_print_mono_frag" }
+    { "file": "StreamDevelopPrintMonoFrag.slang",      "entry": "streamDevelopPrintMonoFrag",      "stage": "fragment", "stem": "stream_develop_print_mono_frag" },
+    { "file": "PortraitRays.slang",   "entry": "portraitRays",        "stage": "compute", "stem": "portrait_rays" },
+    { "file": "PortraitFlare.slang",  "entry": "portraitFlareSurvey", "stage": "compute", "stem": "portrait_flare_survey", "defines": ["SURVEY"] },
+    { "file": "PortraitFlare.slang",  "entry": "portraitFlareRays",   "stage": "compute", "stem": "portrait_flare_rays" },
+    { "file": "PortraitLayers.slang", "entry": "portraitCompose",     "stage": "compute", "stem": "portrait_compose", "defines": ["COMPOSE"] },
+    { "file": "PortraitLayers.slang", "entry": "portraitHalve",       "stage": "compute", "stem": "portrait_halve" }
   ]
 }

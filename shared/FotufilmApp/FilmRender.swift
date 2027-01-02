@@ -38,13 +38,14 @@ extension FilmRenderBackend {
 enum FilmRender {
     /// One measured step of a render, for the progress UI.
     enum Stage: String, CaseIterable, Identifiable, Sendable {
-        case decode, geometry, rasterize, glare, develop, encode
+        case decode, geometry, portrait, rasterize, glare, develop, encode
         var id: String { rawValue }
 
         var title: String {
             switch self {
             case .decode: return "Preparing"
             case .geometry: return "Sizing"
+            case .portrait: return "Changing the Lens"
             case .rasterize: return "Applying Film"
             case .glare: return "Adding Glow"
             case .develop: return "Developing"
@@ -199,6 +200,8 @@ enum FilmRender {
         var cleansBrightened: Bool
         var developsProRAW: Bool
         var brightensNoise: Bool
+        /// The lens the photograph is taken again through, when it is.
+        var portrait: PortraitEdit?
 
         init(state: EditState, longEdge: Int?,
              viewport: PreviewViewport? = nil) {
@@ -224,6 +227,18 @@ enum FilmRender {
             cleansBrightened = state.cleansBrightened
             developsProRAW = state.developsProRAW
             brightensNoise = state.brightensNoise
+            portrait = state.portrait?.enabled == true ? state.portrait : nil
+        }
+
+        /// What the decoded photograph alone depends on, at any size.
+        static func decode(_ state: EditState) -> SceneKey {
+            var resting = state
+            let plain = EditState()
+            (resting.rotation, resting.flipH, resting.straighten) = (0, false, 0)
+            (resting.perspectiveV, resting.perspectiveH) = (0, 0)
+            (resting.crop, resting.cornerCrop, resting.framingZoom) = (nil, nil, plain.framingZoom)
+            resting.portrait = nil
+            return SceneKey(state: resting, longEdge: nil)
         }
     }
 
@@ -509,6 +524,8 @@ enum FilmRender {
         isFinal: Bool = false,
         streaming: Bool = false,
         storage: MappedBuffer.StoragePreference? = nil,
+        portraitQuality: PortraitQuality = .preview,
+        showsDistances: Bool = false,
         report: Reporter? = nil
     ) -> Scene? {
         func time<T>(_ stage: Stage, _ detail: String = "", _ body: () -> T) -> T {
@@ -524,8 +541,10 @@ enum FilmRender {
             return value
         }
 
+        // A portrait is worked out on the preview's largest decode, so every size of preview shares it.
+        let portrait = source.scanDocument == nil && state.portrait?.enabled == true ? state.portrait : nil
         let decodeLongEdge = state.crop == nil && state.cornerCrop == nil && requestedViewport == nil
-            ? longEdge : nil
+            ? longEdge.map { portrait == nil || isFinal ? $0 : max($0, PreviewViewport.baseLongEdgeCeiling) } : nil
         let fixedCaptureIlluminant = source.isRaw
             ? state.captureIlluminantKelvin.map(Float.init) : nil
         // Preserve as-shot neutralization for imports. A camera capture reproduces its declared
@@ -613,13 +632,13 @@ enum FilmRender {
             if let hdrTransfer { contentHeadroom = hdrTransfer.sceneHeadroom }
         }
 
+        let decoderMatrix = RawDecode.cameraMatrix(of: decoded)
         // The lens is undone first, on the frame as the camera drew it. Every step after this one
         // moves the optical centre or throws part of the frame away, and a radial correction applied
         // to a rotated crop would be centred on the wrong place.
         var frameCoverage: Float = 1
         var viewport: PreviewViewport?
-        let placed = time(.geometry, longEdge.map { "long edge \($0) px" } ?? "native") {
-            () -> CIImage? in
+        func place() -> CIImage? {
             let corrected = LensCorrectionFilter.apply(decoded, stack: lens.stack)
             let framed = geometry(corrected, state: state)
             // How much of the frame's short edge the geometry kept. Cropping and
@@ -645,18 +664,44 @@ enum FilmRender {
                 coverage: coverage, printingScan: printingScan) else { return nil }
             viewport = prepared
             frameCoverage = coverage
-            let unit = UnitCropCoordinates.verticallyFlipped(
-                prepared.renderUnitRect)
-            let extent = framed.extent
-            let region = CGRect(
-                x: extent.minX + unit.minX * extent.width,
-                y: extent.minY + unit.minY * extent.height,
-                width: unit.width * extent.width,
-                height: unit.height * extent.height).intersection(extent)
-            let cropped = atOrigin(framed.cropped(to: region))
-            return resample(cropped, pixelSize: prepared.renderPixelSize)
+            return resample(part(prepared, of: framed), pixelSize: prepared.renderPixelSize)
         }
-        guard let placed else { return nil }
+        guard var placed = time(.geometry, longEdge.map { "long edge \($0) px" } ?? "native", place) else { return nil }
+        let sourceExtent = decoded.extent
+        let maskViewport = viewport
+        var maskGeometry = state
+        maskGeometry.selective = nil
+        /// An image over the photograph's own frame where the scene shows it, lens and all.
+        func framedPart(_ original: CIImage) -> CIImage {
+            let corrected = LensCorrectionFilter.apply(original, stack: lens.stack, geometryOnly: true)
+            let framed = geometry(corrected, state: maskGeometry)
+            return maskViewport.map { part($0, of: framed) } ?? framed
+        }
+        if let portrait {
+            // Only what the scene will show is worked out, no finer than it will show it.
+            guard let map = PictureMap(extent: sourceExtent, context: context, frame: framedPart) else { return nil }
+            let scale = min(1, map.density(photograph: sourceExtent.size, picture: placed.extent.size))
+            let request = PortraitRequest(
+                photograph: decoded, source: source, decode: .decode(state), settings: portrait,
+                turns: (state.rotation % 4 + 4) % 4, wanted: map.shown,
+                longEdge: Int((max(sourceExtent.width, sourceExtent.height) * scale).rounded(.up)),
+                quality: isFinal ? .finished : portraitQuality, context: context, colorSpace: linearSpace,
+                shouldContinue: { !Task.isCancelled },
+                advanced: { report?(.advanced(.portrait, fraction: $0, detail: $1?.rawValue ?? "")) })
+            let taken = time(.portrait) { () -> CIImage? in
+                do {
+                    guard let step = Self.portrait else { throw PortraitFailure.unavailable }
+                    return try showsDistances ? step.distances(request) : step.picture(request)
+                } catch {
+                    print("FilmRender portrait failed: \(error)")
+                    return nil
+                }
+            }
+            guard let taken else { return nil }
+            decoded = taken
+            guard let again = place() else { return nil }
+            placed = again
+        }
         let extent = placed.extent.integral
         let width = Int(extent.width), height = Int(extent.height)
         guard width > 0, height > 0 else { return nil }
@@ -673,7 +718,7 @@ enum FilmRender {
             ? CameraProfileCorrection.sensorObservation(
                 camera: source.camera,
                 sceneKelvin: decodeKelvin,
-                decoderMatrix: RawDecode.cameraMatrix(of: decoded) ?? source.developedMatrix,
+                decoderMatrix: decoderMatrix ?? source.developedMatrix,
                 calibration: state.estimatesCameraColour ? source.calibration : nil)
             : nil
         // Capture metadata remains a decode fact. Film exposure uses the edit's independent
@@ -764,10 +809,6 @@ enum FilmRender {
                 }
             }
         }
-        let sourceExtent = decoded.extent
-        let maskViewport = viewport
-        var maskGeometry = state
-        maskGeometry.selective = nil
         return Scene(pixels: pixels, width: width, height: height,
                      key: SceneKey(state: state, longEdge: longEdge,
                                    viewport: viewport),
@@ -786,23 +827,43 @@ enum FilmRender {
                              y: sourceExtent.height / mask.extent.height))
                              .transformed(by: CGAffineTransform(
                                  translationX: sourceExtent.minX, y: sourceExtent.minY))
-                         let corrected = LensCorrectionFilter.apply(
-                             original, stack: lens.stack, geometryOnly: true)
-                         var framed = geometry(corrected, state: maskGeometry)
-                         if let viewport = maskViewport {
-                             let unit = UnitCropCoordinates.verticallyFlipped(viewport.renderUnitRect)
-                             let extent = framed.extent
-                             let region = CGRect(
-                                 x: extent.minX + unit.minX * extent.width,
-                                 y: extent.minY + unit.minY * extent.height,
-                                 width: unit.width * extent.width,
-                                 height: unit.height * extent.height).intersection(extent)
-                             framed = atOrigin(framed.cropped(to: region))
-                         }
-                         return resample(framed, pixelSize: CGSize(width: width, height: height))
+                         return resample(framedPart(original), pixelSize: CGSize(width: width, height: height))
                      },
                      cameraHighlightRollOff: source.isRaw && state.raisesToCameraBrightness && document == nil,
                      scanMeasure: scanMeasure)
+    }
+
+    /// The part of a framed photograph a viewport renders.
+    private static func part(_ viewport: PreviewViewport, of framed: CIImage) -> CIImage {
+        let unit = UnitCropCoordinates.verticallyFlipped(viewport.renderUnitRect)
+        let extent = framed.extent
+        let region = CGRect(
+            x: extent.minX + unit.minX * extent.width,
+            y: extent.minY + unit.minY * extent.height,
+            width: unit.width * extent.width,
+            height: unit.height * extent.height).intersection(extent)
+        return atOrigin(framed.cropped(to: region))
+    }
+
+    /// Where each place in the framed picture comes from in the photograph. Nil for a scan, whose
+    /// geometry is its document's.
+    static func pictureMap(of source: PhotoSource, state: EditState) -> PictureMap? {
+        guard source.scanDocument == nil, source.pixelSize.width >= 1, source.pixelSize.height >= 1 else { return nil }
+        let lens = state.lensPlan(for: source.lensShot, dng: source.originalDNGData)
+        return PictureMap(extent: CGRect(origin: .zero, size: source.pixelSize), context: context) {
+            geometry(LensCorrectionFilter.apply($0, stack: lens.stack, geometryOnly: true), state: state)
+        }
+    }
+
+    /// The distances portrait mode works with, framed as the edit frames the photograph.
+    static func distancePicture(source: PhotoSource, state: EditState, longEdge: Int) -> CGImage? {
+        guard state.portrait?.enabled == true,
+              let scene = scene(source: source, state: state, longEdge: longEdge, showsDistances: true) else { return nil }
+        return scene.withPixels { pixels in
+            let image = CIImage(bitmapData: Data(buffer: pixels), bytesPerRow: scene.width * 16,
+                                size: CGSize(width: scene.width, height: scene.height), format: .RGBAf, colorSpace: linearSpace)
+            return context.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: outputSpace)
+        }
     }
 
     /// Measure the original renditions so preview size and crop cannot change exposure placement.
@@ -1729,7 +1790,7 @@ enum FilmRender {
 
     /// Resamples to an exact regional lattice. The viewport math keeps the aspect equal; the
     /// aspect parameter below only absorbs integral crop rounding.
-    private static func resample(_ image: CIImage, pixelSize: CGSize) -> CIImage {
+    static func resample(_ image: CIImage, pixelSize: CGSize) -> CIImage {
         let extent = image.extent
         guard extent.width > 0, extent.height > 0,
               pixelSize.width > 0, pixelSize.height > 0,
@@ -1866,6 +1927,8 @@ struct PhotoSource: @unchecked Sendable {
         return cameraBrightness.cached
     }
     private let cameraBrightness = MeasuredOnce<Float>()
+    /// The same object in every copy of this source, and in no other source.
+    var identity: AnyObject { cameraBrightness }
 
     /// The matrices Core Image decodes this RAW's camera with at the two calibration lights, for a
     /// camera nobody has measured. Read the first time it is asked for, then kept across copies.

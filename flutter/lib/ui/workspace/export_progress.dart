@@ -26,7 +26,7 @@ class _ExportProgressButtonState extends State<ExportProgressButton> with Pointe
     final palette = Palette.of(context);
     final waiting = jobs.length - 1;
     return HoverTip(
-      message: '${job.detail ?? 'Exporting ${job.title}'}${waiting > 0 ? ' · $waiting more waiting' : ''}',
+      message: '${job.step ?? job.detail ?? 'Exporting ${job.title}'}${waiting > 0 ? ' · $waiting more waiting' : ''}',
       child: PressTrigger(
         onPress: () => showAnchored(context, (_, close) => _ExportPanel(widget.editor, close),
             alignEnd: true, width: 300),
@@ -98,10 +98,12 @@ class _JobRow extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: editorText(context, color: palette.text)),
           const SizedBox(height: 6),
-          if (job.running)
-            ProgressBar(value: job.progress)
-          else
-            Text('Waiting', style: editorText(context, size: TextSizes.caption, color: palette.muted)),
+          if (job.running) ProgressBar(value: job.progress),
+          if (!job.running || job.step != null) ...[
+            if (job.running) const SizedBox(height: 6),
+            Text(job.running ? job.step! : 'Waiting',
+                style: editorText(context, size: TextSizes.caption, color: palette.muted)),
+          ],
         ]),
       ),
       const SizedBox(width: 12),
