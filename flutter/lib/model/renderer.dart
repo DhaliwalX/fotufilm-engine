@@ -26,7 +26,7 @@ import 'document.dart';
 import 'draft_pace.dart';
 import 'edit.dart';
 import 'histogram.dart';
-import 'print_frame.dart' show framedSizeFromPlan;
+import 'print_frame.dart' show framedSizeFromPlan, photographInFrame;
 import 'view.dart';
 
 /// What the renderer reads from the editor and tells it.
@@ -775,12 +775,15 @@ class Renderer {
         // Older/web fallback engines without `hdrHistogram` fall through to pixel sampling.
       }
     }
+    // The tones are the photograph's alone, as the engine measures them, whatever frames it.
+    final part = photographInFrame(doc.shownAnswer?['framePlan'] as Map?);
     if (!host.engineCompare && presenter == null && doc.previewRgba != null) {
       host.measured(HistogramData.measureRgba(
         doc.previewRgba!,
         doc.previewRgbaWidth,
         doc.previewRgbaHeight,
         displayP3: engine.picturesAreDisplayP3,
+        part: part,
       ));
       return;
     }
@@ -796,7 +799,7 @@ class Renderer {
     }
     if (image != null) {
       host.measured(
-          await HistogramData.measure(image, displayP3: engine.picturesAreDisplayP3));
+          await HistogramData.measure(image, displayP3: engine.picturesAreDisplayP3, part: part));
     }
   }
 

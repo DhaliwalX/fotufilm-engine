@@ -30,8 +30,10 @@ public final class HostService {
     /// no export may be written over one (`refuseOriginal`).
     private var sourceFiles: [Int: URL] = [:]
     private var nextHandle = 1
+    /// `photo` is where the photograph stands in a framed picture; nil is all of it.
     private typealias DevelopedCacheEntry = (key: String, width: Int, height: Int,
-                                             format: HostSurfaceFormat, pixels: [UInt8])
+                                             format: HostSurfaceFormat, pixels: [UInt8],
+                                             photo: PrintFramePlacement.Rect?)
     /// The last develop, kept so panning a zoomed picture only cuts new tiles from it: 8-bit
     /// Display P3, or extended-linear half floats when it was developed for an EDR layer.
     private var developed: DevelopedCacheEntry?
@@ -44,6 +46,8 @@ public final class HostService {
         var width: Int
         var height: Int
         var hdrLinear: [Float]
+        /// Where the photograph stands in a framed picture; nil is all of it.
+        var photo: PrintFramePlacement.Rect?
         var hdrActive: Bool
         var targetHeadroomStops: Float
         var sdrRollOff: Float
@@ -760,7 +764,7 @@ public final class HostService {
             if let frame = try develop(undeveloped: false) {
                 renderMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - developStart) / 1e6
                 let entry: DevelopedCacheEntry = (
-                    developKey, width, height, tone?.extended == true ? .rgba16FloatExtendedLinearP3 : .rgba8DisplayP3, frame)
+                    developKey, width, height, tone?.extended == true ? .rgba16FloatExtendedLinearP3 : .rgba8DisplayP3, frame, nil)
                 developed = entry
                 developedByEngine[activeEngine] = entry
                 if showsOriginal, !originals.contains(where: { $0.key == frameKey }),
@@ -779,7 +783,7 @@ public final class HostService {
                 edit: edit, frameIndex: image.pace.frameIndex, keepsCodes: showsOriginal && !kept,
                 engineOverride: engineOverride) {
                 renderMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - developStart) / 1e6
-                let entry: DevelopedCacheEntry = (developKey, width, height, .rgba8DisplayP3, frame.developed)
+                let entry: DevelopedCacheEntry = (developKey, width, height, .rgba8DisplayP3, frame.developed, nil)
                 developed = entry
                 developedByEngine[activeEngine] = entry
                 if let original = frame.original {
@@ -794,6 +798,7 @@ public final class HostService {
             let developStart = DispatchTime.now().uptimeNanoseconds
             var format = HostSurfaceFormat.rgba8DisplayP3
             var frame: (pixels: [UInt8], width: Int, height: Int)
+            var photo: PrintFramePlacement.Rect?
             if useHdrCompositePath {
                 // Fast path: reuse cached extended-linear master when only overlays or screen EDR changed!
                 let master: LinearMasterCacheEntry
@@ -864,10 +869,11 @@ public final class HostService {
                         finalLinear = framed.pixels
                         finalW = framed.width
                         finalH = framed.height
+                        photo = HostFrames.photo(width: width, height: height, in: plan, edge: developedEdge)
                     }
                     master = LinearMasterCacheEntry(
                         key: linearKey, width: finalW, height: finalH,
-                        hdrLinear: finalLinear, hdrActive: hdrActive,
+                        hdrLinear: finalLinear, photo: photo, hdrActive: hdrActive,
                         targetHeadroomStops: hdrSpec.headroom,
                         sdrRollOff: hdrSpec.sdrRollOff, sdrTrimEV: hdrSpec.sdrTrimEV,
                         engine: activeEngine
@@ -884,6 +890,7 @@ public final class HostService {
                 )
                 format = wantsExtendedSurface ? .rgba16FloatExtendedLinearP3 : .rgba8DisplayP3
                 frame = (composited, master.width, master.height)
+                photo = master.photo
             } else {
                 let scene = try scene()
                 var pixels = [UInt8](repeating: 0, count: width * height * 4)
@@ -916,10 +923,11 @@ public final class HostService {
                                                            height: developedHeight, plan: plan,
                                                            edge: developedEdge) {
                     frame = framed
+                    photo = HostFrames.photo(width: width, height: height, in: plan, edge: developedEdge)
                 }
             }
             renderMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - developStart) / 1e6
-            let entry: DevelopedCacheEntry = (developKey, frame.width, frame.height, format, frame.pixels)
+            let entry: DevelopedCacheEntry = (developKey, frame.width, frame.height, format, frame.pixels, photo)
             developed = entry
             developedByEngine[activeEngine] = entry
         }
@@ -1116,8 +1124,7 @@ public final class HostService {
     /// request's layer, and the undeveloped one into "<layer>.original" when it changed. The answer
     /// names the frames instead of carrying pictures; with no original it names none, and the
     /// compositor keeps the last one it has.
-    private func present(_ developed: (key: String, width: Int, height: Int,
-                                       format: HostSurfaceFormat, pixels: [UInt8]),
+    private func present(_ developed: DevelopedCacheEntry,
                          original: (key: String, width: Int, height: Int, pixels: [UInt8])?,
                          region: (x: Int, y: Int, width: Int, height: Int),
                          to presenter: HostPresenter, request: HostPresentation.Request,
@@ -1218,7 +1225,8 @@ public final class HostService {
     }
 
     /// Computes a Lightroom-style 384-bin SDR+HDR float histogram + clipping telemetry for the
-    /// currently developed frame (using Vogel GPU when available, else exact CPU parity).
+    /// currently developed frame (using Vogel GPU when available, else exact CPU parity). A print
+    /// frame is left out: the tones are the photograph's alone, whatever surrounds it.
     private func hdrHistogram(_ parameters: [String: Any]) throws -> Answer {
         let liveHeadroom = max(presenter?.headroom ?? 1.0, 1.0)
         let displayStops = log2(liveHeadroom)
@@ -1226,8 +1234,11 @@ public final class HostService {
            let current = developed,
            current.key.hasPrefix(master.key) {
             let hist = engine.computeHdrHistogram(
-                linearDisplayP3: master.hdrLinear,
-                width: master.width, height: master.height,
+                linearDisplayP3: master.photo.map {
+                    PrintFramePlacement.cropped(master.hdrLinear, width: master.width, to: $0)
+                } ?? master.hdrLinear,
+                width: master.photo.map { Int($0.width) } ?? master.width,
+                height: master.photo.map { Int($0.height) } ?? master.height,
                 targetHeadroomStops: master.targetHeadroomStops,
                 displayHeadroomStops: displayStops,
                 hdrActive: master.hdrActive,
@@ -1240,7 +1251,9 @@ public final class HostService {
             throw HostEngine.Failure(description: "No photograph has been developed yet.")
         }
         // Fallback for fast 8-bit SDR frames: convert strided pixels to linear Display P3 and bin.
-        let w = current.width, h = current.height
+        let w = current.photo.map { Int($0.width) } ?? current.width
+        let h = current.photo.map { Int($0.height) } ?? current.height
+        let left = Int(current.photo?.x ?? 0), top = Int(current.photo?.y ?? 0)
         let stridePx = max(1, (max(w, h) + 383) / 384)
         let sw = (w + stridePx - 1) / stridePx
         let sh = (h + stridePx - 1) / stridePx
@@ -1252,7 +1265,7 @@ public final class HostService {
                     let y = min(sy * stridePx, h - 1)
                     for sx in 0..<sw {
                         let x = min(sx * stridePx, w - 1)
-                        let s = (y * w + x) * 4, d = (sy * sw + sx) * 4
+                        let s = ((top + y) * current.width + left + x) * 4, d = (sy * sw + sx) * 4
                         linear[d] = HostPresentation.float(halves[s])
                         linear[d + 1] = HostPresentation.float(halves[s + 1])
                         linear[d + 2] = HostPresentation.float(halves[s + 2])
@@ -1265,7 +1278,7 @@ public final class HostService {
                 let y = min(sy * stridePx, h - 1)
                 for sx in 0..<sw {
                     let x = min(sx * stridePx, w - 1)
-                    let s = (y * w + x) * 4, d = (sy * sw + sx) * 4
+                    let s = ((top + y) * current.width + left + x) * 4, d = (sy * sw + sx) * 4
                     linear[d] = HostVideoFrame.srgbTable[Int(current.pixels[s])]
                     linear[d + 1] = HostVideoFrame.srgbTable[Int(current.pixels[s + 1])]
                     linear[d + 2] = HostVideoFrame.srgbTable[Int(current.pixels[s + 2])]

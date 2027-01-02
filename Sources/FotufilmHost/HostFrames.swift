@@ -90,6 +90,17 @@ enum HostFrames {
                                              configuration: plan.configuration, edge: edge)
     }
 
+    /// Where a `width` × `height` photograph stands in the picture `frame` or `frameExtendedLinear`
+    /// draws around it, in pixels from the top left.
+    static func photo(width: Int, height: Int, in plan: Plan,
+                      edge: UnexposedEdge.Margins? = nil) -> PrintFramePlacement.Rect {
+        let placement = PrintFramePlacement.layout(width: width, height: height,
+                                                   configuration: plan.configuration, edge: edge)
+        let image = placement.image
+        return PrintFramePlacement.Rect(x: image.x, y: placement.size.height - image.y - image.height,
+                                        width: image.width, height: image.height)
+    }
+
     /// The film a Film Border develops around a photograph of this size: its whole strip, on a
     /// platform that draws frames (`PrintFramePlacement.filmStrip`). Nil keeps the drawn rebate.
     /// A develop request for the part of a `width` × `height` photograph `crop` keeps: its subject

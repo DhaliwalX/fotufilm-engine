@@ -125,11 +125,23 @@ class HistogramData {
   }
 
   /// Fast zero-GPU-readback histogram directly from raw RGBA8 preview bytes (used on WebGPU Web),
-  /// striding cleanly to at most ~256 px on the long edge.
+  /// striding cleanly to at most ~256 px on the long edge. `part` measures only that share of the
+  /// picture, in fractions of it: the photograph inside a print frame.
   static HistogramData measureRgba(Uint8List rgba, int width, int height,
-      {bool displayP3 = false}) {
+      {bool displayP3 = false, ui.Rect? part}) {
     if (width <= 0 || height <= 0 || rgba.length < width * height * 4) {
       return HistogramData(List.generate(9, (_) => Uint32List(256)), 0);
+    }
+    if (part != null) {
+      final left = (part.left * width).round().clamp(0, width - 1);
+      final top = (part.top * height).round().clamp(0, height - 1);
+      final w = (part.width * width).round().clamp(1, width - left);
+      final h = (part.height * height).round().clamp(1, height - top);
+      final cut = Uint8List(w * h * 4);
+      for (var y = 0; y < h; y++) {
+        cut.setRange(y * w * 4, (y + 1) * w * 4, rgba, ((top + y) * width + left) * 4);
+      }
+      return measureRgba(cut, w, h, displayP3: displayP3);
     }
     final longEdge = math.max(width, height);
     final stride = math.max(1, (longEdge / 256).ceil());
@@ -182,15 +194,19 @@ class HistogramData {
   }
 
   /// `image`'s counts, in its own RGB space: Display P3 from the desktop engine, else sRGB.
-  static Future<HistogramData?> measure(ui.Image image, {bool displayP3 = true}) async {
+  /// `part` as in [measureRgba].
+  static Future<HistogramData?> measure(ui.Image image, {bool displayP3 = true, ui.Rect? part}) async {
     const edge = 256;
-    final scale = edge / (image.width > image.height ? image.width : image.height);
-    final w = (image.width * scale).round().clamp(1, edge);
-    final h = (image.height * scale).round().clamp(1, edge);
+    final shown = part ?? const ui.Rect.fromLTWH(0, 0, 1, 1);
+    final source = ui.Rect.fromLTWH(shown.left * image.width, shown.top * image.height,
+        shown.width * image.width, shown.height * image.height);
+    final scale = edge / source.longestSide;
+    final w = (source.width * scale).round().clamp(1, edge);
+    final h = (source.height * scale).round().clamp(1, edge);
     final recorder = ui.PictureRecorder();
     ui.Canvas(recorder).drawImageRect(
       image,
-      ui.Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+      source,
       ui.Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()),
       ui.Paint()..filterQuality = ui.FilterQuality.medium,
     );

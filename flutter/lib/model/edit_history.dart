@@ -136,6 +136,7 @@ _Kind _stepKind(Json? before, Json? after) {
     if (_changed(before, after, const ['rawCorrections'])) return 'RAW Corrections';
     if (_changed(before, after, const ['cameraBrightness'])) return 'Camera Brightness';
     if (_changed(before, after, const ['printFrame'])) return 'Print Frame';
+    if (_changed(before, after, const ['printFrameMargin'])) return 'Border Width';
     if (_changed(before, after, const ['printFrameEdgePrinting'])) return 'Edge Printing';
     if (_changed(before, after, const ['printFrameNumber'])) return 'Frame Number';
     if (_changed(before, after, const ['printFrameFraming'])) return 'Framing';
