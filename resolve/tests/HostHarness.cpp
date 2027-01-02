@@ -933,6 +933,12 @@ int testPlugin() {
     auto describerHandle = reinterpret_cast<OfxImageEffectHandle>(&describer);
     check(plugin->mainEntry(kOfxActionDescribe, describerHandle, nullptr, nullptr) ==
               kOfxStatOK, "describes");
+#ifdef __linux__
+    // A host scans its plugins outside any render, where Resolve refuses one that starts AMD's
+    // Vulkan driver (#495).
+    check(dlopen("libvulkan.so.1", RTLD_NOW | RTLD_NOLOAD) == nullptr,
+          "opens no Vulkan driver until it renders");
+#endif
 
     char *label = nullptr;
     propGetString(handleOf(describer.properties), kOfxPropLabel, 0, &label);
