@@ -131,6 +131,20 @@ place on the frame in the block's `window`. `film-cli` reads the same block from
   --leak leak.txt --leak-scale 2 --output leaked.ppm
 ```
 
+### Portrait mode
+
+`film/capi/film_portrait.h` takes a photograph again through another lens, before any film sees the light:
+rays go from every pixel through the surfaces of the lens (a JSON prescription in `lenses/`) into the
+photograph split into two layers by its depth, so a near subject keeps its outline while the background
+spreads behind it. Aperture blades, vignetting, colour fringes, spherical aberration and reflections between
+the glasses come out of the tracing. Add a lens by adding a file.
+
+The engine has no depth model of its own. `ff_portrait_depth_input` makes the picture a model is shown and
+`ff_portrait_inverse_depth` takes its answer: distance for a focal length of one picture width. The desktop
+app lists its models in `depth-models.json`, the preferred first. One with an address is downloaded when a
+person asks for it; one without is built into the app from the folder `FOTUFILM_DEPTH_MODELS_DIR` names, and
+without that folder it is listed and cannot be picked. A new version of a model replaces its file.
+
 ### Live Camera Streams (Metal)
 
 Set `ff_stream_desc_t::realtime` before `ff_stream_prepare` and the stream reads the film from small tables that

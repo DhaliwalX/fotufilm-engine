@@ -443,6 +443,16 @@ class Driver {
     }
     if (c['selection'] case final Map changes) editor.selective.change(changes.cast());
     if (c['mask'] case final bool on) editor.selective.setShowMask(on);
+    if (c['portrait'] case final Map changes) editor.portrait.change(changes.cast());
+    if (c['portraitFocus'] case [final num x, final num y]) {
+      await editor.portrait.focusAt([x.toDouble(), y.toDouble()]);
+    }
+    if (c['portraitDepth'] case final bool on) editor.portrait.setShowDepth(on);
+    if (c['portraitModel'] case final String id) await editor.portrait.chooseModel(id);
+    if (c['portraitState'] == true) {
+      _log('portrait ${jsonEncode(editor.edit['portrait'])} shown=${jsonEncode(editor.portrait.shown)} '
+          'models=${jsonEncode(editor.portrait.models)}');
+    }
     if (c.containsKey('stage')) editor.pipeline.setStage((c['stage'] as num?)?.toInt());
     if (c['difference'] case final bool on) editor.pipeline.setDifference(on);
     if (c['tools'] == true) {

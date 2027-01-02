@@ -19,6 +19,9 @@ extension HostPlatform {
         #if canImport(Vision)
         platform.subjects = VisionSubjectDetector()
         #endif
+        #if canImport(CoreML) && canImport(AppleArchive)
+        if #available(macOS 15.0, iOS 18.0, *) { platform.depth = CoreMLDepthRunner() }
+        #endif
         #if canImport(CoreGraphics)
         platform.frames = CoreGraphicsFrameCompositor()
         #endif

@@ -316,6 +316,16 @@ class _ViewGroup extends StatelessWidget {
               : () => open(Panel.selective),
         ),
         const SizedBox(width: Metrics.toolbarGap),
+        if (editor.portrait.available) ...[
+          QuietButton(
+            key: const ValueKey('toolbar-portrait'),
+            icon: 'portrait',
+            tooltip: 'Portrait',
+            selected: editor.panel == Panel.portrait && editor.inspectorOpen,
+            onPressed: editor.exporting || !editor.portrait.canUse ? null : () => open(Panel.portrait),
+          ),
+          const SizedBox(width: Metrics.toolbarGap),
+        ],
         QuietButton(
           icon: 'crop',
           tooltip: 'Crop',
@@ -757,6 +767,13 @@ void showMoreOptions(BuildContext anchor, EditorCommands commands) {
             ? null
             : () => open(Panel.selective),
       ),
+      if (editor.portrait.available)
+        MenuItem(
+          label: 'Portrait',
+          icon: 'portrait',
+          onSelected:
+              exporting || !editor.portrait.canUse ? null : () => open(Panel.portrait),
+        ),
       MenuItem(
         label: 'Crop',
         icon: 'crop',

@@ -113,6 +113,37 @@ public enum EditorControlCatalogue {
                           "%d subjects found."],
     ]
 
+    /// Portrait mode's panel. The lenses and depth models are the host's to list.
+    public static let webPortrait: [String: Any] = [
+        "title": "Portrait", "on": "Portrait",
+        "onDetail": "Takes the photo again through the lens you pick, before the film is exposed.",
+        "lens": "Lens", "aperture": "Aperture", "wideOpen": "wide open",
+        "focus": "Focus",
+        "focusDetail": "Click the photo to focus there. Until then it focuses on a face or the subject.",
+        "findSubject": "Find Subject", "depth": "Show Depth",
+        "depthDetail": "Shows how far away everything is, and marks what will be sharp. Click to focus here too.",
+        "depthColors": "Depth Colors",
+        "depthColorsDetail": "Gray, Rainbow, Heat and Ocean run from near to far. Focus shows what blurs in front of the focus in orange and behind it in blue.",
+        "depthColorSchemes": [["id": "gray", "label": "Gray"], ["id": "rainbow", "label": "Rainbow"],
+                              ["id": "heat", "label": "Heat"], ["id": "ocean", "label": "Ocean"],
+                              ["id": "focus", "label": "Focus"]],
+        "edges": ["label": "Edge Refinement", "min": 0, "max": 100, "def": 50, "step": 1,
+                  "detail": "How far around an outline to look for loose hair. Less cuts along the depth, more keeps finer strands but can take some background with them."] as [String: Any],
+        "preparing": "Getting %@ ready",
+        "preparingDetail": "This happens once on this computer, and again after an update.",
+        "model": "Depth Model",
+        "modelDetail": "Works out how far away everything is. A model that is not on this computer downloads when you pick it, and a grayed out one is not here yet.",
+        "needed": "Portrait works out how far away everything is with %@, which is downloaded once.",
+        "get": "Download",
+        "effort": "Depth Effort", "effortDetail": "Fine draws sharper outlines. Fast reads the depth sooner.",
+        "efforts": [["id": "fast", "label": "Fast"], ["id": "fine", "label": "Fine"]],
+        "download": "Downloading", "cancel": "Cancel Download", "installing": "Installing…",
+        "focalLength": ["label": "Photo Taken At", "min": 13, "max": 300, "step": 1, "unit": "mm",
+                        "detail": "The photo does not say which lens took it. Set its 35 mm equivalent, so distances and blur come out right."] as [String: Any],
+        "smallestAperture": 16,
+        "working": "Reading the photo’s depth…",
+    ]
+
     // Browser inspection controls affect the viewer, not film-engine parameters.
     public static let webHistogram: [String: Any] = [
         "title": "Histogram", "move": "Move histogram", "resize": "Resize histogram",
@@ -2717,6 +2748,14 @@ public enum EditorControlCatalogue {
             surfaces: [.app, .desktop],
             omitted: hostsOwnIt.merging([.android: "no selective edits on Android yet"]) { $1 },
             documentation: "Develops a colour, a light or a subject differently from the rest of the frame."),
+        EditorControl(
+            .portrait, title: "Portrait",
+            detail: "Take the photo again through another lens, with its own blur and focus.",
+            section: .frameLocal, kind: .takeover,
+            persistence: .bespoke,
+            surfaces: [.app, .desktop],
+            omitted: hostsOwnIt.merging([.android: "no portrait mode on Android yet"]) { $1 },
+            documentation: "Reads how far away everything is and takes the photograph through another lens, before the film is exposed."),
     ]
 
     private static let pipeline: [EditorControl] = [

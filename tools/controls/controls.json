@@ -8284,6 +8284,31 @@
     },
     {
       "availability" : "always",
+      "detail" : "Take the photo again through another lens, with its own blur and focus.",
+      "documentation" : "Reads how far away everything is and takes the photograph through another lens, before the film is exposed.",
+      "drives" : [
+
+      ],
+      "field" : "portrait",
+      "group" : "frame",
+      "kind" : "takeover",
+      "omitted" : {
+        "android" : "no portrait mode on Android yet",
+        "cli" : "the command line renders the whole frame as given",
+        "finalcut" : "the host owns the frame's geometry and its colour corrector",
+        "resolve" : "the host owns the frame's geometry and its colour corrector",
+        "web" : "the demo shows one still without a frame tool"
+      },
+      "scope" : "edit",
+      "section" : "frameLocal",
+      "surfaces" : [
+        "app",
+        "desktop"
+      ],
+      "title" : "Portrait"
+    },
+    {
+      "availability" : "always",
       "choices" : [
         {
           "detail" : "",

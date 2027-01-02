@@ -10,6 +10,7 @@ import 'frame_debug_panel.dart';
 import 'light_panel.dart';
 import 'negative_panel.dart';
 import 'pipeline_panel.dart';
+import 'portrait_panel.dart';
 import 'print_panel.dart';
 import 'roll_panel.dart';
 import 'selective_panel.dart';
@@ -23,6 +24,7 @@ List<Widget> panelSections(Panel panel, InspectorControls controls) => switch (p
       Panel.roll => rollPanel(controls),
       Panel.crop => cropPanel(controls),
       Panel.selective => selectivePanel(controls),
+      Panel.portrait => portraitPanel(controls),
       Panel.pipeline => pipelinePanel(controls),
       Panel.frameDebug => frameDebugPanel(controls),
     };

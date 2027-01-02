@@ -62,6 +62,8 @@ extension EditState {
         "enlarger": .printLamp, "printerProfile": .printLamp,
         "rotation": .frameGeometry, "crop": .frameGeometry, "cornerCrop": .frameGeometry,
         "selective": .frameLocal,
+        // Focus and the focal length are this photograph's own.
+        "portrait": nil,
         "seed": nil, "captureIlluminantKelvin": nil, "filmLightKelvin": nil,
         "estimatesCameraColour": nil, "cleansBrightened": nil, "developsProRAW": nil,
         // A scan's reading is measured on that scan and stays with it.

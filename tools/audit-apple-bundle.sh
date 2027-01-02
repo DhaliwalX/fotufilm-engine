@@ -45,6 +45,12 @@ while IFS= read -r directory; do
   done
 done < <(find "$BUNDLE" -type d -name LensProfiles -print)
 
+# Nor does portrait mode without the licence of the depth model it downloads (Apache 2.0).
+while IFS= read -r directory; do
+  notice=DEPTH-ANYTHING-3-APACHE-2.0.txt
+  [[ -s "$directory/$notice" ]] || report "$directory is missing $notice"
+done < <(find "$BUNDLE" -type d -name portrait -print)
+
 # Camera JSON is public upstream data. It keeps its CameraProfiles directory only where the
 # resources are copied; SwiftPM's .process flattens them into the root of the generated
 # Fotufilm_FotufilmCore.bundle, which is what an app consuming FotufilmCore as a package embeds.
@@ -57,6 +63,9 @@ while IFS= read -r json; do
   [[ "$json" == */Stocks/*.json || \
      "$json" == */CameraProfiles/*.json || \
      "$json" == */LensProfiles/lensfun.json || \
+     "$json" == */portrait/lenses/*.json || \
+     "$json" == */portrait/depth-models.json || \
+     "$json" == */portrait/models/*.mlmodelc/metadata.json || \
      "$json" == *_FotufilmCore.bundle/*.json || \
      "$json" == */Metadata.appintents/version.json || \
      "$json" == */App.framework/Versions/A/Resources/flutter_assets/*.json || \

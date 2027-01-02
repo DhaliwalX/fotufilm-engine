@@ -30,7 +30,7 @@ extension EditState: Codable {
         "stockID", "chosenFormatID", "captureIlluminantKelvin",
         "filmLightKelvin", "sourceLightIndex", "halationReturnRatio", "grainMottleShare", "grainModel", "lensSoftness", "couplerGapReach", "paper", "paperFollowsStock",
         "seed", "shutterSeconds", "printLightKelvin", "printSurface", "printFrame", "printFrameNumber", "printFrameFraming", "printFrameCount", "printFrameCamera", "negativeViewing", "digitalReference", "enlarger", "printerProfile", "rotation", "crop", "cornerCrop", "framingZoom",
-        "grade", "lensProfileID", "lensAdjustment", "lensFilterIDs", "lensFilterMetering", "selective", "negative", "meterRegion", "estimatesCameraColour",
+        "grade", "lensProfileID", "lensAdjustment", "lensFilterIDs", "lensFilterMetering", "selective", "portrait", "negative", "meterRegion", "estimatesCameraColour",
         "cleansBrightened", "developsProRAW",
     ]
 
@@ -129,6 +129,7 @@ extension EditState: Codable {
         framingZoom = max(1, try c.decodeIfPresent(Double.self, forKey: EditKey("framingZoom")) ?? 1)
         grade = try c.decodeIfPresent(ColorGrade.self, forKey: EditKey("grade")) ?? grade
         selective = try c.decodeIfPresent(SelectiveState.self, forKey: EditKey("selective"))?.saved
+        portrait = try c.decodeIfPresent(PortraitEdit.self, forKey: EditKey("portrait"))
         negative = try c.decodeIfPresent(WebNativeEdit.Negative.self, forKey: EditKey("negative"))
         if let mr = try c.decodeIfPresent(CGRect.self, forKey: EditKey("meterRegion")),
            mr.origin.x.isFinite, mr.origin.y.isFinite,
@@ -162,6 +163,7 @@ extension EditState: Codable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: EditKey.self)
         try c.encodeIfPresent(selective?.saved, forKey: EditKey("selective"))
+        try c.encodeIfPresent(portrait, forKey: EditKey("portrait"))
         try c.encodeIfPresent(negative, forKey: EditKey("negative"))
         try c.encodeIfPresent(meterRegion, forKey: EditKey("meterRegion"))
         for (control, key) in Self.cataloguedKeys {

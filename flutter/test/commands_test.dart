@@ -61,7 +61,7 @@ void main() {
       final panels = view.where((n) => n.id.startsWith('stage:') || n.id.startsWith('panel:'));
       expect([for (final n in panels) (n.id, n.key!.label(mac: true))], [
         ('stage:1', '⌘1'), ('stage:2', '⌘2'), ('stage:3', '⌘3'), //
-        ('panel:roll', '⌘4'), ('panel:selective', '⌘5'), ('panel:crop', '⌘6'),
+        ('panel:roll', '⌘4'), ('panel:selective', '⌘5'), ('panel:crop', '⌘6'), ('panel:portrait', '⌘7'),
       ]);
     });
 

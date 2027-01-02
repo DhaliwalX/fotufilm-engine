@@ -46,6 +46,7 @@ import 'round_trip.dart';
 import 'saved_edits.dart' show newPhotoEdit;
 import 'scan_session.dart';
 import 'section_folds.dart';
+import 'portrait.dart';
 import 'selective.dart';
 import 'settings.dart';
 import 'vogel_intro.dart';
@@ -78,6 +79,7 @@ enum Panel {
   roll('roll', 'Roll', 'negative'),
   crop('crop', 'Crop', 'crop'),
   selective('selective', 'Selective', 'selective'),
+  portrait('portrait', 'Portrait', 'portrait'),
   pipeline('pipeline', 'Pipeline', 'pipeline'),
   frameDebug('frameDebug', 'Frame Debug', 'crop');
 
@@ -95,7 +97,7 @@ enum Panel {
   }
 
   /// The canvas tools: they take the inspector over and change what the viewer shows.
-  bool get isTool => this == crop || this == selective || this == pipeline || this == frameDebug;
+  bool get isTool => this == crop || this == selective || this == portrait || this == pipeline || this == frameDebug;
 
   /// The panel's name over a photograph or, with `negative`, a scanned negative, whose film is
   /// what its scan is read as and whose light acts on its print. `short` is the name where
@@ -113,7 +115,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
       : settings = settings ?? AppSettings.memory() {
     // The features attach now: they add to the render options before anything develops, and
     // listen to edits before the first one.
-    [crop, selective, pipeline, frameDebug, negatives, printFrame, printTiming, keptEdits, auto, library, video, gallery,
+    [crop, selective, portrait, pipeline, frameDebug, negatives, printFrame, printTiming, keptEdits, auto, library, video, gallery,
       roundTrips];
     renderOptionSources.add(_hdrInspectRenderOptions);
   }
@@ -520,6 +522,9 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   // ── Canvas tools ──────────────────────────────────────────────────────────────────────────
 
   late final selective = SelectiveTool(this)..addListener(notifyListeners);
+
+  /// Portrait mode (portrait.dart).
+  late final portrait = PortraitTool(this)..addListener(notifyListeners);
   late final pipeline = PipelineTool(this)..addListener(notifyListeners);
   late final frameDebug = FrameBoundaryDebugTool(this)..addListener(notifyListeners);
 

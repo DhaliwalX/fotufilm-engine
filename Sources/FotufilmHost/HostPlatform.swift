@@ -28,6 +28,8 @@ struct HostPlatform {
     var clipboard: HostClipboard?
     /// Finds the subjects in a picture for a subject selection.
     var subjects: HostSubjectDetector?
+    /// Runs the depth model portrait mode sees the photograph's distances with.
+    var depth: HostDepthRunner?
     /// Draws print frames.
     var frames: HostFrameCompositor?
     /// Whether this build carries Halide. One built with `FOTUFILM_VOGEL_ONLY`, as Android and
@@ -106,6 +108,10 @@ struct HostPlatform {
             renderEngines.append(["id": HostRenderEngine.vogel.rawValue,
                                   "label": Self.engineLabel(vogelDeveloper.name, note: ", Beta")])
         }
+        var portrait: [String: Any] = [:]
+        #if FOTUFILM_VOGEL_ENABLED
+        if depth != nil, HostPortraits.shared.available { portrait = HostPortraits.shared.capability }
+        #endif
         return [
             "importPath": decoder != nil,
             "thumbnails": thumbnails != nil,
@@ -115,6 +121,8 @@ struct HostPlatform {
             // scans beside them (`mergeTrichromatic`).
             "trichromaticScans": scans != nil,
             "subjectSelection": subjects != nil,
+            // Portrait mode (`HostPortraits`): its lenses, or nothing where it cannot run.
+            "portrait": portrait,
             "copyImage": clipboard != nil,
             "printFrames": frames != nil,
             // A Cineon Log scan's DPX is written in Swift, beside whatever the encoder writes.
@@ -202,6 +210,9 @@ protocol HostResampler {
 protocol HostSubjectDetector {
     /// Instance labels for 8-bit Display P3 pixels, or nil when there is no subject.
     func detect(_ pixels: [UInt8], width: Int, height: Int) -> HostSubject?
+    /// The unit point a photographer would focus on in a picture of three sRGB planes, 0...1: a
+    /// face, or the subject.
+    func focusPoint(_ planes: [Float], width: Int, height: Int) -> SIMD2<Double>?
 }
 
 /// Draws a print frame around a developed picture.

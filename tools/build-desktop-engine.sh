@@ -54,6 +54,7 @@ if [[ "$VOGEL_ENABLED" == "1" ]]; then
 cat >> "$OBJ/module.modulemap" <<MAP
 module CFilmEngineVogel {
   header "$PWD/film-engine/include/film/capi/film_capi.h"
+  header "$PWD/film-engine/include/film/capi/film_portrait.h"
   export *
 }
 MAP
@@ -103,6 +104,7 @@ xcrun strip -S -x "$LIBRARY"
 tools/copy-shipping-resources.sh "$OUT/Resources" --camera-profiles --lens-profiles >/dev/null
 if [[ "$VOGEL_ENABLED" == "1" ]]; then
   fotufilm_copy_and_verify_vogel_resources "$VOGEL_BUILD" "$OUT/Resources/vogel"
+  fotufilm_copy_portrait_resources "$OUT/Resources/portrait"
 fi
 # File › Use Sample Photo: the Mac app's generated chart, no photography in it.
 swift tools/generate-example-image.swift "$OUT/Resources/sample.png"

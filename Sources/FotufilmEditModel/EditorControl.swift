@@ -43,7 +43,7 @@ public enum EditorControlField: String, CaseIterable, Sendable, Codable {
 
     case crop, straighten, perspectiveVertical, perspectiveHorizontal
     case rotation, flip
-    case selective
+    case selective, portrait
 
     case colorSpace, colorManagement, inputColorSpace, outputColorSpace, stage, textureStages, renderMode
 }

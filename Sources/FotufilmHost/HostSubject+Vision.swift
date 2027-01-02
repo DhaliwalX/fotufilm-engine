@@ -35,5 +35,24 @@ struct VisionSubjectDetector: HostSubjectDetector {
         }
         return HostSubject(labels: labels, width: labelWidth, height: labelHeight)
     }
+
+    func focusPoint(_ planes: [Float], width: Int, height: Int) -> SIMD2<Double>? {
+        let count = width * height
+        var pixels = [UInt8](repeating: 255, count: count * 4)
+        for i in 0..<count { for c in 0..<3 { pixels[i * 4 + c] = UInt8(planes[c * count + i] * 255) } }
+        if let provider = CGDataProvider(data: Data(pixels) as CFData),
+           let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                               bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                               bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                               provider: provider, decode: nil, shouldInterpolate: false,
+                               intent: .defaultIntent) {
+            let request = VNDetectFaceRectanglesRequest()
+            try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+            if let face = request.results?.max(by: { $0.boundingBox.width < $1.boundingBox.width })?.boundingBox {
+                return SIMD2(face.midX, 1 - face.midY)
+            }
+        }
+        return detect(pixels, width: width, height: height)?.middle
+    }
 }
 #endif

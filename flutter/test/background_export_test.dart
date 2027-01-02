@@ -1,17 +1,22 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fotufilm_flutter/engine/engine.dart';
 import 'package:fotufilm_flutter/model/catalogue.dart';
 import 'package:fotufilm_flutter/model/edit.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
+import 'package:fotufilm_flutter/ui/kit/icons.dart';
+import 'package:fotufilm_flutter/ui/workspace/export_progress.dart';
 
 /// An engine whose background calls answer when the test says.
 class _Engine implements EngineConnection {
   final background = <(String, Map<String, dynamic>, Completer<EngineReply>)>[];
   final calls = <(String, Map<String, dynamic>)>[];
+  void Function(Map<String, dynamic> progress)? report;
   var cancelledBackground = 0;
 
   @override
@@ -31,6 +36,7 @@ class _Engine implements EngineConnection {
       [void Function(Map<String, dynamic> progress)? onProgress]) {
     final answer = Completer<EngineReply>();
     background.add((method, params, answer));
+    report = onProgress;
     return answer.future;
   }
 
@@ -99,6 +105,55 @@ void main() {
     expect((await saved)?.path, '/out/a.png');
     expect(editor.exporter.busy, isFalse);
     expect(editor.exporter.saved?.path, '/out/a.png');
+  });
+
+  test('an export names the lens blur while it renders it', () async {
+    final saved = editor.exporter.exportPhoto(path: '/out/a.png');
+    await settle();
+    final job = editor.exporter.jobs.single, title = job.detail;
+    expect(job.step, isNull);
+    for (final (finish, step) in [
+      ('detail', 'Rendering the lens blur in more detail than the preview'),
+      ('smooth', 'Rendering the lens blur more smoothly than the preview'),
+      ('plain', 'Rendering the lens blur'),
+      ('', null),
+    ]) {
+      engine.report!({'lensBlur': finish});
+      expect((job.step, job.detail), (step, title));
+    }
+    engine.background.single.$3.complete(EngineReply(<String, dynamic>{}, null));
+    await saved;
+  });
+
+  testWidgets('what the ring opens names the lens blur too', (tester) async {
+    await tester.runAsync(IconLibrary.load);
+    final saved = editor.exporter.exportPhoto(path: '/out/a.png');
+    await tester.pump();
+    await tester.pumpWidget(Directionality(
+      textDirection: TextDirection.ltr,
+      child: MediaQuery(
+        data: const MediaQueryData(size: Size(800, 600)),
+        child: Overlay(initialEntries: [
+          OverlayEntry(
+              builder: (_) =>
+                  Align(alignment: Alignment.topRight, child: ExportProgressButton(editor: editor))),
+        ]),
+      ),
+    ));
+    await tester.tap(find.byType(ExportProgressButton), kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('Exporting'), findsOneWidget);
+    const step = 'Rendering the lens blur in more detail than the preview';
+    expect(find.text(step), findsNothing);
+    engine.report!({'lensBlur': 'detail'});
+    await tester.pump();
+    expect(find.text(step), findsOneWidget);
+    expect(find.textContaining('Exporting'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    engine.background.single.$3.complete(EngineReply(<String, dynamic>{}, null));
+    await saved;
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
   });
 
   test('exports wait their turn, and one waiting can be cancelled before it starts', () async {

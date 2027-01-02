@@ -42,6 +42,13 @@ extension HostService {
         var reduced = false
         var failure: String?
         var written: [String: Any]?
+        /// The lens blur being rendered for it, set while it is framed on another thread.
+        private let lock = NSLock()
+        private var rendering: String?
+        var lensBlur: String? {
+            get { lock.lock(); defer { lock.unlock() }; return rendering }
+            set { lock.lock(); rendering = newValue; lock.unlock() }
+        }
     }
 
     func exportBatch(_ parameters: [String: Any],
@@ -99,8 +106,9 @@ extension HostService {
                     }
                     Self.draining {
                         do {
-                            let (job, reduced) = try self.batchJob(items[index], size: size,
-                                                                   exact: exact)
+                            let (job, reduced) = try Self.hearingLensBlur({ slots[index].lensBlur = $0 }) {
+                                try self.batchJob(items[index], size: size, exact: exact)
+                            }
                             slots[index].job = job
                             slots[index].reduced = reduced
                         } catch {
@@ -112,7 +120,7 @@ extension HostService {
         }
 
         var done = 0, encoding = 0
-        func report(developing name: String? = nil, at position: Int = 0) {
+        func report(developing name: String? = nil, at position: Int = 0, lensBlur: String? = nil) {
             while finished.wait(timeout: .now()) == .success {
                 encoding -= 1
                 done += 1
@@ -122,15 +130,21 @@ extension HostService {
             if let name {
                 body["name"] = name
                 body["current"] = position
+                body["lensBlur"] = lensBlur
             }
             progress(body)
         }
         var cancelled = false
         HostActivity.during("Exporting photographs") {
             photos: for index in 0..<count {
-                ready[index].wait()
                 let slot = slots[index]
                 let name = items[index]["name"] as? String ?? destinations[index].lastPathComponent
+                // Progress is told on this thread, so it looks for the lens blur while it waits.
+                var told: String?
+                while ready[index].wait(timeout: .now() + .milliseconds(100)) == .timedOut {
+                    let blur = slot.lensBlur
+                    if blur != told { told = blur; report(developing: name, at: index + 1, lensBlur: blur) }
+                }
                 guard shouldContinue() else {
                     cancelled = true
                     break
@@ -243,7 +257,7 @@ extension HostService {
             throw HostEngine.Failure(description: "The photograph is not open.")
         }
         let whole = try prepare(JSONSerialization.data(withJSONObject: body), image: source,
-                                negative: negative)
+                                negative: negative, finished: true)
         if whole.image.video != nil {
             throw HostEngine.Failure(description: "Movies are exported one at a time.")
         }

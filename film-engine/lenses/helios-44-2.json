@@ -1,0 +1,46 @@
+{
+ "name": "Helios 44-2 58mm f/2",
+ "source": "Helios-44 formula from the OPAL lens database, as printed on camera-wiki.org/wiki/Helios-44 (radii, spacings, clear heights, three indices per glass, stop position)",
+ "max_aperture": 2.0,
+ "frame": [36, 24],
+ "surface_reflectance": 0.015,
+ "surfaces": [
+  { "r": 38.07, "t": 4.81, "glass": { "n": [ [0.5893, 1.613002], [0.43405, 1.625839], [0.65628, 1.610006] ] }, "clear": 14.75 },
+  { "r": 136.365, "t": 2.26, "glass": null, "clear": 14.75 },
+  { "r": 25.33, "t": 9.07, "glass": { "n": [ [0.5893, 1.613002], [0.43405, 1.625839], [0.65628, 1.610006] ] }, "clear": 13.2 },
+  { "r": -124.225, "t": 1.31, "glass": { "n": [ [0.5893, 1.578297], [0.43405, 1.596755], [0.65628, 1.574256] ] }, "clear": 11.6 },
+  { "r": 15.995, "t": 9.33, "glass": null, "clear": 9.75 },
+  { "r": -16.62, "t": 1.32, "glass": { "n": [ [0.5893, 1.578297], [0.43405, 1.596755], [0.65628, 1.574256] ] }, "clear": 9.35 },
+  { "r": 66.085, "t": 6.25, "glass": { "n": [ [0.5893, 1.613002], [0.43405, 1.625839], [0.65628, 1.610006] ] }, "clear": 10.2 },
+  { "r": -22.21, "t": 0.5, "glass": null, "clear": 10.6 },
+  { "r": 191.54, "t": 4.94, "glass": { "n": [ [0.5893, 1.670899], [0.43405, 1.689317], [0.65628, 1.66679] ] }, "clear": 12.35 },
+  { "r": -52.725, "t": 0, "glass": null, "clear": 12.35 }
+ ],
+ "stop": {
+  "after": 5,
+  "at": 4.7
+ },
+ "diaphragm": {
+  "default": "8-blade",
+  "versions": {
+   "8-blade": {
+    "blades": 8,
+    "rounding": 0.1
+   },
+   "13-blade": {
+    "blades": 13,
+    "rounding": 0.3
+   }
+  }
+ },
+ "published": {
+  "focal_length": 58.6,
+  "back_focus": 38.05,
+  "front_focus": 34.25,
+  "length": 39.8
+ },
+ "assumptions": [
+  "blade rounding",
+  "surface reflectance of the single coating"
+ ]
+}

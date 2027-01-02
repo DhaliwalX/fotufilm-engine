@@ -38,6 +38,7 @@ class _EditorInspectorState extends State<EditorInspector> {
     Panel.print: 'Choose a print or scan, time it, frame it, and export.',
     Panel.roll: 'Balance every frame of a roll of negatives on the roll’s colour.',
     Panel.selective: 'Adjust a selected colour, area, or subject.',
+    Panel.portrait: 'Blur what is out of focus the way a real lens does.',
     Panel.crop: 'Frame and straighten the finished photograph.',
     Panel.pipeline: 'Inspect each stage of the film development pipeline.',
     Panel.frameDebug: 'Debug-only: inspect detected negative frame boundaries and film base.',

@@ -11,6 +11,28 @@ struct HostSubject {
     /// How many subjects the detector found.
     var count: Int { Int(labels.max() ?? 0) }
 
+    /// A unit point on the largest subject, as near its middle as it has one.
+    var middle: SIMD2<Double>? {
+        var sums = [(x: Double, y: Double, count: Double)](repeating: (0, 0, 0), count: count + 1)
+        for y in 0..<height {
+            for x in 0..<width {
+                let label = Int(labels[y * width + x])
+                sums[label].x += Double(x); sums[label].y += Double(y); sums[label].count += 1
+            }
+        }
+        guard let largest = (1..<max(sums.count, 2)).filter({ $0 < sums.count && sums[$0].count > 0 })
+            .max(by: { sums[$0].count < sums[$1].count }) else { return nil }
+        let (cx, cy) = (sums[largest].x / sums[largest].count, sums[largest].y / sums[largest].count)
+        var best = (distance: Double.infinity, x: 0, y: 0)
+        for y in 0..<height {
+            for x in 0..<width where labels[y * width + x] == UInt8(largest) {
+                let distance = (Double(x) - cx) * (Double(x) - cx) + (Double(y) - cy) * (Double(y) - cy)
+                if distance < best.distance { best = (distance, x, y) }
+            }
+        }
+        return SIMD2((Double(best.x) + 0.5) / Double(width), (Double(best.y) + 0.5) / Double(height))
+    }
+
     /// The subject under a unit point, or every subject when the point is on the background or
     /// there is none, as a 0…1 weight per pixel of a `width` x `height` picture, fitted as the
     /// Mac app's `SubjectMask.fitted` does: the rim moved out (`edge` > 0) or in by up to 0.8% of
